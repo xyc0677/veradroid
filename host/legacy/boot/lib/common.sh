@@ -15,16 +15,17 @@ vd_art_stack() {   # [build.prop]
 }
 vd_art_stack
 VD=${VD:-/mnt/base-us/veradroid}          # 程序目录（一律走 ext4 的 /mnt/base-us，不走 /mnt/us 的 FUSE）
+VD_LIB=${VD_LIB:-$VD}                     # 脚本与工具来源（离线安装期间指向已验签的私有解包目录）
 SYS=/mnt/base-us/system/veradroid          # 数据：rootfs、data、日志、设置（书库不扫 system/）
 SYSTEM_IMG=/mnt/base-us/veradroid-sys.img   # vfat /mnt/base-us 上的 ext4 系统盘（PW5 等）
 # 日志 / 标记 / 备份的位置（veradroid/logs、state、backup）和根目录旧文件的搬迁：tidy.sh
-[ -f "$VD/boot/lib/tidy.sh" ] && . "$VD/boot/lib/tidy.sh"
+[ -f "$VD_LIB/boot/lib/tidy.sh" ] && . "$VD_LIB/boot/lib/tidy.sh"
 # 更新前备份的设置和“已备份的数据”（列出 / 删除）：backup.sh
-[ -f "$VD/boot/lib/backup.sh" ] && . "$VD/boot/lib/backup.sh"
+[ -f "$VD_LIB/boot/lib/backup.sh" ] && . "$VD_LIB/boot/lib/backup.sh"
 # 书和媒体放在 Kindle 的大空间里（VeraDroid-Media，用户自己开关；docs/media-on-kindle.md）：media.sh
 VM_NEEDS_NS=1   # 3.0 内核（hostns）上 Android 在宿主进不去的私有挂载命名空间里：开机后叠不了可写层，那种机型不提供这个功能（media.sh vm_ns_ok）
 VM_STYLE=bind   # legacy 也用挂载点（和 pw6 / k49 一样）：data/media/0/<目录> 是挂载点。符号链接那种做法（link）在老机型上用不了：Android 的 /sdcard 走 sdcard 守护进程（FUSE），它不认符号链接（读链接直接 ENOSYS），应用在 /sdcard/Books 里什么都看不到（r110 门测在 3.0 / 4.1 模拟器上实测）
-[ -f "$VD/boot/lib/media.sh" ] && . "$VD/boot/lib/media.sh"
+[ -f "$VD_LIB/boot/lib/media.sh" ] && . "$VD_LIB/boot/lib/media.sh"
 # 有的机型（KT6，eink-emulator 实测）loop 节点只有 /dev/loop/N，没有 /dev/loopN，`mount -o loop` 找不到空闲设备。
 # 先试 mount -o loop，不行就自己挑一个空闲节点用 busybox losetup 绑定。
 # 3.0 内核：ext3 的用户扩展属性（user.*）只有带 user_xattr 挂载才有；PW2 5.12 固件的 mkfs.ext3 不把它写进超级块的默认挂载选项
@@ -243,8 +244,13 @@ fbink_probe() {
         "$FBINK" -e >/dev/null 2>&1 && return 0
         FBINK=
     fi
-    for f in "$VD/bin/fbink" /mnt/us/koreader/fbink /mnt/us/libkh/bin/fbink; do
-        [ -x "$f" ] || continue
+    if [ -n "${VD_BUNDLE:-}" ]; then
+        set -- "${VD_LIB:-$VD}/bin/fbink" /usr/bin/fbink /usr/sbin/fbink
+    else
+        set -- "${VD_LIB:-$VD}/bin/fbink" /mnt/us/koreader/fbink /mnt/us/libkh/bin/fbink
+    fi
+    for f in "$@"; do
+        [ -f "$f" ] && [ ! -L "$f" ] && [ -x "$f" ] || continue
         if "$f" -e >/dev/null 2>&1; then
             FBINK=$f
             return 0
@@ -259,7 +265,7 @@ for f in /usr/java/lib/fonts/STHeitiMedium.ttf "$VD/fonts/DroidSansFallback.ttf"
 done
 [ -n "$KFONT" ] || KFONT=/usr/java/lib/fonts/STHeitiMedium.ttf
 # 方块风格的进度画面（开机画面底部的进度框、回到 Kindle 时的等待画面；安装器里内嵌同一份）
-[ -f "$VD/boot/lib/progress.sh" ] && . "$VD/boot/lib/progress.sh"
+[ -f "$VD_LIB/boot/lib/progress.sh" ] && . "$VD_LIB/boot/lib/progress.sh"
 
 t() { echo "[$(date +%H:%M:%S) up=$(cut -d' ' -f1 /proc/uptime)] $*"; }
 # 只开关 Wi-Fi 接口、不动飞行模式和蓝牙（支持 disableInterfaces 的固件用它，否则退回 wirelessEnable）
@@ -402,7 +408,41 @@ vd_timeout() {
     case $VD_TMO_STYLE in new) timeout "$vt_s" "$@" ;; old) timeout -t "$vt_s" "$@" ;; *) "$@" ;; esac
 }
 # 显示桥在检查和写之间退出时，打开 FIFO 写会一直等一个读者：限 3 秒，不让调用者（sleep_watch、解冻）卡死
-epd_send() { [ -p $X/epd.fifo ] && alive $W/epd.pid || return 1; vd_timeout 3 sh -c 'echo "$1" > "$2"' sh "$*" $X/epd.fifo; }
+# 核对 PID 身份与进程启动时间戳（/proc/<pid>/stat 第 22 字段），防止长时间运行 PID 回绕复用后误杀 Kindle 原生守护进程
+vd_pid_start() { # <pid>
+    case "$1" in ''|*[!0-9]*) return 1 ;; esac
+    [ -r "/proc/$1/stat" ] || return 1
+    awk '{ sub(/^.*\) /, ""); print $20 }' "/proc/$1/stat" 2>/dev/null
+}
+vd_pid_save() { # <pid> <pidfile>
+    echo "$1" > "$2"
+    _vps=$(vd_pid_start "$1")
+    if [ -n "$_vps" ]; then echo "$_vps" > "$2.start" 2>/dev/null || true; else rm -f "$2.start" 2>/dev/null; fi
+}
+vd_pid_match() { # <pid> <kind> [pidfile]
+    case "$1" in ''|*[!0-9]*) return 1 ;; esac
+    [ -r "/proc/$1/cmdline" ] || return 1
+    if [ -n "${3:-}" ] && [ -s "$3.start" ]; then
+        _vpw=$(cat "$3.start" 2>/dev/null)
+        _vpg=$(vd_pid_start "$1")
+        [ -n "$_vpw" ] && [ "$_vpg" = "$_vpw" ] || return 1
+    fi
+    _vpm=$(tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null)
+    case "$2" in
+        guard|watchdog|sleep|usb|cmd|boot|afterboot|compile|aot|jankrec|netheal)
+            case "$_vpm" in *veradroid*|*compile*|*auto-update*) return 0 ;; esac ;;
+        lipc)   case "$_vpm" in *lipc-wait-event*|*veradroid*) return 0 ;; esac ;;
+        slirp)  case "$_vpm" in *slirp4netns*) return 0 ;; esac ;;
+        shutw)  case "$_vpm" in *vdshutwatch*) return 0 ;; esac ;;
+        epd)    case "$_vpm" in *veradroid-epd*) return 0 ;; esac ;;
+        input)  case "$_vpm" in *veradroid-input*) return 0 ;; esac ;;
+        vdkaf)  case "$_vpm" in *vdkaf*) return 0 ;; esac ;;
+        bt)     case "$_vpm" in *vdbtkeys*) return 0 ;; esac ;;
+        vdmemd) case "$_vpm" in *vdmemd*) return 0 ;; esac ;;
+    esac
+    return 1
+}
+epd_send() { _ef=$X/epd.fifo; [ -p "$W/epd.ctl.fifo" ] && [ ! -L "$W/epd.ctl.fifo" ] && _ef=$W/epd.ctl.fifo; [ -p "$_ef" ] && [ ! -L "$_ef" ] && alive $W/epd.pid || return 1; vd_timeout 3 sh -c 'echo "$1" > "$2"' sh "$*" "$_ef"; }
 # 在 Android 里执行命令的前缀：平时用 nsenter 进容器的命名空间。3.0 内核（$W/mode=chroot）没有 /proc/PID/ns，
 # nsenter 用不了：chroot 到 /proc/<容器 init>/root——这个特殊链接直接落在容器（另一个挂载命名空间）的根上，
 # 容器里的 /dev、/proc、/data 都看得到。用法：$(vd_in) /system/bin/sh -c '...'（也能放在 timeout 后面）。
@@ -421,10 +461,10 @@ vd_in() {
     else echo "nsenter -t $p -m -u -i -n -p -r -w"; fi
 }
 # 屏幕中间提示一行（启动 / 返回 / 错误），只在界面已暂停时用
-[ -f "$VD/boot/lib/storage.sh" ] && . "$VD/boot/lib/storage.sh"     # 系统盘大小调整 / 断电后的收尾
-[ -f "$VD/boot/lib/lock.sh" ] && . "$VD/boot/lib/lock.sh"           # 锁屏密码：屏保后上锁、USB 重置文件
-[ -f "$VD/boot/lib/usb.sh" ] && . "$VD/boot/lib/usb.sh"             # 插 USB 线时问要不要切换到 USB 传输（cmd usbswitch）
-[ -f "$VD/boot/lib/saver.sh" ] && . "$VD/boot/lib/saver.sh"         # 屏保挑选（桌面写的选择文件）
+[ -f "$VD_LIB/boot/lib/storage.sh" ] && . "$VD_LIB/boot/lib/storage.sh"     # 系统盘大小调整 / 断电后的收尾
+[ -f "$VD_LIB/boot/lib/lock.sh" ] && . "$VD_LIB/boot/lib/lock.sh"           # 锁屏密码：屏保后上锁、USB 重置文件
+[ -f "$VD_LIB/boot/lib/usb.sh" ] && . "$VD_LIB/boot/lib/usb.sh"             # 插 USB 线时问要不要切换到 USB 传输（cmd usbswitch）
+[ -f "$VD_LIB/boot/lib/saver.sh" ] && . "$VD_LIB/boot/lib/saver.sh"         # 屏保挑选（桌面写的选择文件）
 case "$0" in */veradroid.sh) ST_START=1 ;; esac                    # 只有真正启动 Android 时才做“下次启动时扩容”
 splash() { [ -x "$FBINK" ] && "$FBINK" -q -c -m -M -t regular=$KFONT,px=${2:-44} "$1" 2>/dev/null; }
 # 没能启动 / 不启动时告诉用户为什么。书库点“启动”之后、Kindle 界面停下来之前出的错，屏幕上是书库和启动器的“正在打开”：
@@ -464,16 +504,72 @@ $2
 vd_lock_alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null && grep -q "boot/veradroid.sh" /proc/$1/cmdline 2>/dev/null; }
 storage_mount
 
-# 传书网页 / 商店 / 在线更新放安装包的暂存目录（Android 里是 /data/media/0/.upload，VeraHome 以普通应用 uid 写）。
-# 只在开机完成后 chmod 一次不够（用户报告：KT6 5.17 上传和链接下载都报 Permission denied）：开机超过等待时间时那一步根本没跑；
-# 目录还可能是旧版本 / 别的 uid 留下的，或者被换成了别的东西。容器启动前、开机完成后、每次打开传书和每次安装前都整理一遍。
+# 只在已经验证的父目录中调用。sticky 父目录下，普通应用不能替换已验证的系统目录项。
+vd_system_dir() {
+    [ -d "$1" ] && [ ! -L "$1" ] || return 1
+    case "$(stat -c %u "$1" 2>/dev/null)" in 0|1000|1023) return 0 ;; esac
+    return 1
+}
+vd_system_parent() {
+    vd_system_dir "$1" || return 1
+    case "$(stat -c %a "$1" 2>/dev/null)" in ''|*[2367]) return 1 ;; esac
+    return 0
+}
+vd_prepare_dir() {
+    [ -d "$1" ] || ( umask 077 && mkdir "$1" ) || return 1
+    vd_system_dir "$1" && chmod "$2" "$1"
+}
+# 仅在容器启动前（Android 进程尚未运行、无应用竞态）或已验证父目录下使用：
+# 兼容旧版本已由普通应用 UID 创建的真实目录，拒绝符号链接和非目录，将属主归位为 0:0 后设置目标权限。
+vd_reclaim_dir() {
+    if [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; then return 1; fi
+    [ -d "$1" ] || ( umask 077 && mkdir "$1" ) || return 1
+    [ -d "$1" ] && [ ! -L "$1" ] || return 1
+    if ! vd_system_dir "$1"; then
+        chown 0:0 "$1" 2>/dev/null || return 1
+    fi
+    vd_system_dir "$1" && chmod "$2" "$1"
+}
+vd_mktemp_dir() {
+    _vmd=
+    if command -v mktemp >/dev/null 2>&1; then
+        _vmd=$(umask 077 && mktemp -d "$1.XXXXXX" 2>/dev/null) || _vmd=
+    fi
+    if [ -z "$_vmd" ]; then
+        _vmi=0
+        while [ $_vmi -lt 32 ]; do
+            _vmc="$1.$$.$_vmi"
+            if ( umask 077 && mkdir "$_vmc" ) 2>/dev/null; then _vmd=$_vmc; break; fi
+            _vmi=$((_vmi + 1))
+        done
+    fi
+    [ -n "$_vmd" ] && [ -d "$_vmd" ] || return 1
+    printf '%s\n' "$_vmd"
+}
+vd_mktemp_file() {
+    _vmf=
+    if command -v mktemp >/dev/null 2>&1; then
+        _vmf=$(umask 077 && mktemp "$1.XXXXXX" 2>/dev/null) || _vmf=
+    fi
+    if [ -z "$_vmf" ]; then
+        _vmi=0
+        while [ $_vmi -lt 32 ]; do
+            _vmc="$1.$$.$_vmi"
+            if ( set -C; umask 077; : > "$_vmc" ) 2>/dev/null; then _vmf=$_vmc; break; fi
+            _vmi=$((_vmi + 1))
+        done
+    fi
+    [ -n "$_vmf" ] && [ -f "$_vmf" ] && [ ! -L "$_vmf" ] || return 1
+    printf '%s\n' "$_vmf"
+}
+vd_media_ready() {
+    vd_system_parent "$SYS/data" &&
+        vd_system_dir "$SYS/data/media" && [ "$(stat -c %a "$SYS/data/media")" = 755 ] &&
+        vd_system_dir "$SYS/data/media/0" && [ "$(stat -c %a "$SYS/data/media/0")" = 1777 ]
+}
 upload_dir_fix() {
-    ud=$SYS/data/media/0/.upload
-    [ -d $SYS/data ] || return 0
-    if [ -L "$ud" ] || { [ -e "$ud" ] && [ ! -d "$ud" ]; }; then rm -f "$ud"; fi
-    mkdir -p "$ud" 2>/dev/null
-    chmod 777 $SYS/data/media $SYS/data/media/0 "$ud" 2>/dev/null
-    [ -d "$ud" ] && [ "$(stat -c %a "$ud" 2>/dev/null)" = 777 ]
+    vd_media_ready || return 1
+    vd_prepare_dir "$SYS/data/media/0/.upload" 1777
 }
 
 # rm -rf 之前的防护：$1 下面（self=1 时包括 $1 本身）有任何挂载就返回 0。

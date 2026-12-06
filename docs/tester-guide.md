@@ -20,7 +20,7 @@
 
 ## 要准备什么
 
-1. 已越狱、书库里能点运行 `.sh` 脚本的 Kindle（KMC 的 jb.sh、WinterBreak 等；只有 KUAL 的旧越狱暂时不支持）。
+1. 已越狱的 Kindle。联网脚本需要能从书库运行 `.sh`，离线安装需要 KUAL 或可信管理员通道。
 2. 剩余空间至少约 1.5 GB（再加上 20 MB 以下的书的总大小）。
 3. 电量 50% 以上；联网安装要能上网的 Wi-Fi。
 4. 一个能计时的手机（秒表）。
@@ -28,12 +28,12 @@
 ## 安装
 
 **联网安装**：在官网“老机型安装”页（/install/legacy）下载“老机型安装脚本”（`VeraDroid-Legacy.zip`），解压得到 `VeraDroid-Legacy.sh`，用 USB 拷进 Kindle 的 `documents` 文件夹，拔掉 USB。
-**离线安装（USB）**：下载老机型离线整包（`VeraDroid-Offline-Legacy.zip`，约 137 MB，和其他机型的离线包是两个文件），解压出的 3 个文件全部拷进 `documents`，拔掉 USB。
+**离线安装（USB）**：先按[离线更新设置](host-settings.md#6-离线更新文件夹h2bootliblocalupdatesh)配置可信入口和发布公钥。下载 `VeraDroid-Offline-Legacy.zip`，把 `bootstrap.sh`、`.tar.gz`、`.release` 和 `.release.sig` 拷进 `documents`，再拔掉 USB。
 
 然后：
 
-1. 在书库里点“VeraDroid 安装（老机型）”（离线是“VeraDroid 安装（离线）”）。屏幕上会出现说明：这台是什么机型、风险、怎么卸载。**这一次什么都不装。**
-2. 看完说明，**等 10 秒以上、2 分钟以内，再点一次同一个脚本**，这才开始安装。不想装就什么都不用做。
+1. 联网时从书库选择“VeraDroid 安装（老机型）”，离线时从 KUAL 选择“离线安装”。第一次会显示机型、风险和卸载方式。
+2. 看完说明，**等 10 秒以上、2 分钟以内，再打开一次同一个入口**，这才开始安装。
 3. 安装要 15–40 分钟（建系统盘最慢），屏幕上有进度。装完会自动启动，第一次开机比较久（几分钟）。
 4. 装好后书库里多出三个：“VeraDroid 启动”“VeraDroid 上传测试结果”“VeraDroid 卸载”。
 

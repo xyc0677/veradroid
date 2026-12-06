@@ -507,10 +507,10 @@ loopdio_set() { # loopN 0|1
     f=/sys/block/$1/loop/dio
     [ -r "$f" ] || return 1
     [ "$(cat "$f")" = "$2" ] && return 0
-    "$VD/bin/vdloopdio" "$(loop_dev $1)" $2 2>>$LOG
+    "${VD_LIB:-$VD}/bin/vdloopdio" "$(loop_dev $1)" $2 2>>$LOG
 }
 loopdio_on() {
-    [ "${LOOP_DIO:-1}" = 1 ] && [ -x "$VD/bin/vdloopdio" ] || return 0
+    [ "${LOOP_DIO:-1}" = 1 ] && [ -x "${VD_LIB:-$VD}/bin/vdloopdio" ] || return 0
     d=$(awk '$2 == "/mnt/base-us" {print $1}' /proc/mounts | tail -1)
     n=$(echo "${d##*/}" | sed 's/^loop//')
     case "$d" in /dev/loop*)
@@ -523,6 +523,6 @@ loopdio_on() {
 loopdio_restore() {
     [ -f $W/loopdio.base ] || return 0
     l=$(cat $W/loopdio.base); rm -f $W/loopdio.base
-    [ -x "$VD/bin/vdloopdio" ] && loopdio_set $l 0 && t "loop dio: /mnt/base-us ($l) back to buffered"
+    [ -x "${VD_LIB:-$VD}/bin/vdloopdio" ] && loopdio_set $l 0 && t "loop dio: /mnt/base-us ($l) back to buffered"
     return 0
 }

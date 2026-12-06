@@ -236,7 +236,7 @@ vdr_fs_kb() { # 超级块里文件系统的大小（KB）
 }
 vdr_tool() {
     command -v "$1" 2>/dev/null && return 0
-    if [ -x "$VDR_TOP/veradroid/bin/$1" ]; then echo "$VDR_TOP/veradroid/bin/$1"; return 0; fi
+    if [ -z "${VD_BUNDLE:-}" ] && [ -x "$VDR_TOP/veradroid/bin/$1" ]; then echo "$VDR_TOP/veradroid/bin/$1"; return 0; fi
     return 1
 }
 # 把没挂着的镜像缩到刚好放得下里面的东西（超级块说文件系统不超过目标才截短：和 storage.sh 的 st_cut 同一道闸）

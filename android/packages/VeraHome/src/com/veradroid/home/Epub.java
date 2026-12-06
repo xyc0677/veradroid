@@ -72,6 +72,7 @@ final class Epub {
         String tocSource = "files";
         /** 书太大（超过 MAX_CHARS 字）后面没读进来 */
         boolean truncated;
+        boolean metadataLimited;
     }
 
     /** 全书最多读多少字（UTF-16 字符）：1600 万字 ≈ 32 MB 内存。以前 600 万字、120 个文件。 */
@@ -858,39 +859,60 @@ final class Epub {
      * 一章的 HTML → 文字 + id 的位置 + 书内链接。文字和以前的 stripHtml 一模一样（续读位置、书签都按字符位置记，不能变），
      * 只是另外记下：每个带 id 的元素从哪个字开始（块级元素还有到哪里结束）、每个 &lt;a href&gt; 盖住哪几个字、指向哪里。
      */
+    /** Shared across the chapters of a MOBI book to bound retained navigation and image metadata. */
+    static final class MetadataBudget {
+        private int items;
+        private int chars;
+        boolean limited;
+
+        MetadataBudget(int items, int chars) {
+            this.items = items;
+            this.chars = chars;
+        }
+
+        boolean take(int length) {
+            if (items <= 0 || length < 0 || length > chars) {
+                limited = true;
+                return false;
+            }
+            items--;
+            chars -= length;
+            return true;
+        }
+    }
+
     static Chapter parseChapter(String html, String entry) {
+        return parseChapter(html, entry, null);
+    }
+
+    static Chapter parseChapter(String html, String entry, MetadataBudget budget) {
         Chapter c = new Chapter();
         c.entry = entry;
         String s = html;
-        s = P_COMMENT.matcher(s).replaceAll(" ");
-        s = P_STRIP0.matcher(s).replaceAll(" ");
-        s = P_STRIP1.matcher(s).replaceAll(" ");
-        s = P_STRIP2.matcher(s).replaceAll(" ");
+        html = null;
+        s = replaceLiteral(s, P_COMMENT, " ");
+        s = replaceLiteral(s, P_STRIP0, " ");
+        s = replaceLiteral(s, P_STRIP1, " ");
+        s = replaceLiteral(s, P_STRIP2, " ");
         if (s.indexOf(MK) >= 0 || s.indexOf(MK_END) >= 0) { s = s.replace(MK, ' ').replace(MK_END, ' '); }
         if (s.indexOf(IMG) >= 0) s = s.replace(IMG, ' ');
-        List<int[]> tags = new ArrayList<int[]>();          // {起, 止, 是闭合标签 1/0}
-        List<String> names = new ArrayList<String>(), attrsL = new ArrayList<String>();
         Matcher m = TAG.matcher(s);
-        while (m.find()) {
-            tags.add(new int[] { m.start(), m.end(), m.group(1).length() > 0 ? 1 : 0 });
-            names.add(m.group(2).toLowerCase(Locale.US));
-            attrsL.add(m.group(3));
-        }
-        if (tags.isEmpty()) { c.text = stripHtml(s); return c; }
+        if (!m.find()) { c.text = stripHtml(s); return c; }
         String dir = entry.contains("/") ? entry.substring(0, entry.lastIndexOf('/') + 1) : "";
         List<String> idNames = new ArrayList<String>();
         List<int[]> idInfo = new ArrayList<int[]>();             // {是注释 1/0, 是块 1/0, 是标题 1/0}
         List<Link> links = new ArrayList<Link>();
         List<String> imgSrc = new ArrayList<String>();
         List<Object[]> headRaw = new ArrayList<Object[]>();     // {级别, 标题标签里的 HTML}
+        java.util.Map<String, Integer> headingEnds = new java.util.HashMap<String, Integer>();
         java.util.Map<String, List<Integer>> blockStack = new java.util.HashMap<String, List<Integer>>();
         StringBuilder out = new StringBuilder(s.length() + 64);
         int last = 0, open = -1, aDepth = 0;
-        for (int i = 0; i < tags.size(); i++) {
-            int[] t = tags.get(i);
-            String name = names.get(i), at = attrsL.get(i);
-            out.append(s, last, t[0]);
-            if (t[2] == 1) {
+        do {
+            int start = m.start(), end = m.end();
+            String name = m.group(2).toLowerCase(Locale.US);
+            out.append(s, last, start);
+            if (m.start(1) != m.end(1)) {
                 if (BLOCKS.contains(name)) {
                     List<Integer> st = blockStack.get(name);
                     if (st != null && !st.isEmpty()) {
@@ -903,6 +925,7 @@ final class Epub {
                     else { out.append(MK).append('E').append(MK_END); open = -1; }
                 }
             } else {
+                String at = m.group(3);
                 boolean selfClose = at.trim().endsWith("/");
                 boolean block = BLOCKS.contains(name);
                 if (block && !selfClose && NO_NEST_BLOCKS.contains(name)) {
@@ -914,13 +937,22 @@ final class Epub {
                 }
                 int hl = headLevel(name, at);
                 if (hl > 0 && !selfClose) {
-                    int e = indexOfClose(s, t[1], name);
-                    if (e > t[1]) headRaw.add(new Object[] { hl, s.substring(t[1], Math.min(e, t[1] + 4000)) });
+                    // A missing close tag is cached as well, so repeated headings
+                    // cannot rescan the same tail of a long chapter.
+                    Integer close = headingEnds.get(name);
+                    if (close == null || (close >= 0 && close < end)) {
+                        close = indexOfClose(s, end, name);
+                        headingEnds.put(name, close);
+                    }
+                    int limit = Math.min(close, end + 4000);
+                    if (limit > end && (budget == null || budget.take(limit - end))) {
+                        headRaw.add(new Object[] { hl, s.substring(end, limit) });
+                    }
                 }
                 int blockId = -1;
                 String id = attr(at, "id");
                 if (id == null && "a".equals(name)) id = attr(at, "name");
-                if (id != null && id.length() > 0) {
+                if (id != null && id.length() > 0 && (budget == null || budget.take(id.length()))) {
                     int n = idNames.size();
                     String type = (String.valueOf(attr(at, "epub:type")) + " " + String.valueOf(attr(at, "class")) + " " + String.valueOf(attr(at, "role"))).toLowerCase(Locale.US);
                     // 注释元素：aside，或 epub:type / class / role 带 note（footnote、endnote、rearnote……）。
@@ -948,8 +980,9 @@ final class Epub {
                     String ty = (String.valueOf(attr(at, "class")) + " " + String.valueOf(attr(at, "epub:type"))).toLowerCase(Locale.US);
                     if (alt != null && ty.contains("note")) {
                         alt = clean(htmlToText(alt));
-                        if (alt.length() >= 2) {
-                            if (open >= 0) { if (links.get(open).inline == null) links.get(open).inline = alt; }
+                        if (alt.length() >= 2 && (open < 0 || links.get(open).inline == null) &&
+                            (budget == null || budget.take(alt.length()))) {
+                            if (open >= 0) { links.get(open).inline = alt; }
                             else {   // 不在链接里的注释图：自己就是一个注释号（点了弹 alt 里的字）
                                 Link k = new Link();
                                 k.target = entry; k.noteref = true; k.img = true; k.inline = alt;
@@ -960,7 +993,8 @@ final class Epub {
                         }
                     }
                     String src = picture(name, at);
-                    if (src != null && open < 0 && !ty.contains("note")) {
+                    if (src != null && open < 0 && !ty.contains("note") &&
+                        (budget == null || budget.take(src.length()))) {
                         out.append(MK).append('G').append(imgSrc.size()).append(MK_END);
                         imgSrc.add(resolve(dir, pctDecode(src)));
                     }
@@ -968,6 +1002,11 @@ final class Epub {
                 String href = "a".equals(name) ? attr(at, "href") : null;
                 if (href != null && href.length() > 0 && !P_SCHEME.matcher(href).matches()) {
                     if (open >= 0) { out.append(MK).append('E').append(MK_END); open = -1; aDepth = 0; }
+                    if (budget != null && !budget.take(href.length())) {
+                        out.append(s, start, end);
+                        last = end;
+                        continue;
+                    }
                     Link k = new Link();
                     int hash = href.indexOf('#');
                     String file = hash >= 0 ? href.substring(0, hash) : href, frag = hash >= 0 ? href.substring(hash + 1) : "";
@@ -986,12 +1025,17 @@ final class Epub {
                     aDepth++;
                 }
             }
-            out.append(s, t[0], t[1]);
-            last = t[1];
-        }
+            out.append(s, start, end);
+            last = end;
+        } while (m.find());
         out.append(s, last, s.length());
         if (open >= 0) out.append(MK).append('E').append(MK_END);
-        String marked = stripHtml(out.toString());
+        String marked = out.toString();
+        out = null;
+        m = null;
+        s = null;
+        html = null;
+        marked = stripHtml(marked);
         // 拿掉标记、记下位置。只在标记的地方补做 stripHtml 本来会做的空白合并（标记把两个空格 / 换行隔开了），
         // 别处一个字都不动：没有链接的书得到的文字和以前完全一样
         StringBuilder t = new StringBuilder(marked.length());
@@ -1075,7 +1119,7 @@ final class Epub {
             if (k.end > k.start) kept.add(k);
         }
         c.links = kept;
-        c.heads = findHeads(c.text, headRaw);
+        c.heads = findHeads(c.text, headRaw, budget);
         return c;
     }
 
@@ -1149,6 +1193,10 @@ final class Epub {
      * 再加上“第X章”一类的短行。按位置排好。
      */
     static List<int[]> findHeads(String text, List<Object[]> headRaw) {
+        return findHeads(text, headRaw, null);
+    }
+
+    private static List<int[]> findHeads(String text, List<Object[]> headRaw, MetadataBudget budget) {
         List<int[]> hs = new ArrayList<int[]>();
         int from = 0;
         int lastP = -1;
@@ -1197,7 +1245,7 @@ final class Epub {
                 char c0 = text.charAt(a);
                 if (c0 == '第' || "序楔引尾后终番大Cc".indexOf(c0) >= 0) {
                     int lv = patLevel(clean(text.substring(a, e)));
-                    if (lv > 0) hs.add(new int[] { a, lv });
+                    if (lv > 0 && (budget == null || budget.take(0))) hs.add(new int[] { a, lv });
                 }
             }
             i = e + 1;
@@ -1325,26 +1373,39 @@ final class Epub {
         return new Note(s, more);
     }
 
-    static String stripHtml(String html) {
-        String s = html;
-        s = P_COMMENT.matcher(s).replaceAll(" ");
-        s = P_STRIP0.matcher(s).replaceAll(" ");
-        s = P_STRIP1.matcher(s).replaceAll(" ");
-        s = P_STRIP2.matcher(s).replaceAll(" ");
+    static String stripHtml(String s) {
+        s = replaceLiteral(s, P_COMMENT, " ");
+        s = replaceLiteral(s, P_STRIP0, " ");
+        s = replaceLiteral(s, P_STRIP1, " ");
+        s = replaceLiteral(s, P_STRIP2, " ");
         // HTML 源码里的原始换行/缩进不是断行，先折叠为空格，避免与 </p> 的换行叠加成 2-3 行空白
-        s = P_RAW_NL.matcher(s).replaceAll(" ");
-        s = P_STRIP3.matcher(s).replaceAll("\n");
-        s = P_STRIP4.matcher(s).replaceAll("\n");
-        s = P_STRIP5.matcher(s).replaceAll("\n");
-        s = P_STRIP6.matcher(s).replaceAll("\n\n");
-        s = P_STRIP7.matcher(s).replaceAll("\n· ");
-        s = P_STRIP8.matcher(s).replaceAll(" ");
+        s = replaceLiteral(s, P_RAW_NL, " ");
+        s = replaceLiteral(s, P_STRIP3, "\n");
+        s = replaceLiteral(s, P_STRIP4, "\n");
+        s = replaceLiteral(s, P_STRIP5, "\n");
+        s = replaceLiteral(s, P_STRIP6, "\n\n");
+        s = replaceLiteral(s, P_STRIP7, "\n· ");
+        s = replaceLiteral(s, P_STRIP8, " ");
         s = htmlToText(s);
-        s = P_STRIP9.matcher(s).replaceAll(" ");
-        s = P_STRIP10.matcher(s).replaceAll("\n");
-        s = P_TRAIL_WS.matcher(s).replaceAll("\n");
-        s = P_STRIP11.matcher(s).replaceAll("\n\n");
+        s = replaceLiteral(s, P_STRIP9, " ");
+        s = replaceLiteral(s, P_STRIP10, "\n");
+        s = replaceLiteral(s, P_TRAIL_WS, "\n");
+        s = replaceLiteral(s, P_STRIP11, "\n\n");
         return s.trim();
+    }
+
+    // All these substitutions shrink the matched range. Pre-sizing avoids retaining
+    // a geometrically grown buffer while normalizing a large logical chapter.
+    private static String replaceLiteral(String input, Pattern pattern, String replacement) {
+        Matcher match = pattern.matcher(input);
+        if (!match.find()) return input;
+        StringBuilder result = new StringBuilder(input.length());
+        int from = 0;
+        do {
+            result.append(input, from, match.start()).append(replacement);
+            from = match.end();
+        } while (match.find());
+        return result.append(input, from, input.length()).toString();
     }
 
     static String htmlToText(String s) {

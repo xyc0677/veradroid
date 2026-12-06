@@ -198,7 +198,7 @@ net_slirp_restart() {
     [ -n "$nf_port" ] || nf_port=$(cut -d: -f1 $W/fwd.ipt 2>/dev/null)
     [ -f $W/fwd.id ] && [ -n "$nf_port" ] && type fwd_on >/dev/null 2>&1 && { fwd_on "$nf_port"; t "net: transfer port $nf_port forwarded again"; }
     if [ -f $W/adbfwd.id ] || [ -f $X/ctl/adb.on ]; then
-        type wa_adb_fwd_on >/dev/null 2>&1 || { [ -f "$VD/boot/lib/webadmin.sh" ] && . "$VD/boot/lib/webadmin.sh"; }
+        type wa_adb_fwd_on >/dev/null 2>&1 || { [ -f "${VD_LIB:-$VD}/boot/lib/webadmin.sh" ] && . "${VD_LIB:-$VD}/boot/lib/webadmin.sh"; }
         type wa_adb_fwd_on >/dev/null 2>&1 && { wa_adb_fwd_on >/dev/null 2>&1 && t "net: adb port forwarded again"; }
     fi
     if [ "${DNS_MODE:-auto}" != auto ] && type dns_apply >/dev/null 2>&1; then

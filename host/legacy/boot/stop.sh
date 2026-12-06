@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # 停止：先停宿主辅助进程，再 SIGKILL 容器 init（新 PID 命名空间的 1 号，一死内核杀掉整个命名空间），
 # 卸载挂载，最后恢复 Kindle 界面。重复执行没关系。--stale：启动前清上次残留，不恢复 Kindle 界面。
-VD=${VD:-$(cd "$(dirname "$0")/.." && pwd)}
-. "$VD/boot/lib/common.sh"
-for m in settings memory memkeep freeze framework container input network tester; do . "$VD/boot/lib/$m.sh"; done
+VD_LIB=${VD_LIB:-$(cd "$(dirname "$0")/.." && pwd)}
+VD=${VD:-$VD_LIB}
+. "$VD_LIB/boot/lib/common.sh"
+for m in settings memory memkeep freeze framework container input network tester; do . "$VD_LIB/boot/lib/$m.sh"; done
 # VD_STOP_REASON：调用方说明为什么停（安装器等）。父进程常常已经退出，光看父进程看不出是谁停的（用户诊断）
 [ "$1" = "--stale" ] || { test_on && tup > $W/test.stop0 2>/dev/null; }
 [ "$1" = "--stale" ] || echo "[$(date +%H:%M:%S)] stop.sh called (parent $PPID: $(tr '\000' ' ' < /proc/$PPID/cmdline 2>/dev/null | cut -c1-120))${VD_STOP_REASON:+ reason: $VD_STOP_REASON}" >> $LOG
@@ -67,12 +68,13 @@ kmsg "begin"
 RS=; [ -f $W/restarting ] && RS=1
 
 _vmp=$(cat $W/vdmemd.pid 2>/dev/null)
-if [ -n "$_vmp" ] && kill -0 "$_vmp" 2>/dev/null; then
+if [ -n "$_vmp" ] && vd_pid_match "$_vmp" vdmemd "$W/vdmemd.pid"; then
+    _vmst=$(vd_pid_start "$_vmp")
     kill -TERM "$_vmp" 2>/dev/null
-    _vi=0; while kill -0 "$_vmp" 2>/dev/null && [ $_vi -lt 10 ]; do usleep 100000; _vi=$((_vi + 1)); done
-    kill -9 "$_vmp" 2>/dev/null
+    _vi=0; while [ -n "$_vmst" ] && [ "$(vd_pid_start "$_vmp")" = "$_vmst" ] && kill -0 "$_vmp" 2>/dev/null && [ $_vi -lt 10 ]; do usleep 100000; _vi=$((_vi + 1)); done
+    [ -n "$_vmst" ] && [ "$(vd_pid_start "$_vmp")" = "$_vmst" ] && vd_pid_match "$_vmp" vdmemd "$W/vdmemd.pid" && kill -9 "$_vmp" 2>/dev/null
 fi
-rm -f $W/vdmemd.pid $W/vdmemd.log
+rm -f $W/vdmemd.pid $W/vdmemd.pid.start $W/vdmemd.log
 [ -d $FZ ] && android_thaw 2>/dev/null          # 冻着的进程收不到 SIGKILL
 type bg_thaw_all >/dev/null 2>&1 && bg_thaw_all 2>/dev/null
 type net_resume >/dev/null 2>&1 && net_resume     # 冻结时停下的 slirp4netns（freeze.sh）：停着收不到 SIGTERM
@@ -86,27 +88,29 @@ while [ $_ai -lt 16 ]; do
     _ai=$((_ai + 1))
 done
 in_anc() { case "$anc" in *" $1 "*) return 0 ;; esac; return 1; }
+stop_rec() { _sr_s=$(vd_pid_start "$1"); kill "$1" 2>/dev/null && [ -n "$_sr_s" ] && ps="$ps $1:$_sr_s"; }
 ps=
 for f in guard watchdog sleep lipc usb cmd boot afterboot slirp shutw compile aot; do
     p=$(cat $W/$f.pid 2>/dev/null)
     [ -n "$p" ] || continue
+    vd_pid_match "$p" "$f" "$W/$f.pid" || continue
     # 先杀非祖先子进程（watchdog 的 sleep 20 / sleep_watch 的 lipc-wait-event / after_boot 等）
-    case "$f" in guard|watchdog|sleep|lipc|usb|boot|afterboot|compile|aot) for c in $(pgrep -P "$p" 2>/dev/null); do for cc in $(pgrep -P "$c" 2>/dev/null); do in_anc "$cc" && continue; kill $cc 2>/dev/null && ps="$ps $cc"; done; in_anc "$c" && continue; kill $c 2>/dev/null && ps="$ps $c"; done ;; esac
+    case "$f" in guard|watchdog|sleep|lipc|usb|boot|afterboot|compile|aot) for c in $(pgrep -P "$p" 2>/dev/null); do for cc in $(pgrep -P "$c" 2>/dev/null); do in_anc "$cc" && continue; stop_rec "$cc"; done; in_anc "$c" && continue; stop_rec "$c"; done ;; esac
     in_anc "$p" && continue
-    kill $p 2>/dev/null && ps="$ps $p"
+    stop_rec "$p"
 done
-for p in $(pgrep -f "lipc-wait-event .*com\.lab126\.hal usbPlugIn,usbPlugOut" 2>/dev/null); do kill $p 2>/dev/null && ps="$ps $p"; done
+for p in $(pgrep -f "lipc-wait-event .*com\.lab126\.hal usbPlugIn,usbPlugOut" 2>/dev/null); do stop_rec "$p"; done
 # 预编译的看守循环（compile_hold 起的，pid 在 compile.guard）也写 $LOG：一起停。工作进程看到 compile.quit 就不再开始新的等待
 : > $W/compile.quit 2>/dev/null
-p=$(cat $W/compile.guard 2>/dev/null); [ -n "$p" ] && kill $p 2>/dev/null && ps="$ps $p"
+p=$(cat $W/compile.guard 2>/dev/null); [ -n "$p" ] && vd_pid_match "$p" compile && stop_rec "$p"
 for p in $(pgrep -f "^unshare -m -u -i -n -p -f -- sh .*--in-ns" 2>/dev/null); do
     _ch=$(cat /proc/$p/task/$p/children 2>/dev/null)
     [ -n "$_ch" ] || _ch=$(pgrep -P "$p" 2>/dev/null)
-    for c in $_ch $p; do kill -9 $c 2>/dev/null && ps="$ps $c"; done
+    for c in $_ch $p; do _sr_s=$(vd_pid_start "$c"); kill -9 $c 2>/dev/null && [ -n "$_sr_s" ] && ps="$ps $c:$_sr_s"; done
 done
 i=0
 while [ -n "$ps" ] && [ $i -lt 10 ]; do
-    a=; for p in $ps; do kill -0 $p 2>/dev/null && a=1; done
+    a=; for _pe in $ps; do _p=${_pe%%:*}; _st=${_pe#*:}; [ "$(vd_pid_start "$_p")" = "$_st" ] && kill -0 "$_p" 2>/dev/null && a=1; done
     [ -n "$a" ] || break
     usleep 100000; i=$((i + 1))
 done
@@ -114,20 +118,20 @@ done
 # 它们还要活几十秒，根目录和 stdout（$LOG）都在系统盘上，storage_umount 等不到就把系统盘留着挂（GitHub #5）。
 # 先 STOP 住它，免得杀子进程的时候它又起新的
 p=$(cat $W/netheal.lock/pid 2>/dev/null); [ -n "$p" ] || p=$(cat $W/netheal.pid 2>/dev/null)
-if [ -n "$p" ] && ! in_anc "$p" && kill -STOP "$p" 2>/dev/null; then
+if [ -n "$p" ] && ! in_anc "$p" && vd_pid_match "$p" netheal "$W/netheal.pid" && kill -STOP "$p" 2>/dev/null; then
     for c in $(pgrep -P "$p" 2>/dev/null); do
         for cc in $(pgrep -P "$c" 2>/dev/null); do
-            for c3 in $(pgrep -P "$cc" 2>/dev/null); do kill $c3 2>/dev/null && ps="$ps $c3"; done
-            kill $cc 2>/dev/null && ps="$ps $cc"
+            for c3 in $(pgrep -P "$cc" 2>/dev/null); do stop_rec "$c3"; done
+            stop_rec "$cc"
         done
-        kill $c 2>/dev/null && ps="$ps $c"
+        stop_rec "$c"
     done
-    kill $p 2>/dev/null && ps="$ps $p"; kill -CONT "$p" 2>/dev/null
+    stop_rec "$p"; kill -CONT "$p" 2>/dev/null
 fi
-for p in $ps; do kill -9 $p 2>/dev/null; done
+for _pe in $ps; do _p=${_pe%%:*}; _st=${_pe#*:}; [ "$(vd_pid_start "$_p")" = "$_st" ] && kill -9 "$_p" 2>/dev/null; done
 kmsg "helpers and container killed"
 for p in $(pgrep -f "^[^ ]*slirp4netns .*--api-socket $W/slirp.sock" 2>/dev/null); do kill $p 2>/dev/null; done
-for f in guard watchdog sleep lipc usb cmd boot afterboot slirp shutw compile aot; do rm -f $W/$f.pid; done
+for f in guard watchdog sleep lipc usb cmd boot afterboot slirp shutw compile aot; do rm -f $W/$f.pid $W/$f.pid.start; done
 rm -rf $W/appslim.lock $W/aot.out $W/compile.quit $W/compile.guard $W/compile.stale $W/compile.lock $W/compile.queue $W/compile.total $W/compile.index $W/booted $W/pkglist.stamp $W/wifi.rx $W/wifi.busy $W/wifi.dl
 [ -n "$STALE" ] || [ "${VD_KEEP_RETRY:-0}" = 1 ] || rm -f $W/boot.retry
 croot=$(chroot_root)        # legacy：容器根的 设备号:inode，要在删 $W/pid、杀 init 之前记下来（之后就读不到了）
@@ -181,7 +185,7 @@ fi
 freezer_cleanup
 kmsg "container mounts released"
 # 多看在前台时换过的显示密度会存进 Android 的设置文件：容器已经没了，趁系统盘还挂着把它抹掉（appprof.sh；下次开机前还会再抹一次）
-[ -f "$VD/boot/lib/appprof.sh" ] && . "$VD/boot/lib/appprof.sh" && appprof_density_scrub >> $LOG 2>&1
+[ -f "$VD_LIB/boot/lib/appprof.sh" ] && . "$VD_LIB/boot/lib/appprof.sh" && appprof_density_scrub >> $LOG 2>&1
 [ -n "$STALE" ] && { rm -f $W/wifi.idleoff; cpu_gov_tune_restore 2>/dev/null || true; loopdio_restore 2>/dev/null || true; lmk_kernel_restore 2>/dev/null || true; ksm_restore 2>/dev/null || true; swapfile_off 2>/dev/null || true; rm -rf $W/kfb; sync 2>/dev/null || true; storage_umount; exit 0; }
 cpu_gov_tune_restore 2>/dev/null || true
 readahead_restore 2>/dev/null || true

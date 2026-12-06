@@ -55,13 +55,18 @@ final class Mobi {
             }
         }
         int count() { return off.length - 1; }
-        byte[] rec(int i) throws Exception { return rec(i, 64 * 1024 * 1024); }
-        byte[] rec(int i, int maxBytes) throws Exception {
-            if (i < 0 || i >= count() || maxBytes < 0) return null;
+        long recLen(int i) throws Exception {
+            if (i < 0 || i >= count()) return -1;
             long a = off[i], b = off[i + 1], flen = f.length();
-            if (a < 0 || b < a || b > flen || b - a > maxBytes) return null;
-            byte[] d = new byte[(int) (b - a)];
-            f.seek(a);
+            if (a < 0 || b < a || b > flen) return -1;
+            return b - a;
+        }
+        byte[] rec(int i) throws Exception { return rec(i, MAX_TABLE_BYTES); }
+        byte[] rec(int i, int maxBytes) throws Exception {
+            long len = recLen(i);
+            if (len < 0 || maxBytes < 0 || len > maxBytes) return null;
+            byte[] d = new byte[(int) len];
+            f.seek(off[i]);
             f.readFully(d);
             return d;
         }
@@ -85,7 +90,7 @@ final class Mobi {
     }
 
     private static Head head(Pdb p, int base) throws Exception {
-        byte[] r = p.rec(base);
+        byte[] r = p.rec(base, MAX_HEAD_BYTES);
         if (r == null || r.length < 16) throw new Exception("MOBI 头读不到");
         Head h = new Head();
         h.base = base;
@@ -141,39 +146,180 @@ final class Mobi {
         } finally { p.close(); }
     }
 
+    private static final int MAX_HEAD_BYTES = 1 * 1024 * 1024;
+    private static final int MAX_TEXT_REC_BYTES = 1 * 1024 * 1024;
+    private static final int MAX_TABLE_BYTES = 4 * 1024 * 1024;
     private static final int MAX_COVER_BYTES = 8 * 1024 * 1024;
     private static final int MAX_RESOURCE_BYTES = 24 * 1024 * 1024;
     private static final int MAX_TEXT_BYTES = 20 * 1024 * 1024;
+    private static final int LOWMEM_TEXT_BYTES = 8 * 1024 * 1024;
+
+    private static boolean isLowMemHeap() {
+        long maxHeap = Runtime.getRuntime().maxMemory();
+        return maxHeap > 0 && maxHeap <= 128L * 1024 * 1024;
+    }
+
+    private static int textLimitBytes() {
+        return isLowMemHeap() ? LOWMEM_TEXT_BYTES : MAX_TEXT_BYTES;
+    }
+
+    /** 直接暴露内部缓冲，避免 toByteArray() 在大书上额外复制一份 20 MB 数组导致低内存 OOM。 */
+    private static final class DirectBuf extends ByteArrayOutputStream {
+        DirectBuf(int cap) { super(cap); }
+        byte[] rawBuf() { return buf; }
+        int rawLen() { return count; }
+    }
+
+    private static final class TextResult {
+        final DirectBuf buf;
+        final boolean truncated;
+        TextResult(DirectBuf buf, boolean truncated) { this.buf = buf; this.truncated = truncated; }
+    }
+
+    /** 在截断 UTF-8 字节流时回退掉末尾不完整的多字节字符，避免解码出 U+FFFD。 */
+    private static int utf8SafeLen(byte[] b, int len) {
+        if (len <= 0) return 0;
+        int i = len - 1;
+        int cont = 0;
+        while (i >= 0 && cont < 3 && (b[i] & 0xC0) == 0x80) { i--; cont++; }
+        if (i < 0) return len;
+        int lead = b[i] & 0xFF;
+        int need;
+        if (lead < 0x80) need = 1;
+        else if ((lead & 0xE0) == 0xC0) need = 2;
+        else if ((lead & 0xF0) == 0xE0) need = 3;
+        else if ((lead & 0xF8) == 0xF0) need = 4;
+        else return i;
+        return (len - i < need) ? i : len;
+    }
 
     private static Epub.Book build(Pdb p, Head h, File f) throws Exception {
-        byte[] raw = text(p, h);
-        String html = new String(raw, cs(h.encoding));
-        raw = null;
+        TextResult tr = textBuf(p, h);
+        DirectBuf db = tr.buf;
+        boolean[] bodyCut = new boolean[] { tr.truncated };
+        int textEnd = sliceFdst(p, h, db.rawBuf(), db.rawLen(), tr.truncated, bodyCut);
+        boolean bodyTruncated = bodyCut[0];
+        if (bodyTruncated && h.encoding == 65001) textEnd = utf8SafeLen(db.rawBuf(), textEnd);
+        String html = new String(db.rawBuf(), 0, textEnd, cs(h.encoding));
+        db = null;
         boolean kf8 = h.version >= 8;
-        List<String> parts = split(html, kf8);
-        html = null;
         Epub.Book book = new Epub.Book();
-        long total = 0;
-        int k = 0;
-        for (int idx = 0; idx < parts.size(); idx++) {
-            String part = parts.get(idx);
-            parts.set(idx, null);
-            part = images(part, h, kf8);
-            Epub.Chapter c = Epub.parseChapter(part, String.format(Locale.US, "part%04d.html", k++));
-            part = null;
-            if (c.text.trim().length() == 0 && c.imgs.isEmpty()) continue;
-            if (total + c.text.length() > Epub.MAX_CHARS && !book.chapters.isEmpty()) { book.truncated = true; break; }
-            total += c.text.length();
-            c.title = "";
-            book.chapters.add(c);
+        book.truncated = bodyTruncated;
+        tr = null;
+        Epub.MetadataBudget metadata = isLowMemHeap()
+            ? new Epub.MetadataBudget(32768, 2 * 1024 * 1024)
+            : new Epub.MetadataBudget(131072, 8 * 1024 * 1024);
+        long[] total = new long[] { 0 };
+        int[] k = new int[] { 0 };
+        // 只在书自身的章节边界解析。按长度切 HTML 会破坏跨片的链接、锚点和正文。
+        Matcher m = (kf8 ? P_HTMLSTART : P_PAGEBREAK).matcher(html);
+        int last = 0;
+        StringBuilder cur = new StringBuilder();
+        boolean keep = true;
+        while (keep && m.find()) {
+            int at = m.start();
+            if (at > last) cur.append(html, last, at);
+            last = kf8 ? at : m.end();
+            if (cur.length() >= 2000 || cur.indexOf("<img") >= 0) {
+                String part = cur.toString();
+                cur = new StringBuilder();
+                keep = appendPart(book, part, h, kf8, total, k, metadata);
+            }
+        }
+        if (keep) {
+            String tail = null;
+            if (cur.length() == 0) {
+                if (last < html.length()) tail = last == 0 ? html : html.substring(last);
+            } else {
+                cur.append(html, last, html.length());
+                tail = cur.toString();
+            }
+            m = null;
+            html = null;
+            cur = null;
+            if (tail != null) appendPart(book, tail, h, kf8, total, k, metadata);
         }
         h.flowData = null;
+        book.metadataLimited = metadata.limited;
         if (book.chapters.isEmpty()) throw new Exception("这本 MOBI 里没有读得出来的文字");
         List<String> titles = new ArrayList<String>();
         for (int i = 0; i < book.chapters.size(); i++) titles.add("");
         Epub.nameTitles(book.chapters, titles, h.title);
         Epub.buildToc(book, null, null);
         return book;
+    }
+
+    private static boolean appendPart(Epub.Book book, String part, Head h, boolean kf8, long[] total, int[] k,
+                                      Epub.MetadataBudget metadata) {
+        if (total[0] >= Epub.MAX_CHARS) {
+            book.truncated = true;
+            return false;
+        }
+        part = images(part, h, kf8);
+        Epub.Chapter c = Epub.parseChapter(part, String.format(Locale.US, "part%04d.html", k[0]++), metadata);
+        if (c.text.trim().length() == 0 && c.imgs.isEmpty()) return true;
+        if (total[0] + c.text.length() > Epub.MAX_CHARS) {
+            book.truncated = true;
+            if (!book.chapters.isEmpty()) return false;
+            int allow = (int) Math.max(1024L, Epub.MAX_CHARS - total[0]);
+            trimChapter(c, allow);
+            total[0] += c.text.length();
+            c.title = "";
+            book.chapters.add(c);
+            return false;
+        }
+        total[0] += c.text.length();
+        c.title = "";
+        book.chapters.add(c);
+        return true;
+    }
+
+    /** 截断首章正文时同步裁剪 links / imgs / heads / ids，避免保留指向截断区之外的越界偏移。 */
+    static void trimChapter(Epub.Chapter c, int maxLen) {
+        if (c == null || c.text == null) return;
+        if (maxLen < 0) maxLen = 0;
+        if (c.text.length() <= maxLen) return;
+        int cut = maxLen;
+        int nl = c.text.lastIndexOf('\n', cut);
+        if (nl > cut / 2) cut = nl;
+        if (cut > 0 && cut < c.text.length() && Character.isLowSurrogate(c.text.charAt(cut))) cut--;
+        c.text = c.text.substring(0, cut);
+        int len = c.text.length();
+        if (!c.links.isEmpty()) {
+            List<Epub.Link> kept = new ArrayList<Epub.Link>();
+            for (Epub.Link lk : c.links) {
+                if (lk.start >= 0 && lk.start < len) {
+                    if (lk.end > len) lk.end = len;
+                    if (lk.end > lk.start) kept.add(lk);
+                }
+            }
+            c.links = kept;
+        }
+        if (!c.imgs.isEmpty()) {
+            List<Epub.Img> kept = new ArrayList<Epub.Img>();
+            for (Epub.Img im : c.imgs) {
+                if (im.pos >= 0 && im.pos < len) kept.add(im);
+            }
+            c.imgs = kept;
+        }
+        if (!c.heads.isEmpty()) {
+            List<int[]> kept = new ArrayList<int[]>();
+            for (int[] hd : c.heads) {
+                if (hd != null && hd.length > 0 && hd[0] >= 0 && hd[0] < len) kept.add(hd);
+            }
+            c.heads = kept;
+        }
+        if (!c.ids.isEmpty()) {
+            java.util.Map<String, int[]> kept = new java.util.HashMap<String, int[]>();
+            for (java.util.Map.Entry<String, int[]> e : c.ids.entrySet()) {
+                int[] v = e.getValue();
+                if (v != null && v.length > 0 && v[0] >= 0 && v[0] < len) {
+                    if (v.length > 1 && v[1] > len) v[1] = len;
+                    kept.put(e.getKey(), v);
+                }
+            }
+            c.ids = kept;
+        }
     }
 
     /** 封面图片的原始字节（EXTH 201）；没有返回 null。 */
@@ -199,23 +345,6 @@ final class Mobi {
 
     private static final Pattern P_PAGEBREAK = Pattern.compile("(?i)<mbp:pagebreak[^>]*>");
     private static final Pattern P_HTMLSTART = Pattern.compile("(?i)<html[\\s>]");
-
-    /** 切成章节：MOBI 6 按 mbp:pagebreak，KF8 按每个文件的 &lt;html&gt;。太碎的（一章不到 2000 字）合到后一章里，免得目录全是一句话的“章节”。 */
-    static List<String> split(String html, boolean kf8) {
-        List<String> out = new ArrayList<String>();
-        Matcher m = (kf8 ? P_HTMLSTART : P_PAGEBREAK).matcher(html);
-        int last = 0;
-        StringBuilder cur = new StringBuilder();
-        while (m.find()) {
-            int at = m.start();
-            if (at > last) cur.append(html, last, at);
-            last = kf8 ? at : m.end();
-            if (cur.length() >= 2000 || cur.indexOf("<img") >= 0 && cur.length() > 0) { out.add(cur.toString()); cur.setLength(0); }
-        }
-        cur.append(html, last, html.length());
-        if (cur.length() > 0) out.add(cur.toString());
-        return out;
-    }
 
     private static final Pattern P_RECINDEX = Pattern.compile("(?i)recindex\\s*=\\s*[\"']?(\\d+)[\"']?");
     private static final Pattern P_EMBED = Pattern.compile("(?i)kindle:embed:([0-9A-V]+)(\\?[^\"'\\s>]*)?");
@@ -281,50 +410,80 @@ final class Mobi {
     // ------------------------------------------------------------------ 解压
 
     static byte[] text(Pdb p, Head h) throws Exception {
+        TextResult tr = textBuf(p, h);
+        DirectBuf db = tr.buf;
+        boolean[] bodyCut = new boolean[] { tr.truncated };
+        int end = sliceFdst(p, h, db.rawBuf(), db.rawLen(), tr.truncated, bodyCut);
+        if (bodyCut[0] && h.encoding == 65001) end = utf8SafeLen(db.rawBuf(), end);
+        return java.util.Arrays.copyOf(db.rawBuf(), end);
+    }
+
+    private static TextResult textBuf(Pdb p, Head h) throws Exception {
         Huff huff = null;
         if (h.compression == 17480) {
             if (h.huffRec < 0) throw new Exception("MOBI 的 HUFF 表找不到");
-            huff = new Huff(p.rec(h.base + h.huffRec));
-            for (int i = 1; i < h.huffCount; i++) huff.cdic(p.rec(h.base + h.huffRec + i));
+            huff = new Huff(p.rec(h.base + h.huffRec, MAX_TABLE_BYTES));
+            for (int i = 1; i < h.huffCount; i++) huff.cdic(p.rec(h.base + h.huffRec + i, MAX_TABLE_BYTES));
         } else if (h.compression != 1 && h.compression != 2) throw new Exception("不认识的 MOBI 压缩方式 " + h.compression);
-        ByteArrayOutputStream out = new ByteArrayOutputStream((int) Math.min(Math.max(h.textLength + 16, 4096L), 4L * 1024 * 1024));
+        int textLimit = textLimitBytes();
+        boolean truncated = false;
+        DirectBuf out = new DirectBuf((int) Math.min(Math.max(h.textLength + 16, 4096L), Math.min(textLimit, 2 * 1024 * 1024)));
         for (int i = 1; i <= h.textRecords; i++) {
-            byte[] r = p.rec(h.base + i);
-            if (r == null) break;
+            long rlen = p.recLen(h.base + i);
+            if (rlen < 0) throw new Exception("MOBI 正文记录损坏（记录 " + i + " 无效）");
+            if (rlen > MAX_TEXT_REC_BYTES) throw new Exception("MOBI 单条正文记录过大（超过 " + (MAX_TEXT_REC_BYTES / 1024) + " KB）");
+            byte[] r = p.rec(h.base + i, MAX_TEXT_REC_BYTES);
+            if (r == null) throw new Exception("MOBI 正文记录读取失败（记录 " + i + "）");
             int n = r.length - trailing(r, h.extraFlags);
             if (n <= 0) continue;
             byte[] d = h.compression == 2 ? palmdoc(r, n) : h.compression == 1 ? java.util.Arrays.copyOf(r, n) : huff.unpack(r, n);
-            int rem = MAX_TEXT_BYTES - out.size();
-            if (rem <= 0) break;
-            out.write(d, 0, Math.min(d.length, rem));
-            if (out.size() >= MAX_TEXT_BYTES) break;
+            int rem = textLimit - out.size();
+            if (rem <= 0) { truncated = true; break; }
+            if (d.length > rem) {
+                out.write(d, 0, rem);
+                truncated = true;
+                break;
+            }
+            out.write(d, 0, d.length);
+            if (out.size() >= textLimit && i < h.textRecords) { truncated = true; break; }
         }
-        byte[] all = out.toByteArray();
-        out = null;
-        // KF8：正文之后还有 CSS / SVG 等流（FDST 表），正文只要第一条；仅保留非正文小切片（不驻留整块 all）
+        return new TextResult(out, truncated);
+    }
+
+    // KF8：正文之后还有 CSS / SVG 等流（FDST 表），正文只要第一条；仅保留非正文小切片（不驻留整块 all）
+    private static int sliceFdst(Pdb p, Head h, byte[] all, int len, boolean rawTruncated, boolean[] bodyCut) throws Exception {
+        int end = len;
+        boolean cut = rawTruncated;
         if (h.fdst > 0) {
-            byte[] fd = p.rec(h.base + h.fdst);
+            byte[] fd = p.rec(h.base + h.fdst, MAX_TABLE_BYTES);
             if (fd != null && fd.length >= 20 && fd[0] == 'F' && fd[1] == 'D' && fd[2] == 'S' && fd[3] == 'T' && u32(fd, 8) >= 1) {
                 long atL = u32(fd, 4);
                 if (atL >= 12 && atL < fd.length) {
                     int cnt = (int) Math.min(u32(fd, 8), 4096), at = (int) atL;
                     byte[][] flowData = new byte[cnt][];
-                    long kept = 0, end = 0;
+                    long kept = 0, f0end = 0;
                     for (int i = 0; i < cnt && at + i * 8 + 8 <= fd.length; i++) {
                         long a = u32(fd, at + i * 8), b = u32(fd, at + i * 8 + 4);
-                        if (i == 0) { end = b; continue; }
-                        long be = Math.min(b, all.length);
+                        if (i == 0) { f0end = b; continue; }
+                        long be = Math.min(b, len);
                         if (a >= 0 && be > a && be - a < 1024 * 1024 && kept + (be - a) <= 2 * 1024 * 1024) {
                             flowData[i] = java.util.Arrays.copyOfRange(all, (int) a, (int) be);
                             kept += (be - a);
                         }
                     }
                     h.flowData = flowData;
-                    if (end > 0 && end < all.length) all = java.util.Arrays.copyOf(all, (int) end);
+                    if (f0end > 0 && f0end <= len) {
+                        end = (int) f0end;
+                        cut = false;
+                    }
                 }
             }
-        } else if (h.textLength > 0 && h.textLength < all.length) all = java.util.Arrays.copyOf(all, (int) h.textLength);
-        return all;
+        } else if (h.textLength > 0 && h.textLength <= len) {
+            end = (int) h.textLength;
+            cut = false;
+        }
+        if (bodyCut != null && bodyCut.length > 0) bodyCut[0] = cut;
+        return end;
     }
 
     /** 每条正文记录末尾的附加数据（多字节字符补齐、索引）有多长，按 MOBI 头的 extra data flags。 */
@@ -384,12 +543,13 @@ final class Mobi {
     /** HUFF/CDIC（kindlegen -c2 的压缩）。 */
     static final class Huff {
         private static final int MAX_HUFF_OUT = 2 * 1024 * 1024;
-        private static final int MAX_DICT_EXPAND = 16 * 1024 * 1024;
+        private static final int MAX_DICT_ENTRIES = 131072;
+        private final long maxDictBytes = isLowMemHeap() ? 4L * 1024 * 1024 : 8L * 1024 * 1024;
         final long[][] dict1 = new long[256][];   // {codelen, term, maxcode}
         final long[] mincode = new long[33], maxcode = new long[33];
         final List<byte[]> dict = new ArrayList<byte[]>();
         final List<Boolean> done = new ArrayList<Boolean>();
-        private long dictExpanded = 0;
+        private long dictBytes = 0;
 
         Huff(byte[] h) throws Exception {
             if (h == null || h.length < 24 || h[0] != 'H' || h[1] != 'U' || h[2] != 'F' || h[3] != 'F') throw new Exception("MOBI 的 HUFF 表坏了");
@@ -416,22 +576,27 @@ final class Mobi {
             long phrases = u32(c, 8), bits = u32(c, 12);
             if (bits > 20 || phrases < dict.size()) throw new Exception("MOBI 的 CDIC 表坏了");
             long n = Math.min(1L << bits, phrases - dict.size());
-            if (n < 0 || dict.size() + n > 1048576L || 16L + n * 2 > c.length) throw new Exception("MOBI 的 CDIC 表坏了");
+            if (n < 0 || dict.size() + n > MAX_DICT_ENTRIES || 16L + n * 2 > c.length) throw new Exception("MOBI 的 CDIC 表坏了");
             for (int i = 0; i < n; i++) {
                 int off = u16(c, 16 + i * 2);
                 if (16 + off + 2 > c.length) throw new Exception("MOBI 的 CDIC 表坏了");
                 int blen = u16(c, 16 + off);
                 int l = blen & 0x7fff;
-                byte[] s = java.util.Arrays.copyOfRange(c, 18 + off, Math.min(c.length, 18 + off + l));
+                if (18L + off + l > c.length) throw new Exception("MOBI 的 CDIC 表坏了");
+                dictBytes += l + 24L;
+                if (dictBytes > maxDictBytes) throw new Exception("MOBI 的 CDIC 字典过大");
+                byte[] s = java.util.Arrays.copyOfRange(c, 18 + off, 18 + off + l);
                 dict.add(s);
                 done.add((blen & 0x8000) != 0);
             }
         }
 
-        byte[] unpack(byte[] in, int len) throws Exception { return unpack(in, len, 0); }
+        byte[] unpack(byte[] in, int len) throws Exception { return unpack(in, len, 0, new long[] { maxDictBytes }); }
 
-        private byte[] unpack(byte[] in, int len, int depth) throws Exception {
+        private byte[] unpack(byte[] in, int len, int depth, long[] workBudget) throws Exception {
             if (depth > 32) throw new Exception("MOBI 的 HUFF 数据坏了");
+            if (len < 0 || (long) len + 8 > workBudget[0]) throw new Exception("MOBI 的 HUFF 数据过大");
+            workBudget[0] -= (long) len + 8;
             byte[] d = java.util.Arrays.copyOf(in, len + 8);
             long bitsleft = (long) len * 8;
             int pos = 0;
@@ -455,13 +620,15 @@ final class Mobi {
                 if (r < 0 || r >= dict.size()) throw new Exception("MOBI 的 HUFF 数据坏了");
                 byte[] s = dict.get(r);
                 if (!done.get(r)) {
-                    s = unpack(s, s.length, depth + 1);
-                    dictExpanded += s.length;
-                    if (dictExpanded > MAX_DICT_EXPAND) throw new Exception("MOBI 的 HUFF 数据过大");
+                    byte[] prev = s;
+                    s = unpack(s, s.length, depth + 1, workBudget);
+                    dictBytes += Math.max(0L, (long) s.length - prev.length);
+                    if (dictBytes > maxDictBytes) throw new Exception("MOBI 的 HUFF 数据过大");
                     dict.set(r, s);
                     done.set(r, true);
                 }
-                if (out.size() + s.length > MAX_HUFF_OUT) throw new Exception("MOBI 的 HUFF 数据过大");
+                if (out.size() + s.length > MAX_HUFF_OUT || s.length > workBudget[0]) throw new Exception("MOBI 的 HUFF 数据过大");
+                workBudget[0] -= s.length;
                 out.write(s, 0, s.length);
                 if (pos + 8 > d.length) break;
             }

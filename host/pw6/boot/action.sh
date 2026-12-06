@@ -31,7 +31,7 @@ send() { _p=$(cat $W/cmd.pid 2>/dev/null); [ -n "$_p" ] && kill -0 "$_p" 2>/dev/
 # POS = 牌子贴着哪条边 / 哪个角（t b l r tl tr bl br，逻辑画面的方向，旋转由显示桥处理），由下面的分派设置
 POS=t
 # 写显示桥的 FIFO：它恰好在检查之后退出的话，打开 FIFO 会一直等读者。放到后台、3 秒后还没写完就放弃
-fifo_put() { ( echo "$1" > $X/epd.fifo ) & fp=$!; ( sleep 3; kill $fp 2>/dev/null ) </dev/null >/dev/null 2>&1 & }
+fifo_put() { _af=$X/epd.fifo; [ -p "$W/epd.ctl.fifo" ] && [ ! -L "$W/epd.ctl.fifo" ] && _af=$W/epd.ctl.fifo; [ -p "$_af" ] && [ ! -L "$_af" ] || return 0; ( echo "$1" > "$_af" ) & fp=$!; ( sleep 3; kill $fp 2>/dev/null ) </dev/null >/dev/null 2>&1 & }
 badge() {   # badge <毫秒> <位置> <图标> <英文小字>|<中文>[|<第二行>]
     _p=$(cat $W/epd.pid 2>/dev/null); [ -p $X/epd.fifo ] && [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null || return 0
     fifo_put "BADGE $1 $2 $3 $4"

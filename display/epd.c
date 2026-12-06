@@ -128,6 +128,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <math.h>
 #include <pthread.h>
 #include <sched.h>
@@ -170,6 +171,7 @@ static char fb2path[600];
 #define PAGE_Y8 3
 static int g_y8 = 0;               /* --y8 1: Y8 (1B/px) zero-copy direct path from hwcomposer (forced off on color panels) */
 static const char *g_stylus_dev = NULL; /* --stylus /dev/input/eventN: Wacom EMR direct ink overlay (KS3/KSC) */
+static const char *g_ctl_fifo = NULL;   /* --ctl-fifo <path>: host-only 0600 control FIFO (privileged commands refused on 0666 fifo) */
 static int g_stylus_ink = 1;            /* --stylus-ink 0|1 / FIFO STYLUS 0|1 */
 static int g_stylus_active = 0;         /* 1 while pen is actively dragging ink on screen */
 static const uint8_t *fby8map = NULL;
@@ -284,6 +286,52 @@ static int mono_level = 0;           /* MONO: DU refreshes thresholded at this g
 static int max_defer_ms = 1200;      /* MAXDEFER */
 static int flip_input_ms = 2000, flip_count_on = 1;   /* FLIPINPUT / FLIPCOUNT */
 static long long fast_until = 0, freeze_until = 0;         /* FAST / FREEZE */
+static int freeze_trusted = 0;                             /* 1 while active freeze came from trusted ctl fifo */
+static long long pub_freeze_budget = 10000;                /* public FIFO FREEZE token bucket (max 10s, refills at 0.5x unfrozen time) */
+static long long pub_freeze_refill_t = 0;
+
+/* Strict decimal parser for public FIFO commands: rejects ERANGE overflow and trailing garbage. */
+static int parse_long_strict(const char *s, long min_v, long max_v, long *out)
+{
+    if (*s != ' ' && *s != '\t') return 0;
+    while (*s == ' ' || *s == '\t') s++;
+    if (!*s) return 0;
+    errno = 0;
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    if (errno == ERANGE || end == s) return 0;
+    while (*end == ' ' || *end == '\t') end++;
+    if (*end != 0 || v < min_v || v > max_v) return 0;
+    *out = v;
+    return 1;
+}
+static int parse_two_longs_strict(const char *s, long min1, long max1, long *o1,
+                                  long min2, long max2, long *o2, int opt2)
+{
+    if (*s != ' ' && *s != '\t') return 0;
+    while (*s == ' ' || *s == '\t') s++;
+    if (!*s) return 0;
+    errno = 0;
+    char *end = NULL;
+    long v1 = strtol(s, &end, 10);
+    if (errno == ERANGE || end == s || v1 < min1 || v1 > max1) return 0;
+    if (*end != 0 && *end != ' ' && *end != '\t') return 0;
+    while (*end == ' ' || *end == '\t') end++;
+    if (!*end) {
+        if (!opt2) return 0;
+        *o1 = v1;
+        return 1;
+    }
+    errno = 0;
+    char *end2 = NULL;
+    long v2 = strtol(end, &end2, 10);
+    if (errno == ERANGE || end2 == end) return 0;
+    while (*end2 == ' ' || *end2 == '\t') end2++;
+    if (*end2 != 0 || v2 < min2 || v2 > max2) return 0;
+    *o1 = v1;
+    *o2 = v2;
+    return 2;
+}
 static int hint_mode = -1, hr_valid = 0, hr_x0, hr_y0, hr_x1, hr_y1;   /* H: mode (-1 = none) and rectangle for the next frame */
 static long long hint_t = 0;
 static int fr_valid = 0, fr_x0, fr_y0, fr_x1, fr_y1, fr_ly0, fr_ly1;  /* the H rectangle (panel box + logical rows) applied to the frame drawn now */
@@ -2868,10 +2916,33 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
     }
     uint8_t *fbmem = mmap(NULL, (size_t)LW * LH * 4 * 2, PROT_READ, MAP_SHARED, sfd, 0);
     if (fbmem == MAP_FAILED) { perror("epd: mmap shm"); return 1; }
+    /* Create and open the privileged ctl-fifo BEFORE epd.fifo: host display_start() polls
+       /proc/<pid>/fd for epd.fifo to decide readiness, so epd.ctl.fifo must already exist. */
+    int ctl_configured = (g_ctl_fifo && g_ctl_fifo[0]);
+    int ctl_ffd = -1;
+    if (ctl_configured) {
+        unlink(g_ctl_fifo);
+        if (mkfifo(g_ctl_fifo, 0600) < 0) {
+            perror("epd: mkfifo ctl-fifo");
+            return 1;
+        }
+        ctl_ffd = open(g_ctl_fifo, O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+        if (ctl_ffd < 0) {
+            perror("epd: open ctl-fifo");
+            return 1;
+        }
+        struct stat cst;
+        if (fchmod(ctl_ffd, 0600) < 0 || fstat(ctl_ffd, &cst) < 0 ||
+            !S_ISFIFO(cst.st_mode) || cst.st_uid != geteuid() || (cst.st_mode & 0777) != 0600) {
+            fprintf(stderr, "epd: ctl-fifo verification failed\n");
+            close(ctl_ffd);
+            return 1;
+        }
+    }
     mkfifo(fifo, 0666);
     chmod(fifo, 0666);
-    int ffd = open(fifo, O_RDWR | O_NONBLOCK);   /* O_RDWR: never see EOF when writers come and go */
-    if (ffd < 0) { perror("epd: open fifo"); return 1; }
+    int ffd = open(fifo, O_RDWR | O_NONBLOCK | O_CLOEXEC);   /* O_RDWR: never see EOF when writers come and go */
+    if (ffd < 0) { perror("epd: open fifo"); if (ctl_ffd >= 0) close(ctl_ffd); return 1; }
     char sleepf[512];
     snprintf(sleepf, sizeof(sleepf), "%s/sleep", ctl);
     {   /* started while Android is already running (the bridge was restarted): hwcomposer.kindle notes the page that holds
@@ -2910,8 +2981,8 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
     snprintf(tflag, sizeof(tflag), "%s/timing", ctl);
     timing_flag = tflag;
 
-    char acc[4096];
-    size_t alen = 0;
+    char acc[4096], ctl_acc[4096];
+    size_t alen = 0, ctl_alen = 0;
     /* a frame that is not drawn yet: a small change waiting for a possible follow-up frame (held_why 1, until held_until),
        or a frame kept back because the panel is still refreshing that area (held_why 2, until the refresh is reported done;
        held_until is only a safety net) */
@@ -2928,9 +2999,11 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
         fd_set rf;
         FD_ZERO(&rf);
         FD_SET(ffd, &rf);
+        if (ctl_ffd >= 0) FD_SET(ctl_ffd, &rf);
         if (pfd >= 0) FD_SET(pfd, &rf);
         if (stylus_fd >= 0) FD_SET(stylus_fd, &rf);
         int maxfd = ffd > pfd ? ffd : pfd;
+        if (ctl_ffd > maxfd) maxfd = ctl_ffd;
         if (stylus_fd > maxfd) maxfd = stylus_fd;
         /* no timeout while idle: sleep until the Android side posts something, a refresh finishes or a signal arrives.
            A deadline only while a frame is held back or a clean-up is due. */
@@ -2994,7 +3067,9 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
             show_page(fbmem, last_page, M_FULL, 1, 0, 0);
             continue;
         }
-        if (sr == 0 || (panel_event && !FD_ISSET(ffd, &rf))) {
+        int ctl_ready = sr > 0 && ctl_ffd >= 0 && FD_ISSET(ctl_ffd, &rf);
+        int pub_ready = sr > 0 && FD_ISSET(ffd, &rf);
+        if (sr == 0 || (panel_event && !ctl_ready && !pub_ready)) {
             nowt = now_ms();
             if (access(sleepf, F_OK) == 0) { held_page = -1; cl_valid = 0; burst_dirty = 0; need_full = 1; pend_y0 = -1; qp_valid = 0; scroll_dirty = 0; scroll_frames = 0; scroll_on = 0; fr_valid = 0; bg_dirty = 0; continue; }
             if (held_page >= 0) {
@@ -3106,14 +3181,19 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
             }
             continue;
         }
-        if (alen >= sizeof(acc) - 1) {
-            fprintf(stderr, "epd: fifo line too long (%zu bytes), discarding\n", alen);
-            alen = 0;
+        int from_ctl = ctl_ready;
+        int cur_ffd = from_ctl ? ctl_ffd : ffd;
+        int trusted = from_ctl || !ctl_configured;
+        char *cur_acc = from_ctl ? ctl_acc : acc;
+        size_t *cur_alen_p = from_ctl ? &ctl_alen : &alen;
+        if (*cur_alen_p >= sizeof(acc) - 1) {
+            fprintf(stderr, "epd: fifo line too long (%zu bytes), discarding\n", *cur_alen_p);
+            *cur_alen_p = 0;
         }
-        ssize_t n = read(ffd, acc + alen, sizeof(acc) - alen - 1);
+        ssize_t n = read(cur_ffd, cur_acc + *cur_alen_p, sizeof(acc) - *cur_alen_p - 1);
         if (n <= 0) continue;
-        alen += (size_t)n;
-        acc[alen] = 0;
+        *cur_alen_p += (size_t)n;
+        cur_acc[*cur_alen_p] = 0;
 
         /* coalesce every complete line into one bounding box, strongest mode wins */
         int have = 0, bx0 = 0, by0 = 0, bx1 = 0, by1 = 0, mode = M_AUTO, redraw = 0, full = 0, page = -1;
@@ -3121,12 +3201,29 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
         long long tstart = 0;
         int merged = 0;      /* the merge loop already waited once in this batch */
         for (;;) {
-        char *line = acc, *nl;
+        char *line = cur_acc, *nl;
         int tlog = g_tlog;
         while ((nl = strchr(line, '\n'))) {
             *nl = 0;
             int x, y, w, h;
             char m = 'A';
+            int is_pub_allowed =
+                (line[0] == 'P' && line[1] == ' ') ||
+                (line[0] == 'Y' && (line[1] == 0 || line[1] == ' ')) ||
+                (line[0] == 'D' && line[1] == ' ') ||
+                (line[0] == 'H' && line[1] == ' ') ||
+                !strcmp(line, "FULL") || !strcmp(line, "REDRAW") ||
+                !strncmp(line, "HINT ", 5) || !strncmp(line, "NOFLIP ", 7) ||
+                !strncmp(line, "FLIPCOUNT ", 10) ||
+                !strncmp(line, "SWIPE ", 6) || !strncmp(line, "LAUNCH ", 7) ||
+                !strncmp(line, "FAST ", 5) || !strncmp(line, "FREEZE ", 7);
+            if (!trusted && !is_pub_allowed) {
+                static unsigned long n_refused = 0;
+                if (++n_refused <= 20 || n_refused % 100 == 0)
+                    fprintf(stderr, "epd: refused non-public command on public fifo (#%lu): %.24s\n", n_refused, line);
+                line = nl + 1;
+                continue;
+            }
             if (!strcmp(line, "QUIT")) quit = 1;
             else if (!strcmp(line, "REDRAW")) redraw = 1;
             else if (!strcmp(line, "FULL")) full = 1;
@@ -3210,7 +3307,7 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
                 }
             }
             else if (!strncmp(line, "FAST", 4)) {
-                long v; if (sscanf(line + 4, "%ld", &v) == 1 && v >= 0) {
+                long v; if (parse_long_strict(line + 4, 0, LONG_MAX, &v)) {
                     long long t = now_ms();
                     if (v > 600000) v = 600000;
                     if (v) { if (!fast_until && !scroll_on) scroll_frames = 0; fast_until = t + v; }
@@ -3219,16 +3316,54 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
                 }
             }
             else if (!strncmp(line, "FREEZE", 6)) {
-                long v; if (sscanf(line + 6, "%ld", &v) == 1 && v >= 0) {
+                long v; if (parse_long_strict(line + 6, 0, LONG_MAX, &v)) {
                     long long t = now_ms();
                     if (v > 10000) v = 10000;
+                    if (freeze_until <= t) freeze_trusted = 0;
+                    if (!trusted) {
+                        if (freeze_trusted) {
+                            if (tlog) fprintf(stderr, "[%lld] epd: public freeze ignored during trusted freeze\n", t);
+                            line = nl + 1;
+                            continue;
+                        }
+                        if (pub_freeze_refill_t == 0) pub_freeze_refill_t = t;
+                        if (freeze_until > t) {
+                            /* Refund unused portion of current public freeze before adjusting */
+                            pub_freeze_budget += freeze_until - t;
+                            if (pub_freeze_budget > 10000) pub_freeze_budget = 10000;
+                            pub_freeze_refill_t = t;
+                        } else if (t > pub_freeze_refill_t) {
+                            long long add = (t - pub_freeze_refill_t) / 2;
+                            if (add > 0) {
+                                pub_freeze_budget += add;
+                                if (pub_freeze_budget > 10000) pub_freeze_budget = 10000;
+                                pub_freeze_refill_t += add * 2;
+                            }
+                        }
+                        if (v > 0) {
+                            if (freeze_until <= t && pub_freeze_budget < 1000) {
+                                if (tlog) fprintf(stderr, "[%lld] epd: public freeze rate-limited (budget=%lld ms)\n", t, pub_freeze_budget);
+                                line = nl + 1;
+                                continue;
+                            }
+                            if (v > pub_freeze_budget) v = (long)pub_freeze_budget;
+                            if (v <= 0) { line = nl + 1; continue; }
+                            pub_freeze_budget -= v;
+                            pub_freeze_refill_t = t + v;
+                        } else {
+                            pub_freeze_refill_t = t;
+                        }
+                        freeze_trusted = 0;
+                    } else {
+                        freeze_trusted = (v > 0);
+                    }
                     freeze_until = v ? t + v : 0;
                     if (held_why == 6 && held_page >= 0) held_until = v ? freeze_until : t;
                     if (tlog) fprintf(stderr, "[%lld] epd: freeze %ld ms\n", t, v);
                 }
             }
             else if (!strncmp(line, "FLIPINPUT", 9)) { int v; if (sscanf(line + 9, "%d", &v) == 1 && v >= 0 && v <= 10000) flip_input_ms = v; }
-            else if (!strncmp(line, "FLIPCOUNT", 9)) { int v; if (sscanf(line + 9, "%d", &v) == 1) { flip_count_on = v != 0; flip_count = 0; gc_count = 0; } }
+            else if (!strncmp(line, "FLIPCOUNT", 9)) { long v; if (parse_long_strict(line + 9, 0, 1, &v)) { flip_count_on = v != 0; flip_count = 0; gc_count = 0; } }
             else if (!strncmp(line, "DIR", 3)) {
                 last_input_ms = now_ms();     /* a swipe / tap (veradroid-input) or a page key (vdbtkeys) */
                 /* DIR <dir>: only the direction; the step count comes from ANIM/--anim-steps.
@@ -3260,8 +3395,8 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
             }
             else if (!strncmp(line, "BADGE ", 6)) bg_command(line + 6);
             else if (!strncmp(line, "LAUNCH", 6)) {
-                int v;
-                if (sscanf(line + 6, "%d", &v) == 1 && v >= 0 && v <= 10000) {
+                long v;
+                if (parse_long_strict(line + 6, 0, 10000, &v)) {
                     if (v == 0) {
                         if (bg_drawn) { if (launch_badged) bg_on = 0; bg_restore(); }
                         launch_end("LAUNCH 0");
@@ -3271,10 +3406,10 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
                 }
             }   /* gesture badge, see bg_tick */
             else if (!strncmp(line, "HINT", 4)) {
-                int ms, pc;
-                if (sscanf(line + 4, "%d %d", &ms, &pc) == 2 && ms > 0 && ms <= 3000 && pc >= 1 && pc <= 100) {
-                    hint_until = now_ms() + ms; hint_pct = pc;
-                    if (tlog) fprintf(stderr, "[%lld] epd: hint %d ms, reagl-min %d%%\n", now_ms(), ms, pc);
+                long ms, pc;
+                if (parse_two_longs_strict(line + 4, 1, 3000, &ms, 1, 100, &pc, 0) == 2) {
+                    hint_until = now_ms() + ms; hint_pct = (int)pc;
+                    if (tlog) fprintf(stderr, "[%lld] epd: hint %ld ms, reagl-min %ld%%\n", now_ms(), ms, pc);
                 }
             }
             else if (!strncmp(line, "SCROLLDELAY", 11)) { int v; if (sscanf(line + 11, "%d", &v) == 1 && v >= 0 && v <= 5000) { scroll_delay_ms = v; if (!v) { scroll_on = 0; scroll_frames = 0; } } }
@@ -3306,7 +3441,7 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
             else if (!strcmp(line, "STATS"))
                 fprintf(stderr, "[%lld] epd: stats sent=%lu flash=%lu qpass=%lu scroll_frames=%lu scroll_clean=%lu scroll_held=%lu gcn=%lu newwin=%lu text_nodither=%lu\n",
                         now_ms(), n_sent, n_flash, n_qpass, n_scroll_frames, n_scroll_clean, n_scroll_held, n_gcn, n_newwin, n_text_nodither);
-            else if (!strncmp(line, "NOFLIP", 6)) { int v; if (sscanf(line + 6, "%d", &v) == 1 && v >= 0 && v <= 5000) noflip_until = now_ms() + v; }
+            else if (!strncmp(line, "NOFLIP", 6)) { long v; if (parse_long_strict(line + 6, 0, 5000, &v)) noflip_until = now_ms() + v; }
             else if (!strncmp(line, "SETTLE2", 7)) { int v; if (sscanf(line + 7, "%d", &v) == 1 && v >= 0 && v <= 400) settle_first = v; }
             else if (!strncmp(line, "SCROLLDU", 8)) { int v; if (sscanf(line + 8, "%d", &v) == 1 && v >= 0 && v <= 5000) { burst_du_ms = waiter_on ? v : 0; if (!v) burst_dirty = 0; } }
             else if (!strncmp(line, "IMG", 3)) { int v; if (sscanf(line + 3, "%d", &v) == 1 && v >= 0 && v <= 100) img_gray_pct = v; }
@@ -3333,10 +3468,10 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
             else if (!strncmp(line, "SWIPE", 5)) {
                 /* SWIPE <dir> <steps>: animate the next change (one shot) with this direction (0 down, 1 up, 2 left, 3 right,
                    in the logical picture) and step count; the ANIM settings are left alone */
-                int d = -1, s = 3;
-                if (swipe_ok == 1 && !swipe_paused() && sscanf(line + 5, "%d %d", &d, &s) >= 1 && d >= 0 && d <= 3) {
-                    once_dir = d;
-                    once_steps = s < 1 ? 1 : s > MTK_MAX_SWIPE ? MTK_MAX_SWIPE : s;
+                long d = -1, s = 3;
+                if (swipe_ok == 1 && !swipe_paused() && parse_two_longs_strict(line + 5, 0, 3, &d, 0, 1000, &s, 1) >= 1) {
+                    once_dir = (int)d;
+                    once_steps = s < 1 ? 1 : s > MTK_MAX_SWIPE ? MTK_MAX_SWIPE : (int)s;
                     once_until = now_ms() + 800;
                     anim_next = 1;
                 }
@@ -3346,7 +3481,7 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
                     page = PAGE_Y8;
                     if (tlog) fprintf(stderr, "[%lld] epd: got %s\n", now_ms(), line);
                     int a, b;
-                    if (sscanf(line + 1, "%d %d", &a, &b) == 2 && b > a) { if (a < ry0) ry0 = a; if (b > ry1) ry1 = b; }
+                    if (sscanf(line + 1, "%d %d", &a, &b) == 2 && a >= 0 && a < LH && b > a && b <= LH) { if (a < ry0) ry0 = a; if (b > ry1) ry1 = b; }
                     else rall = 1;
                     char ym = 0;
                     int mm = (sscanf(line + 1, " %c", &ym) == 1 && (ym == 'F' || ym == 'D' || ym == 'G' || ym == 'R'))
@@ -3357,7 +3492,7 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
             else if (sscanf(line, "P %d %c", &x, &m) >= 1) {
                 page = x == 2 ? (fb2_ok() ? 2 : last_page) : x & 1;
                 if (tlog) fprintf(stderr, "[%lld] epd: got %s\n", now_ms(), line);
-                { int a, b; if (sscanf(line, "P %*d %d %d", &a, &b) == 2 && b > a) { if (a < ry0) ry0 = a; if (b > ry1) ry1 = b; } else rall = 1; }
+                { int a, b; if (sscanf(line, "P %*d %d %d", &a, &b) == 2 && a >= 0 && a < LH && b > a && b <= LH) { if (a < ry0) ry0 = a; if (b > ry1) ry1 = b; } else rall = 1; }
                 int mm = (sscanf(line, "P %*d %c", &m) == 1) ? (m == 'F' ? M_FULL : m == 'D' ? M_DU : m == 'G' ? M_GC16 : m == 'R' ? M_REAGL : M_AUTO) : M_AUTO;
                 if (mm == M_FULL || mode == M_AUTO) mode = mm;
             }
@@ -3378,13 +3513,14 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
             }
             line = nl + 1;
         }
-        alen = strlen(line);
-        memmove(acc, line, alen);
+        *cur_alen_p = strlen(line);
+        memmove(cur_acc, line, *cur_alen_p);
+        if (from_ctl) break;
         /* leading edge: after a quiet moment the first frame goes out at once (a tap or a button press must answer quickly);
            only frames that follow closely (scrolling, animations) are merged */
         {
             long long now_s = now_ms();
-            int page_band = rall || (ry1 > ry0 && ry0 <= LH * 22 / 100 && ry1 >= LH * 78 / 100 && (ry1 - ry0) * 5 >= LH * 2);
+            int page_band = rall || (ry1 > ry0 && ry0 >= 0 && ry1 <= LH && ry0 <= LH * 22 / 100 && ry1 >= LH * 78 / 100 && (long long)(ry1 - ry0) * 5 >= (long long)LH * 2);
             if (!(have || page >= 0) || settle_ms <= 0 || pace || redraw || full || quit || now_s - last_draw_ms > 350 ||
                 scroll_active(now_s) ||
                 (!merged && turn_quiet_ms == 0 && page_band && now_s - last_input_ms < 800)) break;
@@ -3658,6 +3794,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--y8") && i + 1 < argc) g_y8 = atoi(argv[++i]) != 0;
         else if (!strcmp(argv[i], "--stylus") && i + 1 < argc) g_stylus_dev = argv[++i];
         else if (!strcmp(argv[i], "--stylus-ink") && i + 1 < argc) g_stylus_ink = atoi(argv[++i]) != 0;
+        else if (!strcmp(argv[i], "--ctl-fifo") && i + 1 < argc) g_ctl_fifo = argv[++i];
         else if (na < 8) args[na++] = argv[i];
     }
     if (na < 1) { fprintf(stderr, "usage: %s run|test|file ...\n", argv[0]); return 2; }

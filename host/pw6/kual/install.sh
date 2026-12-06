@@ -6,17 +6,21 @@
 #                            = VeraDroid-Legacy.sh：先整屏说明，10 秒后、2 分钟内再点一次才装，用 static/bootstrap-legacy.sh
 #                          其他内核 = VeraDroid-Experimental.sh：bootstrap.sh + VD_EXPERIMENTAL=1
 #                            （bootstrap 自己认 PW6 / Colorsoft / PW5 / KT5 / KT6 / Scribe，PW6 上这个变量不起作用）
-#   install.sh offline   documents 里的离线包（VeraDroid-Offline.sh；老机型同样要点两次）
+#   install.sh offline   调用已配置的宿主离线安装器，documents 只存安装数据
 #   install.sh experimental  旧菜单项的名字（升级前装的 menu.json 还在用），和 online 一样
 # 同一个文件在 host/pw6、host/k49、host/legacy 的 kual/ 里，也是官网 static/veradroid-kual.zip 里的那份（两条线共用）。
-PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH; export PATH
+mode=${1:-online}
+case "$mode" in
+    offline) PATH=/usr/bin:/bin:/usr/sbin:/sbin ;;
+    *) PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH ;;
+esac
+export PATH
 trap '' PIPE HUP
 BASE=${VD_BASE:-https://veradroid.wenjin.jp}
 LOG=/mnt/us/veradroid/logs/install.log
 mkdir -p /mnt/us/veradroid/logs 2>/dev/null
 if : >>"$LOG" 2>/dev/null; then exec >>"$LOG" 2>&1; fi
 KR=${VD_TEST_UNAME:-$(uname -r)}
-mode=${1:-online}
 echo "==== $(date) KUAL install.sh $mode: uid=$(id -u 2>/dev/null) kernel $KR fw=$(head -1 /etc/prettyversion.txt 2>/dev/null)"
 rm -f /tmp/vd-progress.on
 EN=   # eips 后备时显示的英文（eips 没有中文字形），| 分行
@@ -26,8 +30,16 @@ screen() { # 多行文字整屏显示：fbink + Kindle 自带中文字体；都�
     txt=$(printf '%s\n' "$@")
     w=$(cut -d, -f1 /sys/class/graphics/fb0/virtual_size 2>/dev/null); px=$((${w:-0} / 40)); [ "$px" -ge 24 ] 2>/dev/null || px=24
     if [ -n "$ft" ]; then   # 每个候选都试：noexec 的 /mnt/base-us、老固件上起不来的动态 fbink
-        for fb in "$(command -v fbink 2>/dev/null)" /mnt/base-us/veradroid/bin/fbink /var/local/kmc/bin/fbink /mnt/us/libkh/bin/fbink /mnt/us/koreader/fbink; do
+        if [ "$mode" = offline ]; then
+            set -- /usr/bin/fbink /usr/sbin/fbink
+        else
+            set -- "$(command -v fbink 2>/dev/null)" /mnt/base-us/veradroid/bin/fbink /var/local/kmc/bin/fbink /mnt/us/libkh/bin/fbink /mnt/us/koreader/fbink
+        fi
+        for fb in "$@"; do
             [ -n "$fb" ] && [ -x "$fb" ] || continue
+            if [ "$mode" = offline ]; then
+                [ -f "$fb" ] && [ ! -L "$fb" ] || continue
+            fi
             "$fb" -q -c -t regular="$ft",px=$px,top=40,left=30,right=30 "$txt" >/dev/null 2>&1 && return 0
         done
     fi
@@ -63,10 +75,15 @@ if [ -z "${VD_TEST_UNAME:-}" ] && [ -z "${VD_INSTALL_BG:-}" ] && command -v sets
 fi
 case "$mode" in
     offline)
-        for d in /mnt/us/documents /mnt/base-us/documents; do
-            [ -f "$d/VeraDroid-Offline.sh" ] && exec sh "$d/VeraDroid-Offline.sh"
-        done
-        fail "documents 里没有离线包（VeraDroid-Offline.sh）：请把官网离线整包里的文件全部放进 documents" "No offline package (VeraDroid-Offline.sh) in documents"
+        VDO_TRUST=/var/local/veradroid
+        installer=$VDO_TRUST/VeraDroid-Offline.sh
+        if [ ! -L "$VDO_TRUST" ] && [ "$(stat -c %u:%a "$VDO_TRUST" 2>/dev/null)" = 0:755 ] &&
+            [ -f "$installer" ] && [ ! -L "$installer" ]; then
+            case "$(stat -c %u:%a "$installer" 2>/dev/null)" in
+                0:644|0:755) exec sh "$installer" ;;
+            esac
+        fi
+        fail "离线安装器尚未配置，请先安装可信的离线发布验证器" "Install the trusted VeraDroid offline launcher first."
         ;;
     online|experimental) ;;
     *) fail "未知的菜单项：$mode" "Unknown menu item: $mode" ;;

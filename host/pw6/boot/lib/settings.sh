@@ -196,12 +196,12 @@ settings_load() {
     lowmem_ram || ZRAM_MB=768      # 1 GB：512 MB 的 zram 被冻结的 Kindle 界面占满（.18 实测 100%），lmkd 就只能杀应用
     # Optional per-model overlay (models/<id>.conf). User settings.conf still wins.
     m=$(cat "$SYS/model" 2>/dev/null)
-    if [ -n "$m" ] && [ -f "$VD/models/$m.conf" ]; then
-        . "$VD/models/$m.conf"
+    if [ -n "$m" ] && [ -f "${VD_LIB:-$VD}/models/$m.conf" ]; then
+        . "${VD_LIB:-$VD}/models/$m.conf"
     fi
     # Colorsoft / Scribe Colorsoft (32bpp CFA) installs the pw6 bundle and may have model=pw6: detect 32bpp panel and load cs.conf unless cs/ksc already loaded
-    if [ "$m" != cs ] && [ "$m" != ksc ] && [ "$(cat /sys/class/graphics/fb0/bits_per_pixel 2>/dev/null)" = 32 ] && [ -f "$VD/models/cs.conf" ]; then
-        . "$VD/models/cs.conf"
+    if [ "$m" != cs ] && [ "$m" != ksc ] && [ "$(cat /sys/class/graphics/fb0/bits_per_pixel 2>/dev/null)" = 32 ] && [ -f "${VD_LIB:-$VD}/models/cs.conf" ]; then
+        . "${VD_LIB:-$VD}/models/cs.conf"
     fi
     settings_migrate_saverexit
     [ -f "$SYS/settings.conf" ] && . "$SYS/settings.conf"

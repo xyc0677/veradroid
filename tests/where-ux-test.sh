@@ -56,8 +56,9 @@ for B in cloud/static/bootstrap.sh cloud/static/bootstrap-legacy.sh; do
 done
 for r in $READMES; do
     [ -f "$r" ] || continue
-    head -1 "$r" | grep -q '^把下面 3 个文件放进 documents（VeraDroid 离线安装包' || F "$r: first line"
-    grep -q 'VeraDroid-Offline.sh.*VeraDroid 安装（离线）' "$r" || F "$r: does not say which file is the installer"
+    head -1 "$r" | grep -q '^VeraDroid 离线安装包' || F "$r: first line"
+    grep -q '/var/local/veradroid/VeraDroid-Offline.sh' "$r" || F "$r: does not name the trusted installer"
+    grep -q '\.release.sig' "$r" || F "$r: does not list the release signature"
     [ "$(wc -c < "$r")" -lt 4096 ] || F "$r: too big for is_offline_readme"
 done
 

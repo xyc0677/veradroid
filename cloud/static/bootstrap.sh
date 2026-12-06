@@ -1,7 +1,9 @@
 #!/bin/sh
 # VeraDroid PW6 one-click bootstrap for an already jailbroken Kindle with SSH.
 #   curl -fsSL https://veradroid.wenjin.jp/bootstrap.sh | sh
-PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH; export PATH   # 系统自带的 curl/tar 优先：越狱工具或插件装的 curl 可能没有根证书（HTTPS 全部失败）
+if [ -n "${VD_BUNDLE:-}" ]; then PATH=/usr/bin:/bin:/usr/sbin:/sbin
+else PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH; fi
+export PATH
 set -eu
 BASE="${VD_BASE:-https://veradroid.wenjin.jp}"
 MIRROR="${VD_MIRROR:-}"
@@ -11,38 +13,43 @@ MIRROR="${VD_MIRROR:-}"
 #   VD_IP=203.0.113.10
 #   VD_DNS=223.5.5.5
 load_network_conf() {
-    [ -f "$1" ] || return 0
-    while IFS='=' read -r _k _v || [ -n "$_k" ]; do
-        _k=$(printf '%s' "$_k" | tr -d '\r')
-        _v=$(printf '%s' "$_v" | tr -d '\r')
-        while :; do case "$_k" in ' '*|'	'*) _k=${_k#?} ;; *) break ;; esac; done
-        case "$_k" in ''|'#'*) continue ;; esac
-        _k=${_k#export }
-        while :; do case "$_k" in ' '*|'	'*) _k=${_k#?} ;; *) break ;; esac; done
+    [ -f "$1" ] && [ ! -L "$1" ] || return 0
+    [ "$(wc -c < "$1" 2>/dev/null || echo 99999)" -le 16384 ] 2>/dev/null || return 0
+    while IFS= read -r _line || [ -n "$_line" ]; do
+        _line=$(printf '%s' "$_line" | tr -d '\r')
+        while :; do case "$_line" in ' '*|'	'*) _line=${_line#?} ;; *) break ;; esac; done
+        case "$_line" in ''|'#'*) continue ;; *=*) ;; *) continue ;; esac
+        _k=${_line%%=*}; _v=${_line#*=}
+        case "$_k" in 'export '*|'export	'*) _k=${_k#export}; while :; do case "$_k" in ' '*|'	'*) _k=${_k#?} ;; *) break ;; esac; done ;; esac
         while :; do case "$_k" in *' '|*'	') _k=${_k%?} ;; *) break ;; esac; done
-        case "$_k" in VD_PROXY|VD_IP|VD_DNS|VD_DIRECT|VD_MIRROR|VD_SEGS|VD_PARTS|VD_BASE|BASE) ;; *) continue ;; esac
+        # 仅允许从不可信的 network.conf 覆盖网络传输参数，不允许重定向 BASE / VD_MIRROR / 非官方 VD_DIRECT 改变安装信任源
+        case "$_k" in VD_PROXY|VD_IP|VD_DNS|VD_DIRECT|VD_SEGS|VD_PARTS) ;; *) continue ;; esac
         while :; do case "$_v" in ' '*|'	'*) _v=${_v#?} ;; *) break ;; esac; done
+        case "$_v" in
+            \"*\"*) _v=${_v#\"}; _v=${_v%%\"*} ;;
+            \'*\'*) _v=${_v#\'}; _v=${_v%%\'*} ;;
+            *)      _v=${_v%%#*} ;;
+        esac
         while :; do case "$_v" in *' '|*'	') _v=${_v%?} ;; *) break ;; esac; done
-        case "$_v" in \"*\") _v=${_v#\"}; _v=${_v%\"} ;; \'*\') _v=${_v#\'}; _v=${_v%\'} ;; esac
         case "$_v" in *[\;\|\&\$\`\(\)\<\>\\\"\'\ \	]*) continue ;; esac
         case "$_k" in
-            VD_PROXY)     VD_PROXY=$_v ;;
-            VD_IP)        VD_IP=$_v ;;
-            VD_DNS)       VD_DNS=$_v ;;
-            VD_DIRECT)    VD_DIRECT=$_v ;;
-            VD_MIRROR)    VD_MIRROR=$_v; MIRROR=$_v ;;
-            VD_SEGS)      case "$_v" in [1-6]) VD_SEGS=$_v ;; esac ;;
-            VD_PARTS)     case "$_v" in 0|1) VD_PARTS=$_v ;; esac ;;
-            VD_BASE|BASE) case "$_v" in http://*|https://*) BASE=$_v ;; esac ;;
+            VD_PROXY)  case "$_v" in ''|-*|*[!A-Za-z0-9._:/@\[\]-]*) ;; *) VD_PROXY=$_v ;; esac ;;
+            VD_IP)     case "$_v" in ''|-*|*[!0-9a-fA-F.:\[\]]*) ;; *) VD_IP=$_v ;; esac ;;
+            VD_DNS)    case "$_v" in ''|-*|*[!0-9a-fA-F.,:\[\]]*) ;; *) VD_DNS=$_v ;; esac ;;
+            VD_DIRECT) case "$_v" in ''|https://dl.wenjin.jp|https://dl.wenjin.jp/|https://veradroid.wenjin.jp|https://veradroid.wenjin.jp/) VD_DIRECT=$_v ;; esac ;;
+            VD_SEGS)   case "$_v" in [1-6]) VD_SEGS=$_v ;; esac ;;
+            VD_PARTS)  case "$_v" in 0|1) VD_PARTS=$_v ;; esac ;;
         esac
     done < "$1"
 }
 load_network_conf /mnt/base-us/veradroid/network.conf
-CURL_OPTS=
-[ -n "${VD_PROXY:-}" ] && CURL_OPTS="$CURL_OPTS -x $VD_PROXY"
-[ -n "${VD_IP:-}" ] && CURL_OPTS="$CURL_OPTS --resolve veradroid.wenjin.jp:443:$VD_IP --resolve veradroid.wenjin.jp:80:$VD_IP"
-[ -n "${VD_DNS:-}" ] && CURL_OPTS="$CURL_OPTS --dns-servers $VD_DNS"
-curl_do() { curl $CURL_OPTS "$@"; }
+curl_do() {
+    set -- "$@"
+    [ -n "${VD_DNS:-}" ] && set -- --dns-servers "$VD_DNS" "$@"
+    [ -n "${VD_IP:-}" ] && set -- --resolve "veradroid.wenjin.jp:443:$VD_IP" --resolve "veradroid.wenjin.jp:80:$VD_IP" "$@"
+    [ -n "${VD_PROXY:-}" ] && set -- -x "$VD_PROXY" "$@"
+    curl "$@"
+}
 # --retry-all-errors 是 curl 7.71 才有的：老固件（Voyage 5.13.6 自带 curl 7.61）遇到不认识的选项直接退出，
 # 安装包一个字节都不下载就报“下载失败”（kv-5136 模拟器实测）。不支持时只用 --retry（只重试临时性错误，断点续传照旧）。
 RETRY_ALL=; curl --help all 2>/dev/null | grep -q -- --retry-all-errors && RETRY_ALL=--retry-all-errors
@@ -395,7 +402,7 @@ vdr_fs_kb() { # 超级块里文件系统的大小（KB）
 }
 vdr_tool() {
     command -v "$1" 2>/dev/null && return 0
-    if [ -x "$VDR_TOP/veradroid/bin/$1" ]; then echo "$VDR_TOP/veradroid/bin/$1"; return 0; fi
+    if [ -z "${VD_BUNDLE:-}" ] && [ -x "$VDR_TOP/veradroid/bin/$1" ]; then echo "$VDR_TOP/veradroid/bin/$1"; return 0; fi
     return 1
 }
 # 把没挂着的镜像缩到刚好放得下里面的东西（超级块说文件系统不超过目标才截短：和 storage.sh 的 st_cut 同一道闸）
@@ -643,6 +650,7 @@ vd_launch_backup() {
 }
 mkdir -p "$VD_LOGS" "$VD_STATE" "$VD_BACKUP" 2>/dev/null || true
 TMP=/mnt/base-us/veradroid/state/install.$$
+VDO_STAGE_ROOT=; VDO_STAGE=
 trap 'rm -rf "$TMP"' EXIT
 # BH081-3：同一时间只允许一个安装器（书库脚本连点两次 / KUAL + 自动更新同时跑，会互相 mv 程序目录）。
 # 被 kill / 断电的上一次安装留下的 veradroid-install.<pid>（整包 + 解压，约 300 MB）和还在往里写的 curl/tar 子进程，在这里清掉。
@@ -657,7 +665,7 @@ vd_kill_users() {
     done
 }
 vd_unlock() { [ "$(cat "$INSTALL_LOCK/pid" 2>/dev/null)" = "$$" ] || return 0; rm -f "$INSTALL_LOCK/pid" "$INSTALL_LOCK/boot" "$INSTALL_LOCK/phase"; rmdir "$INSTALL_LOCK" 2>/dev/null || true; }
-vd_cleanup() { _vrc=$?; set +eu; [ "${VD_IMG_FRESH:-0}" = 1 ] && [ -f "$SYSTEM_IMG" ] && rm -f "$SYSTEM_IMG"; type ui_on_exit >/dev/null 2>&1 && ui_on_exit "$_vrc"; type syncer_off >/dev/null 2>&1 && syncer_off; vd_kill_users "$TMP"; rm -rf "$TMP"; type vd_kindle_back >/dev/null 2>&1 && vd_kindle_back; type vd_awake_restore >/dev/null 2>&1 && vd_awake_restore; type vd_ssh_back >/dev/null 2>&1 && vd_ssh_back; vd_unlock; }
+vd_cleanup() { _vrc=$?; set +eu; [ "${VD_IMG_FRESH:-0}" = 1 ] && [ -f "$SYSTEM_IMG" ] && rm -f "$SYSTEM_IMG"; type ui_on_exit >/dev/null 2>&1 && ui_on_exit "$_vrc"; type syncer_off >/dev/null 2>&1 && syncer_off; vd_kill_users "$TMP"; type vd_kindle_back >/dev/null 2>&1 && vd_kindle_back; rm -rf "$TMP"; type vdo_stage_close >/dev/null 2>&1 && vdo_stage_close; type vd_awake_restore >/dev/null 2>&1 && vd_awake_restore; type vd_ssh_back >/dev/null 2>&1 && vd_ssh_back; vd_unlock; }
 vd_lock_alive() {
     _vlp=$1; _vlb=$2; _vld=$3
     case "$_vlp" in ''|*[!0-9]*) return 1 ;; esac
@@ -745,17 +753,48 @@ vd_wifi_awake
 # 桌面里点的更新装完以后 SSH 连不上了，只能到设备上重开）。安装前没开的不碰。
 vd_ssh_pids() { ls -l /proc/[0-9]*/exe 2>/dev/null | grep -c -e '-> /var/tmp/veradroid-dropbear' -e '-> /var/tmp/veradroid-ssh/dropbear' || true; }
 VD_SSHWAS=$(vd_ssh_pids)
+VD_SSHSH_SHA=6503716cc45bc95ec7e27919b1b4b94c68af17da5c789bd92eb4bc7fc17bd3fa
+VD_DROPBEAR_SHA=0e4340bcc9f098f87f0a27bee3f9cb0ee34a40a53e76e7c6367a2644f7898297
 vd_ssh_back() {
     [ "${VD_SSHWAS:-0}" -gt 0 ] 2>/dev/null || return 0
     VD_SSHWAS=0
     [ "$(vd_ssh_pids)" -gt 0 ] 2>/dev/null && return 0
-    # 诊断包（docs/ssh-diagnostics.md）或旧的书库脚本 VeraDroidSSH-On.sh（KOReader 的 dropbear，-D 在 $VD/ssh 里）
-    for f in /mnt/us/documents/VeraDroid-SSH/VeraDroid-SSH.sh /mnt/us/documents/VeraDroidSSH-On.sh; do
-        { [ -f "$f" ] && [ ! -L "$f" ]; } || continue
-        vlog "diagnostic ssh was running before the install and is gone: starting it again ($f)"
-        ( cd / && VD_SSH_HOLD=0 setsid sh "$f" ) </dev/null >/dev/null 2>&1 &
-        break
-    done
+    # 书库目录（/mnt/us/documents）对 Android 应用可写：绝不直接执行其中脚本；必须先拷入 0700 私有目录并核对钉死的 SHA-256
+    _sb_src=/mnt/us/documents/VeraDroid-SSH
+    if [ -L "$_sb_src" ] || [ ! -f "$_sb_src/VeraDroid-SSH.sh" ] || [ -L "$_sb_src/VeraDroid-SSH.sh" ]; then
+        return 0
+    fi
+    _sb_d=
+    if command -v mktemp >/dev/null 2>&1; then
+        _sb_d=$(umask 077 && mktemp -d /tmp/vd-sshback.XXXXXX 2>/dev/null) || _sb_d=
+    fi
+    if [ -z "$_sb_d" ]; then
+        _sbi=0
+        while [ $_sbi -lt 16 ]; do
+            _sbc="/tmp/vd-sshback.$$.$_sbi"
+            if ( umask 077 && mkdir "$_sbc" ) 2>/dev/null; then _sb_d=$_sbc; break; fi
+            _sbi=$((_sbi + 1))
+        done
+    fi
+    [ -n "$_sb_d" ] && [ -d "$_sb_d" ] || return 0
+    if ! cp "$_sb_src/VeraDroid-SSH.sh" "$_sb_d/VeraDroid-SSH.sh" 2>/dev/null; then
+        rm -rf "$_sb_d"
+        return 0
+    fi
+    if ! verify_sha "$_sb_d/VeraDroid-SSH.sh" "$VD_SSHSH_SHA"; then
+        rm -rf "$_sb_d"
+        vlog "diagnostic ssh: VeraDroid-SSH.sh checksum mismatch, refused to run"
+        return 0
+    fi
+    if [ -f "$_sb_src/dropbear" ] && [ ! -L "$_sb_src/dropbear" ]; then
+        cp "$_sb_src/dropbear" "$_sb_d/dropbear" 2>/dev/null || true
+        if [ -f "$_sb_d/dropbear" ] && ! verify_sha "$_sb_d/dropbear" "$VD_DROPBEAR_SHA"; then
+            rm -f "$_sb_d/dropbear"
+            vlog "diagnostic ssh: documents/VeraDroid-SSH/dropbear checksum mismatch, not used"
+        fi
+    fi
+    vlog "diagnostic ssh was running before the install and is gone: starting verified copy"
+    ( cd / && VD_SSH_HOLD=0 sh "$_sb_d/VeraDroid-SSH.sh"; rm -rf "$_sb_d" ) </dev/null >/dev/null 2>&1 &
     return 0
 }
 vd_awake_restore() {
@@ -805,6 +844,8 @@ progress_line() { # pct label
     pad=$(printf '%*s' "$empty" '' | tr ' ' '-')
     show "$2 ${pct}% [${bar}${pad}]"
 }
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 # BEGIN vd_progress
 # “方块”风格的进度画面（安装器、开机画面、回到 Kindle 共用；docs/progress-ui.md）。同一份代码在 cloud/static/bootstrap.sh 里
 # 也有一份（# BEGIN vd_progress … # END vd_progress 之间，两份必须一样：tools/sync-progress.sh 从这里拷过去）。
@@ -852,8 +893,16 @@ VP_FEN=$(vp_font $VPF/Amazon-Ember-Bold.ttf $VPF/AmazonEmberBold-Bold.ttf $VPF/A
 [ -n "$VP_FEN" ] || VP_FEN=$VP_FZB
 # 找一个能跑的 FBInk：每个候选真的跑一次 -e（KT6 上越狱自带的那个会段错误）。$@ = 额外的候选（放在前面）
 vp_fb_find() {
-    for f in "$@" "${VD:-/mnt/base-us/veradroid}/bin/fbink" /mnt/us/libkh/bin/fbink /mnt/us/koreader/fbink /usr/bin/fbink /usr/local/bin/fbink; do
+    if [ -n "${VD_BUNDLE:-}" ]; then
+        set -- /usr/bin/fbink /usr/sbin/fbink
+    else
+        set -- "$@" "${VD:-/mnt/base-us/veradroid}/bin/fbink" /mnt/us/libkh/bin/fbink /mnt/us/koreader/fbink /usr/bin/fbink /usr/local/bin/fbink
+    fi
+    for f in "$@"; do
         [ -n "$f" ] && [ -x "$f" ] || continue
+        if [ -n "${VD_BUNDLE:-}" ]; then
+            [ -f "$f" ] && [ ! -L "$f" ] || continue
+        fi
         e=$("$f" -e 2>/dev/null) || continue
         w=$(printf '%s' "$e" | tr ';' '\n' | sed -n 's/^viewWidth=//p' | head -1)
         h=$(printf '%s' "$e" | tr ';' '\n' | sed -n 's/^viewHeight=//p' | head -1)
@@ -1224,15 +1273,41 @@ vp_netcheck() {
 }
 # 桌面“网络诊断”（宿主命令 netdiag，结果写 $X/ctl/netdiag.status）：和安装器同样的三项检查，再用真实的安装包测几秒下载速度
 # （只连我们自己的服务器，不找第三方测速站）。在子 shell 里跑：会读 network.conf（代理 / DNS / IP）。
+vp_load_netconf() {
+    [ -f "$1" ] && [ ! -L "$1" ] || return 0
+    [ "$(wc -c < "$1" 2>/dev/null || echo 99999)" -le 16384 ] 2>/dev/null || return 0
+    while IFS= read -r _pl || [ -n "$_pl" ]; do
+        _pl=$(printf '%s' "$_pl" | tr -d '\r')
+        while :; do case "$_pl" in ' '*|'	'*) _pl=${_pl#?} ;; *) break ;; esac; done
+        case "$_pl" in ''|'#'*) continue ;; *=*) ;; *) continue ;; esac
+        _pk=${_pl%%=*}; _pv=${_pl#*=}
+        case "$_pk" in 'export '*|'export	'*) _pk=${_pk#export}; while :; do case "$_pk" in ' '*|'	'*) _pk=${_pk#?} ;; *) break ;; esac; done ;; esac
+        while :; do case "$_pk" in *' '|*'	') _pk=${_pk%?} ;; *) break ;; esac; done
+        while :; do case "$_pv" in ' '*|'	'*) _pv=${_pv#?} ;; *) break ;; esac; done
+        case "$_pv" in
+            \"*\"*) _pv=${_pv#\"}; _pv=${_pv%%\"*} ;;
+            \'*\'*) _pv=${_pv#\'}; _pv=${_pv%%\'*} ;;
+            *)      _pv=${_pv%%#*} ;;
+        esac
+        while :; do case "$_pv" in *' '|*'	') _pv=${_pv%?} ;; *) break ;; esac; done
+        case "$_pk" in
+            VD_PROXY) case "$_pv" in ''|-*|*[!A-Za-z0-9._:/@\[\]-]*) ;; *) VD_PROXY=$_pv ;; esac ;;
+            VD_IP)    case "$_pv" in ''|-*|*[!0-9a-fA-F.:\[\]]*) ;; *) VD_IP=$_pv ;; esac ;;
+            VD_DNS)   case "$_pv" in ''|-*|*[!0-9a-fA-F.,:\[\]]*) ;; *) VD_DNS=$_pv ;; esac ;;
+        esac
+    done < "$1"
+}
 vp_netdiag() { # 输出文件 [服务器根地址]
     nf=$1; nb=${2:-https://veradroid.wenjin.jp}
     VD=${VD:-/mnt/base-us/veradroid}
-    load_network_conf "$VD/network.conf"
-    CURL_OPTS=
-    [ -n "${VD_PROXY:-}" ] && CURL_OPTS="$CURL_OPTS -x $VD_PROXY"
-    [ -n "${VD_IP:-}" ] && CURL_OPTS="$CURL_OPTS --resolve veradroid.wenjin.jp:443:$VD_IP --resolve veradroid.wenjin.jp:80:$VD_IP"
-    [ -n "${VD_DNS:-}" ] && CURL_OPTS="$CURL_OPTS --dns-servers $VD_DNS"
-    type curl_do >/dev/null 2>&1 || curl_do() { curl $CURL_OPTS "$@"; }
+    vp_load_netconf "$VD/network.conf"
+    type curl_do >/dev/null 2>&1 || curl_do() {
+        set -- "$@"
+        [ -n "${VD_DNS:-}" ] && set -- --dns-servers "$VD_DNS" "$@"
+        [ -n "${VD_IP:-}" ] && set -- --resolve "veradroid.wenjin.jp:443:$VD_IP" --resolve "veradroid.wenjin.jp:80:$VD_IP" "$@"
+        [ -n "${VD_PROXY:-}" ] && set -- -x "$VD_PROXY" "$@"
+        curl "$@"
+    }
     t0=$(date +%s)
     vp_kvw "$nf" state=running step=check "line1=正在检查 Wi-Fi、域名解析、服务器…" "start=$t0"
     if ! vp_netcheck "$nb"; then
@@ -1272,12 +1347,9 @@ ui_start() {
     [ "${VD_NO_START:-0}" = 1 ] && us=${us% boot}
     um=manual; [ -n "$UI_AUTO" ] && um=auto; [ -n "${VD_BUNDLE:-}" ] && um=local
     VP_KV="mode=$um model=$MODEL"
-    # 离线整包：新包的 bin/fbink 在 tar 的最前面，读头 4 MB 就能解出来，一开始就画整屏方块画面
+    # 安全：整包尚未通过 SHA-256 校验前绝不提前解出并执行其中的 bin/fbink；本机已装旧版 FBInk 由 vp_begin 自动复用，
+    # 全新安装则在 verify_sha + 解压完成后（vp_upgrade）再切到 FBInk 进度画面。
     uf=
-    if [ -n "${VD_BUNDLE:-}" ] && [ -f "$VD_BUNDLE" ]; then
-        mkdir -p "$TMP/early" 2>/dev/null && { head -c 4194304 "$VD_BUNDLE" | tar -xzf - -C "$TMP/early" veradroid-pw6/bin/fbink; } >/dev/null 2>&1 || true
-        [ -x "$TMP/early/veradroid-pw6/bin/fbink" ] && uf="$TMP/early/veradroid-pw6/bin/fbink"
-    fi
     vp_begin "$ut" "$uc" "Kindle ${MODEL} · 固件 ${FW:-?} · 安装期间别关机、别拔电" \
         "日志：veradroid/logs/install.log ｜ 一步卡住超过 15 分钟：长按电源键重启 Kindle，再点一次安装（书和设置不会丢）" "$us" $uf
     vlog "progress: mode=$VP_MODE fbink=${VP_FB:-none} ${VP_W}x${VP_H} steps=$us auto=${UI_AUTO:-0}"
@@ -1554,13 +1626,7 @@ vd_download() {
 可以换个网络，或改用离线整包（官网下载，电脑拷进 Kindle）。"
             fi
             vp_progress $du_pct "$du_l1" "$du_l2"
-            # 新的整包把 bin/fbink 放在最前面（打包脚本）：下了几 MB 就能把它先解出来，换上整屏方块画面
-            if [ -z "$DL_EARLY" ] && [ "$VP_MODE" != fb ] && [ $du_sz -gt 3145728 ]; then
-                DL_EARLY=1; mkdir -p "$TMP/early"
-                du_f=$du_o; [ -f "$du_o.seg/0" ] && du_f=$du_o.seg/0   # 分段下载时文件开头在第 0 段
-                tar -xzf "$du_f" -C "$TMP/early" veradroid-pw6/bin/fbink >/dev/null 2>&1 || true
-                [ -x "$TMP/early/veradroid-pw6/bin/fbink" ] && vp_upgrade "$TMP/early/veradroid-pw6/bin/fbink"
-            fi
+            # 安全：下载流未通过完整 SHA-256 校验前，绝不提前解出并执行包内 bin/fbink（待 verify_sha 后由 vp_upgrade 切换）
         done
         DL_RC=0; wait $du_p 2>/dev/null || true; VP_EN2=
         DL_RC=$(cat "$du_o.rc" 2>/dev/null || echo 1); rm -f "$du_o.rc"; [ -n "$DL_RC" ] || DL_RC=1
@@ -1722,7 +1788,9 @@ space_check_before_download() { # size_bytes
 # veradroid/state/resize.state，下次挂载时 st_recover 收尾），扩不了才停下，什么都还没下载、没备份。
 vd_sys_room_need() { # 和下面空间预检一样的估算（MB）
     vr_gz=${PARTS_ROOTFS_GZ:-}; [ -n "$PARTS" ] || vr_gz=$(( ${size:-150000000} / 2 ))
-    echo $(( ${vr_gz:-150000000} * 3 / 1048576 + 200 ))
+    vr_gz=${vr_gz:-150000000}
+    vr_extra=0; [ "${offline:-0}" = 1 ] && vr_extra=$(( ${size:-150000000} / 1048576 * 2 + 65 ))
+    echo $(( vr_gz / 1048576 * 3 + vr_gz % 1048576 * 3 / 1048576 + 200 + vr_extra ))
 }
 # 旧镜像本身占多少 MB（装新的时会删掉，算作可用）。Android 在跑时 rootfs 下面挂着 proc、sys、data（同一个系统盘）、
 # storage（又绑回 data/media，里面还绑着 Kindle 的 documents）：直接 du 会把用户数据和书都算成“删掉旧镜像能腾出来的”，
@@ -1740,7 +1808,7 @@ vd_rootfs_mb() {
     return 0
 }
 vd_sys_room_free() {
-    vr_f=$(df -m "$SYS" 2>/dev/null | awk 'NR==2{print $4}')
+    vr_f=$(df -m "$SYS" 2>/dev/null | awk 'NR > 1 { l = $0 } END { n = split(l, a, " "); if (n >= 3 && a[n - 2] ~ /^[0-9]+$/) print a[n - 2]; else print 0 }')
     vr_o=$(vd_rootfs_mb)
     echo $(( ${vr_f:-0} + ${vr_o:-0} ))
 }
@@ -1749,7 +1817,7 @@ vd_sys_grow_online() { # 目标 MB；0 = 文件系统已经扩到目标
     case "$(uname -r)" in 3.*|4.1.*) return 1 ;; esac
     vg_l=$(img_loops); [ "$(echo "$vg_l" | grep -c .)" = 1 ] || return 1
     [ "$(awk -v m="$SYS" '$2 == m { print $3 }' /proc/mounts | tail -1)" = ext4 ] || return 1
-    vg_r=$(command -v resize2fs 2>/dev/null) || { [ -x "$VD/bin/resize2fs" ] && vg_r=$VD/bin/resize2fs; } || return 1
+    vg_r=$(command -v resize2fs 2>/dev/null) || { [ -z "${VD_BUNDLE:-}" ] && [ -f "$VD/bin/resize2fs" ] && [ ! -L "$VD/bin/resize2fs" ] && [ -x "$VD/bin/resize2fs" ] && vg_r=$VD/bin/resize2fs; } || return 1
     losetup --help 2>&1 | grep -q -e '-c' || return 1
     vg_dev=/dev/$vg_l; [ -b "$vg_dev" ] || vg_dev=/dev/loop/${vg_l#loop}
     vg_from_b=$(stat -c %s "$SYSTEM_IMG" 2>/dev/null)
@@ -1793,7 +1861,7 @@ vd_img_extend() { # 目标 MB
     ve_pri=; command -v nice >/dev/null 2>&1 && nice -n 10 true 2>/dev/null && ve_pri="nice -n 10"
     while [ "$ve_cur" -lt "$1" ]; do
         ve_n=$(($1 - ve_cur)); [ "$ve_n" -le 8 ] || ve_n=8
-        ve_k=$(df -m /mnt/base-us 2>/dev/null | awk 'NR==2{print $4}')
+        ve_k=$(df -m /mnt/base-us 2>/dev/null | awk 'NR > 1 { l = $0 } END { n = split(l, a, " "); if (n >= 3 && a[n - 2] ~ /^[0-9]+$/) print a[n - 2] }')
         case "$ve_k" in ''|*[!0-9]*) ;; *)
             [ "$ve_k" -ge $((ve_n + ${VD_EXT_KEEP:-128})) ] || { vlog "space: kindle has only ${ve_k}M free, image extend stops at ${ve_cur}M"; return 1; } ;;
         esac
@@ -1822,30 +1890,56 @@ vd_sys_grow_locked() { # to resize2fs dev from statefile [from_bytes]
 vd_sys_room_early() {
     [ "$LOOP" = 1 ] && [ -f "$SYSTEM_IMG" ] && grep -q " $SYS " /proc/mounts || return 0
     vr_need=$(vd_sys_room_need); vr_free=$(vd_sys_room_free)
-    vlog "space (early): system disk need ${vr_need}M free ${vr_free}M"
-    [ "$vr_free" -lt "$vr_need" ] || return 0
+    vr_short=$(( vr_need - vr_free ))
+    vr_stage=0; vr_df_free=0
+    if [ "${offline:-0}" = 1 ]; then
+        if type vdo_stage_kb >/dev/null 2>&1; then
+            vr_stage=$(( ( $(vdo_stage_kb "${size:-150000000}") + 1023 ) / 1024 ))
+        else
+            vr_stage=$(( ( (${size:-150000000} / 1024 + 1) * 21 / 10 + 65536 + 1023 ) / 1024 ))
+        fi
+        vr_df_free=$(df -m "$SYS" 2>/dev/null | awk 'NR > 1 { l = $0 } END { n = split(l, a, " "); if (n >= 3 && a[n - 2] ~ /^[0-9]+$/) print a[n - 2]; else print 0 }')
+        vr_stage_short=$(( vr_stage - ${vr_df_free:-0} ))
+        [ "$vr_stage_short" -gt "$vr_short" ] && vr_short=$vr_stage_short
+        vlog "space (early): system disk need ${vr_need}M free ${vr_free}M (offline stage need ${vr_stage}M, df free ${vr_df_free:-0}M)"
+    else
+        vlog "space (early): system disk need ${vr_need}M free ${vr_free}M"
+    fi
+    [ "$vr_short" -gt 0 ] || return 0
     # 扩多少：缺的 + 256 MB 余量，按 64 MB 取整；Kindle 那边要留 256 MB + 下载和备份的地方；FAT 上单个文件最多 4095 MB
     vr_img=$(stat -c %s "$SYSTEM_IMG" 2>/dev/null | awk '{ printf "%d", $1 / 1048576 }')
-    vr_to=$(( (vr_img + vr_need - vr_free + 256 + 63) / 64 * 64 ))
-    vr_k=$(df -m /mnt/base-us 2>/dev/null | awk 'NR==2{print $4}')
-    if [ -n "$PARTS" ]; then vr_dl=${pp_tot:-0}; else vr_dl=${size:-0}; fi
-    vr_dl=$(( vr_dl / 1048576 * 2 + 128 ))
+    vr_to=$(( (vr_img + vr_short + 256 + 63) / 64 * 64 ))
+    vr_k=$(df -m /mnt/base-us 2>/dev/null | awk 'NR > 1 { l = $0 } END { n = split(l, a, " "); if (n >= 3 && a[n - 2] ~ /^[0-9]+$/) print a[n - 2]; else print 0 }')
+    if [ "${offline:-0}" = 1 ]; then vr_dl=0; elif [ -n "$PARTS" ]; then vr_dl=${pp_tot:-0}; else vr_dl=${size:-0}; fi
+    [ "$vr_dl" -gt 0 ] && vr_dl=$(( vr_dl / 1048576 * 2 + 128 ))
     vr_why=
     case "$(stat -f -c %T /mnt/base-us 2>/dev/null)" in vfat|msdos|fat) [ "$vr_to" -le 4095 ] || vr_why="FAT 上系统盘最大 4 GB" ;; esac
     [ -z "$vr_why" ] && [ $(( vr_to - vr_img + 256 + vr_dl )) -gt "${vr_k:-0}" ] && vr_why="Kindle 剩余空间只有 ${vr_k:-?} MB"
     grep -q '^STORAGE_AUTO=0' "$SYS/settings.conf" 2>/dev/null && [ -z "$vr_why" ] && vr_why="自动扩容已关闭"
     # 3.0 / 4.1 内核不在线扩（vd_sys_grow_online 直接返回）：说清楚原因，别显示“在线扩大，几秒钟”再报“没有成功”（GitHub #2）
     case "$(uname -r)" in 3.*|4.1.*) [ -n "$vr_why" ] || vr_why="老机型不能在 Android 运行时扩大系统盘" ;; esac
+    vr_free_now=$vr_free; vr_df_now=${vr_df_free:-0}
     if [ -z "$vr_why" ]; then
         vp_step dl "系统盘空间不够，先扩大到 $vr_to MB" "在线扩大，不用停 Android，几秒钟"
         if vd_sys_grow_online "$vr_to"; then
-            vlog "space (early): system disk grown online $vr_img -> $vr_to MB, free now $(vd_sys_room_free)M"
-            [ "$(vd_sys_room_free)" -ge "$vr_need" ] && return 0
+            vr_free_now=$(vd_sys_room_free)
+            vr_df_now=$(df -m "$SYS" 2>/dev/null | awk 'NR > 1 { l = $0 } END { n = split(l, a, " "); if (n >= 3 && a[n - 2] ~ /^[0-9]+$/) print a[n - 2]; else print 0 }')
+            vlog "space (early): system disk grown online $vr_img -> $vr_to MB, free now ${vr_free_now}M (df ${vr_df_now}M)"
+            if [ "${vr_free_now:-0}" -ge "$vr_need" ] &&
+                { [ "${offline:-0}" != 1 ] || [ "${vr_df_now:-0}" -ge "$vr_stage" ]; }; then
+                return 0
+            fi
         else vr_why="在线扩大没有成功"; vlog "space (early): online grow $vr_img -> $vr_to MB failed"; fi
     else
         vlog "space (early): no online grow $vr_img -> $vr_to MB ($vr_why)"
     fi
-    DIE_CODE=21 die "系统盘空间不够：这次更新需要约 ${vr_need} MB，系统盘里只有 ${vr_free} MB（${vr_why:-扩大后还是不够}）。还没有下载和备份，什么都没改。可以在 设置 → 存储空间 里把系统盘扩大，或删掉不用的应用后再更新"
+    if [ "${offline:-0}" = 1 ] && [ "${vr_free_now:-0}" -ge "$vr_need" ] && [ "${vr_df_now:-0}" -lt "$vr_stage" ]; then
+        DIE_CODE=21 die "系统盘空间不够：离线暂存需要先腾出约 ${vr_stage} MB，系统盘当前只剩 ${vr_df_now:-0} MB（${vr_why:-扩大后还是不够}）。还没有复制和备份，什么都没改。可以在 设置 → 存储空间 里把系统盘扩大，或删掉不用的应用后再更新"
+    fi
+    if [ "${offline:-0}" = 1 ]; then
+        DIE_CODE=21 die "系统盘空间不够：这次离线更新需要约 ${vr_need} MB，系统盘里只有 ${vr_free_now} MB（${vr_why:-扩大后还是不够}）。还没有复制和备份，什么都没改。可以在 设置 → 存储空间 里把系统盘扩大，或删掉不用的应用后再更新"
+    fi
+    DIE_CODE=21 die "系统盘空间不够：这次更新需要约 ${vr_need} MB，系统盘里只有 ${vr_free_now} MB（${vr_why:-扩大后还是不够}）。还没有下载和备份，什么都没改。可以在 设置 → 存储空间 里把系统盘扩大，或删掉不用的应用后再更新"
 }
 # END vd_sys_room_early
 
@@ -1905,7 +1999,13 @@ VD_KEEPFW=; VD_STARTED=
 install_stop_android() {
     show "先退出正在运行的 VeraDroid（正在安装更新）…"
     if android_in_use && [ "${VD_NO_START:-0}" != 1 ]; then : > "$W/restarting" 2>/dev/null && VD_KEEPFW=1 && vlog "stop android: keeping the Kindle UI stopped during the install"; fi
-    VD_STOP_REASON="installer pid $$ (${VD_AUTOUPDATE:+auto }update ${cur_ver:-?} -> ${LATEST_VER:-${ver:-?}})" sh "$VD/boot/stop.sh" ${1:-} || true
+    if [ -n "${VD_BUNDLE:-}" ]; then
+        if [ -f "$TMP/veradroid-pw6/boot/stop.sh" ] && [ ! -L "$TMP/veradroid-pw6/boot/stop.sh" ]; then
+            VD_LIB="$TMP/veradroid-pw6" VD="$VD" VD_BUNDLE="$VD_BUNDLE" VD_STOP_REASON="installer pid $$ (${VD_AUTOUPDATE:+auto }update ${cur_ver:-?} -> ${LATEST_VER:-${ver:-?}})" sh "$TMP/veradroid-pw6/boot/stop.sh" ${1:-} || true
+        fi
+    else
+        VD_STOP_REASON="installer pid $$ (${VD_AUTOUPDATE:+auto }update ${cur_ver:-?} -> ${LATEST_VER:-${ver:-?}})" sh "$VD/boot/stop.sh" ${1:-} || true
+    fi
     vd_wifi_awake
 }
 vd_start_android() { VD_STARTED=1; setsid sh "$VD/boot/veradroid.sh" home </dev/null >/dev/null 2>&1 || true; }
@@ -1915,6 +2015,13 @@ vd_kindle_back() {
     [ -n "$VD_STARTED" ] && return 0
     android_up && return 0
     rm -f "$W/restarting" 2>/dev/null
+    if [ -n "${VD_BUNDLE:-}" ]; then
+        if [ -f "$TMP/veradroid-pw6/boot/stop.sh" ] && [ ! -L "$TMP/veradroid-pw6/boot/stop.sh" ]; then
+            vlog "exit without starting android: giving the Kindle UI back (verified bundle stop.sh)"
+            VD_LIB="$TMP/veradroid-pw6" VD="$VD" VD_BUNDLE="$VD_BUNDLE" VD_STOP_REASON="installer exit: Kindle UI back" sh "$TMP/veradroid-pw6/boot/stop.sh" >/dev/null 2>&1 || true
+        fi
+        return 0
+    fi
     for s in "$VD/boot/stop.sh" "${BAK:-/nonexistent}/boot/stop.sh"; do
         [ -f "$s" ] || continue
         vlog "exit without starting android: giving the Kindle UI back ($s)"
@@ -1954,8 +2061,9 @@ is_installer_path() {
     case "$1" in
         documents/VeraDroid.sh*|documents/VeraDroid-Experimental.sh*|documents/VeraDroid-Offline.sh*|documents/bootstrap.sh*|\
         ./VeraDroid.sh*|./VeraDroid-Experimental.sh*|./VeraDroid-Offline.sh*|./bootstrap.sh*) return 0 ;;
-        # 离线包带来的整包和书库给安装器建的 .sdr：装完会被删掉，同样不是用户数据
-        documents/veradroid-pw6-*.tar.gz|documents/veradroid-k49-*.tar.gz|\
+        # 离线包带来的整包、签名清单和书库给安装器建的 .sdr：装完会被删掉，同样不是用户数据
+        documents/veradroid-pw6-*.tar.gz|documents/veradroid-pw6-*.tar.gz.release|documents/veradroid-pw6-*.tar.gz.release.sig|documents/veradroid-pw6-*.tar.gz.sha256|\
+        documents/veradroid-k49-*.tar.gz|documents/veradroid-k49-*.tar.gz.release|documents/veradroid-k49-*.tar.gz.release.sig|documents/veradroid-k49-*.tar.gz.sha256|\
         documents/VeraDroid.sdr|documents/VeraDroid.sdr/*|documents/VeraDroid-Experimental.sdr|documents/VeraDroid-Experimental.sdr/*|\
         documents/VeraDroid-Offline.sdr|documents/VeraDroid-Offline.sdr/*|documents/bootstrap.sdr|documents/bootstrap.sdr/*) return 0 ;;
         # 用户为了卸载自己拷进 documents 的卸载入口（安装器 / 卸载会拿掉它）：不算用户的书
@@ -1990,7 +2098,7 @@ remove_offline_package() {
     od=$(dirname "$VD_OFFLINE_BUNDLE")
     [ -d "$od" ] || return 0
     case "$(basename "$VD_OFFLINE_BUNDLE")" in
-        veradroid-pw6-*.tar.gz|veradroid-k49-*.tar.gz) [ -f "$VD_OFFLINE_BUNDLE" ] && rm -f "$VD_OFFLINE_BUNDLE" "$VD_OFFLINE_BUNDLE.sha256" 2>/dev/null || true ;;
+        veradroid-pw6-*.tar.gz|veradroid-k49-*.tar.gz) [ -f "$VD_OFFLINE_BUNDLE" ] && rm -f "$VD_OFFLINE_BUNDLE" "$VD_OFFLINE_BUNDLE.sha256" "$VD_OFFLINE_BUNDLE.release" "$VD_OFFLINE_BUNDLE.release.sig" 2>/dev/null || true ;;
     esac
     if [ -n "${VD_HELPER:-}" ] && [ -f "$VD_HELPER" ] && [ "$(basename "$VD_HELPER")" = bootstrap.sh ]; then
         # 这个文件就是正在执行的脚本：在 fuse.fsp（KT6 / Scribe 5.17+ 加密用户盘）上立刻删掉，sh 读剩下的部分会读到半截
@@ -2178,6 +2286,18 @@ if [ "$MODEL" = legacy ]; then
           for j in lab126_gui framework framework_setup; do rm -f "/var/run/upstart/$j.restarts" "/var/local/upstart/$j.restarts"; done
           sleep 5
       done ) </dev/null >/dev/null 2>&1 &
+fi
+if [ -n "${VD_BUNDLE:-}" ]; then
+    [ -f "$VD_BUNDLE" ] && [ ! -L "$VD_BUNDLE" ] || DIE_CODE=16 die "离线安装包不存在或为非法符号链接：$VD_BUNDLE"
+    VDO_TRUST=/var/local/veradroid
+    [ -d "$VDO_TRUST" ] && [ ! -L "$VDO_TRUST" ] &&
+        [ "$(stat -c %u:%a "$VDO_TRUST" 2>/dev/null)" = 0:755 ] &&
+        [ -f "$VDO_TRUST/offline-release.sh" ] && [ ! -L "$VDO_TRUST/offline-release.sh" ] &&
+        [ "$(stat -c %u:%a "$VDO_TRUST/offline-release.sh" 2>/dev/null)" = 0:644 ] || DIE_CODE=16 die "离线发布验证器尚未安装"
+    . "$VDO_TRUST/offline-release.sh"
+    vdo_load "$VD_BUNDLE" && vdo_matches "$0" "$VDO_BOOTSTRAP_SHA" ||
+        DIE_CODE=16 die "离线发布签名无效，或安装器与签名不符"
+    VD_VERSION=$VDO_VERSION
 fi
 FS=$(stat -f -c %T /mnt/base-us 2>/dev/null || true)
 LOOP=0
@@ -2491,7 +2611,6 @@ vd_parts_prepare() { # 元数据 json；成功：$TMP/veradroid-pw6 就绪（没
             if (d != $5) print "mkdir -p " q t "/" d q
             print "cp " q s[$2] q " " q t "/" $5 q " && chmod " $3 " " q t "/" $5 q }' "$PD/src.host" "$I" > "$PD/copy.sh"
     sh -e "$PD/copy.sh" || { vlog "parts: copying local files failed"; return 1; }
-    vp_upgrade "$TMP/veradroid-pw6/bin/fbink"
     ( cd "$TMP/veradroid-pw6" && find . -type f -exec sha256sum {} + ) 2>/dev/null | awk '{ print substr($0, 1, 64), substr($0, 69) }' | LC_ALL=C sort -k2 > "$PD/got.files"
     ( cd "$TMP/veradroid-pw6" && find . -type f -exec stat -c '%a %n' {} + ) 2>/dev/null | awk '{ print $1, substr($0, length($1) + 4) }' | LC_ALL=C sort -k2 > "$PD/got.perm"
     awk '$1 == "file" { print $2, $5 }' "$I" | LC_ALL=C sort -k2 > "$PD/want.files"
@@ -2513,6 +2632,7 @@ vd_parts_prepare() { # 元数据 json；成功：$TMP/veradroid-pw6 就绪（没
         vlog "parts: program files do not match the index: $(diff "$PD/want.files" "$PD/got.files" 2>/dev/null | head -5 | tr '\n' ' ') $(diff "$PD/want.perm" "$PD/got.perm" 2>/dev/null | grep '^[-+][0-9]' | head -20 | tr '\n' ' ')"
         return 1
     fi
+    vp_upgrade "$TMP/veradroid-pw6/bin/fbink"
     # 系统镜像的差量 / vol 部件解开备用（第二段在 Android 停下后组装）
     mkdir -p "$PD/rsrc" || return 1
     for f in $pp_rl; do xzcat "$PD/$f" | tar -xf - -C "$PD/rsrc" || { vlog "parts: unpack $f failed"; return 1; }; done
@@ -2864,7 +2984,7 @@ install_recover
 [ -n "${VD_BUNDLE:-}" ] || ui_netcheck
 cur_ver=
 [ -f "$VERSION_FILE" ] && cur_ver=$(cat "$VERSION_FILE" 2>/dev/null || true)
-[ -n "$cur_ver" ] || { [ -f "$VD/version" ] && cur_ver=$(cat "$VD/version" 2>/dev/null || true); }
+[ -n "$cur_ver" ] || { [ -z "${VD_BUNDLE:-}" ] && [ -f "$VD/version" ] && cur_ver=$(cat "$VD/version" 2>/dev/null || true); }
 if [ "${VD_FACTORY:-0}" != "1" ]; then
     if install_complete; then
         # Do NOT run latest_version in $(...): command substitution is a
@@ -2877,17 +2997,17 @@ if [ "${VD_FACTORY:-0}" != "1" ]; then
             if [ "$c" = "0" ]; then
                 vp_status "state=done" "result=latest" "ver=$cur_ver" "label=已是最新版本 $cur_ver"
                 show "已安装 VeraDroid $cur_ver，完整性检查通过，无需重装"
-                show "直接启动…"
+                [ -n "${VD_BUNDLE:-}" ] || show "直接启动…"
                 # 离线包和已装的是同一版：留在 documents 里没用（约 140 MB），和装完一样清掉（只在离线安装时，只删我们的固定文件名）
                 remove_offline_package
                 remove_installer_later
-                [ "${VD_NO_START:-0}" = 1 ] || vd_start_android
+                [ -n "${VD_BUNDLE:-}" ] || [ "${VD_NO_START:-0}" = 1 ] || vd_start_android
                 exit 0
             elif [ "$c" -gt 0 ] 2>/dev/null; then
                 vp_status "state=done" "result=latest" "ver=$cur_ver" "label=已是最新版本 $cur_ver"
                 show "本机 $cur_ver 不低于服务器 $latest_ver，跳过重装"
                 remove_installer_later
-                [ "${VD_NO_START:-0}" = 1 ] || vd_start_android
+                [ -n "${VD_BUNDLE:-}" ] || [ "${VD_NO_START:-0}" = 1 ] || vd_start_android
                 exit 0
             else
                 show "检测到 VeraDroid $cur_ver，服务器最新 $latest_ver，开始升级…"
@@ -2900,7 +3020,7 @@ if [ "${VD_FACTORY:-0}" != "1" ]; then
             vp_status "state=error" "code=13" "label=暂时查不到服务器上的版本" "line2=现有的 ${cur_ver:-?} 保持不变"
             show "已有完整安装 VeraDroid ${cur_ver:-unknown}，但暂时无法查询服务器；保留现有安装"
             remove_installer_later
-            [ "${VD_NO_START:-0}" = 1 ] || vd_start_android
+            [ -n "${VD_BUNDLE:-}" ] || [ "${VD_NO_START:-0}" = 1 ] || vd_start_android
             exit 0
         else
             show "已有安装但版本未知，执行完整重装以确认版本"
@@ -2912,7 +3032,10 @@ else
     show "VD_FACTORY=1：强制完整安装"
 fi
 # Consolidate old install metadata and backups under system/veradroid.
-mkdir -p "$SYS/tmp" 2>/dev/null || true
+( umask 022 && mkdir -p "$SYS" "$SYS/tmp" ) 2>/dev/null || true
+if [ "$LOOP" = 0 ] && [ -d "$SYS" ] && [ ! -L "$SYS" ] && [ "$(stat -c %u "$SYS" 2>/dev/null)" = 0 ]; then
+    chmod 0755 "$SYS" 2>/dev/null || true
+fi
 for f in veradroid-device-id veradroid-model veradroid-version veradroid-fullupdate.log veradroid-fullupdate.rc; do   # root-legacy
     if [ -e "/mnt/base-us/$f" ]; then
         mv "/mnt/base-us/$f" "$SYS/${f#veradroid-}" 2>/dev/null || true
@@ -2922,32 +3045,38 @@ for d in /mnt/base-us/veradroid.bak.*; do   # root-legacy
     [ -d "$d" ] || continue
     mv "$d" "$SYS/$(basename "$d")" 2>/dev/null || true
 done
-# 离线整包从 documents 拷进 $TMP（GitHub #21）。老机型（LOWPRI）不一次 cp 150 MB：512 MB 内存里攒满脏页再一次刷盘，
-# 和建系统盘一样会把整机拖到复位；改成 8 MB 一块 dd + sync，拷完核对大小。别的机型照旧 cp。
-vd_copy_bundle() { # 源 目标 字节数
-    [ -n "$LOWPRI" ] || { cp "$1" "$2"; return; }
-    rm -f "$2"; : > "$2" || return 1
-    cb_o=0; cb_mb=$(( (${3:-0} + 1048575) / 1048576 ))
-    while [ $cb_o -lt $cb_mb ]; do
-        $LOWPRI dd if="$1" of="$2" bs=1048576 skip=$cb_o seek=$cb_o count=8 conv=notrunc 2>/dev/null || return 1
-        sync; cb_o=$((cb_o + 8))
-    done
-    [ "$(fsize "$2")" = "${3:-0}" ] || { vlog "offline copy: got $(fsize "$2") of ${3:-0} bytes"; return 1; }
-}
-# 离线包旁边的 <包名>.sha256（放在 zip 里；sha256sum 格式）：有就和在线下载一样校验，没有就为空
-vd_offline_sha() { [ -f "$1.sha256" ] && awk '{ s = tolower($1); if (s ~ /^[0-9a-f]+$/ && length(s) == 64) { print s; exit } }' "$1.sha256" 2>/dev/null; return 0; }
+
 offline=0
 vd_phase download
-if [ -n "${VD_BUNDLE:-}" ] && [ -f "$VD_BUNDLE" ]; then
+bundle_archive=$TMP/bundle.tar.gz
+offline_system_view=
+if [ -n "${VD_BUNDLE:-}" ]; then
     offline=1
-    ver=${VD_VERSION:-0.21}
-    mkdir -p "$TMP"
-    size=$(wc -c < "$VD_BUNDLE" | tr -d ' ')
-    space_check_before_download "${size:-0}"
+    ver=$VDO_VERSION
+    sha=$VDO_BUNDLE_SHA
+    size=$VDO_BUNDLE_BYTES
+    source_dir=${VD_BUNDLE%/*}
+    if vdo_stage_valid "$source_dir"; then
+        TMP=$source_dir/unpack
+        bundle_archive=$VD_BUNDLE
+    else
+        vd_sys_room_early
+        vdo_stage_open "$SYS" "$(vdo_stage_kb "$size")" ||
+            DIE_CODE=21 die "没有足够的私有离线暂存空间（需要约 $(vdo_stage_kb "$size") KiB）"
+        TMP=$VDO_STAGE/unpack
+        bundle_archive=$TMP/bundle.tar.gz
+    fi
+    ( umask 077 && mkdir "$TMP" ) || die "无法创建私有离线解包目录"
+    disk_view=${TMP%/*}; disk_view=${disk_view%/*}
+    if [ "$(stat -c %d:%i "$disk_view" 2>/dev/null)" = "$(stat -c %d:%i "$SYS" 2>/dev/null)" ]; then
+        offline_system_view=$disk_view
+    fi
     vp_step copy "VeraDroid $ver 离线整包"
     show "使用离线整包 VeraDroid $ver…"
-    ui_run out "$TMP/bundle.tar.gz" "${size:-0}" "从 documents 里的离线包读出来，不用联网" vd_copy_bundle "$VD_BUNDLE" "$TMP/bundle.tar.gz" "${size:-0}" || die "无法读取离线安装包"
-    sha=$(vd_offline_sha "$VD_BUNDLE"); [ -n "$sha" ] && vlog "offline bundle: checking it against $(basename "$VD_BUNDLE").sha256"
+    if [ "$bundle_archive" != "$VD_BUNDLE" ]; then
+        ui_run out "$bundle_archive" "$size" "从 documents 里的离线包读出来，不用联网" \
+            vdo_copy_exact "$VD_BUNDLE" "$bundle_archive" "$size" "${LOWPRI:+paced}" || die "离线安装包大小不符或无法读取"
+    fi
 else
     show "查询最新 VeraDroid 安装包…"
     # 先要这台 Kindle 类别的包（bootstrap-<类别>.json），没有就要通用包：4.9 内核机型（PW5/KT5/KT6）要用 32 位 binder 的
@@ -2980,30 +3109,27 @@ else
 fi
 if [ -n "$sha" ]; then
     vp_step verify "SHA-256" "核对下载的文件和服务器上的一模一样"
-    if ! ui_run in "$TMP/bundle.tar.gz" "${size:-0}" "核对下载的文件和服务器上的一模一样" verify_sha "$TMP/bundle.tar.gz" "$sha"; then
+    if ! ui_run in "$bundle_archive" "${size:-0}" "核对下载的文件和服务器上的一模一样" verify_sha "$bundle_archive" "$sha"; then
         # 离线包坏了：没有可重下的地址（GitHub #21）
         [ "$offline" = 1 ] && DIE_CODE=16 die "离线安装包已损坏（SHA-256 校验失败）：请重新下载、完整拷进 documents（拷完先安全弹出）后再试"
         # 下载损坏（网络传输出错）：自动重下一次
         vlog "sha256 mismatch: downloading again (dlfail: mirror=$(vd_host "$(cat "$TMP/dl.src" 2>/dev/null)") sha256 mismatch)"
-        rm -rf "$TMP/bundle.tar.gz" "$TMP/bundle.tar.gz.seg"
+        rm -rf "$bundle_archive" "$TMP/bundle.tar.gz.seg"
         VD_MIRRORS=; rm -f "$TMP/dl.pick"   # 第二次只从主站下（镜像上的文件可能是旧的）
         vp_step dl "文件校验没通过：下载的文件损坏，正在重新下载…" "这是网络传输出错，不是机器的问题"
-        vd_download "$url" "$TMP/bundle.tar.gz" "${size:-0}" || DIE_CODE=$(dl_code "$DL_RC") die "$(dl_fail_msg "$DL_RC")"
+        vd_download "$url" "$bundle_archive" "${size:-0}" || DIE_CODE=$(dl_code "$DL_RC") die "$(dl_fail_msg "$DL_RC")"
         vp_step verify "SHA-256（第二次）"
-        ui_run in "$TMP/bundle.tar.gz" "${size:-0}" "核对下载的文件" verify_sha "$TMP/bundle.tar.gz" "$sha" || DIE_CODE=15 die "SHA-256 校验失败"
+        ui_run in "$bundle_archive" "${size:-0}" "核对下载的文件" verify_sha "$bundle_archive" "$sha" || DIE_CODE=15 die "SHA-256 校验失败"
     fi
 fi
 vp_step unpack "把安装包解开（不动书和应用）"
 show "正在解压安装包…"
 VP_CMIN=3; VP_MIN=8
 syncer_on
-# 没有 SHA-256 可对的离线包：先 gzip -t（busybox tar 读到归档结尾就停，可能不看 gzip 的 CRC；GitHub #21）
-if [ "$offline" = 1 ] && [ -z "$sha" ] && ! ${LOWPRI:-$UNPACK_PRI} gzip -t "$TMP/bundle.tar.gz" 2>/dev/null; then
-    syncer_off; DIE_CODE=16 die "离线安装包已损坏（gzip 校验失败）：请重新下载、完整拷进 documents（拷完先安全弹出）后再试"
-fi
-[ -n "$PARTS" ] || ui_run in "$TMP/bundle.tar.gz" "$(fsize "$TMP/bundle.tar.gz")" "把安装包解开（不动书和应用）" ${LOWPRI:-$UNPACK_PRI} tar -xzf "$TMP/bundle.tar.gz" -C "$TMP" || { syncer_off; die "解压安装包失败"; }
-vp_upgrade "$TMP/veradroid-pw6/bin/fbink"     # 整包里的 FBInk：没有能用的 FBInk 时，从这里起换成整屏方块画面
+[ -n "$PARTS" ] || ui_run in "$bundle_archive" "$(fsize "$bundle_archive")" "把安装包解开（不动书和应用）" ${LOWPRI:-$UNPACK_PRI} tar -xzf "$bundle_archive" -C "$TMP" || { syncer_off; die "解压安装包失败"; }
+[ "$offline" != 1 ] && vp_upgrade "$TMP/veradroid-pw6/bin/fbink"     # 仅对已通过官网 SHA-256 校验的在线整包探测包内 FBInk
 syncer_off
+[ "$offline" != 1 ] || rm -f "$bundle_archive"
 [ -d "$TMP/veradroid-pw6" ] || die "安装包结构不对"
 # 包和内核要对得上：4.9 内核（PW5 / KT5 / KT6）的 binder 是 32 位协议，用 PW6 的系统所有原生服务开机即崩
 # （用户诊断 / 001122：Binder driver protocol does not match，Android 永远起不来）。在线安装按内核选包；
@@ -3044,7 +3170,14 @@ if android_up; then
     if [ "$LOOP" = 1 ]; then
         mkdir -p "$SYS"
         # stop.sh 会卸载系统盘；挂不回去就停下，否则会把文件写进（可能加密的）裸目录
-        grep -q " $SYS " /proc/mounts || loop_mount "$SYSTEM_IMG" "$SYS" || die "无法重新挂载 ext4 系统盘"
+        if ! grep -q " $SYS " /proc/mounts; then
+            # The offline staging bind keeps the original loop filesystem alive.
+            if [ -n "$offline_system_view" ]; then
+                mount --bind "$offline_system_view" "$SYS" || die "无法重新绑定原系统盘"
+            else
+                loop_mount "$SYSTEM_IMG" "$SYS" || die "无法重新挂载 ext4 系统盘"
+            fi
+        fi
     fi
 fi
 
@@ -3491,11 +3624,15 @@ mkdir -p "$SYS/data/data" "$SYS/data/system" "$SYS/data/local/tmp" "$SYS/data/me
 chown 1000:1000 "$SYS/data" "$SYS/data/system" "$SYS/data/data" 2>/dev/null || true
 chmod 0771 "$SYS/data" "$SYS/data/data" 2>/dev/null || true
 chmod 0770 "$SYS/data/system" 2>/dev/null || true
-chown 2000:2000 "$SYS/data/local/tmp" 2>/dev/null || true
-chmod 0771 "$SYS/data/local/tmp" 2>/dev/null || true
-chown 1023:1023 "$SYS/data/media" 2>/dev/null || true
-chmod 0770 "$SYS/data/media" 2>/dev/null || true
-chmod 0777 "$SYS/data/media/0" 2>/dev/null || true
+if [ ! -L "$SYS/data/local" ] && [ ! -L "$SYS/data/local/tmp" ] && [ -d "$SYS/data/local/tmp" ]; then
+    chown 0:2000 "$SYS/data/local/tmp" 2>/dev/null && chmod 1771 "$SYS/data/local/tmp" 2>/dev/null || true
+fi
+if [ ! -L "$SYS/data/media" ] && [ -d "$SYS/data/media" ]; then
+    chown 1023:1023 "$SYS/data/media" 2>/dev/null && chmod 0755 "$SYS/data/media" 2>/dev/null || true
+    if [ ! -L "$SYS/data/media/0" ] && [ -d "$SYS/data/media/0" ]; then
+        chmod 1777 "$SYS/data/media/0" 2>/dev/null || true
+    fi
+fi
 # A stale MediaProvider database from a previous Android image can crash on first boot.
 # This only clears the media index; books and personal files are untouched.
 rm -rf "$SYS/data/data/com.android.providers.media/databases" 2>/dev/null || true

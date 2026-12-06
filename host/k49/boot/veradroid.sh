@@ -435,8 +435,10 @@ net_start
 echo "$APP" > $X/ctl/app
 splash_wait
 splash_update 20
-boot_watch &
-echo $! > $W/boot.pid
+( _mp=; read -r _mp _ < /proc/self/stat 2>/dev/null || true
+  [ -n "$_mp" ] && vd_pid_save "$_mp" $W/boot.pid
+  trap '[ -n "$_mp" ] && [ "$(cat $W/boot.pid 2>/dev/null)" = "$_mp" ] && rm -f $W/boot.pid $W/boot.pid.start' EXIT
+  boot_watch ) &
 start_helpers
 # Diagnostics are opt-in: continuous logcat made the first boot feel frozen.
 [ -f /mnt/base-us/veradroid/debugboot ] && { diagboot & echo $! > $W/diagboot.pid; }
@@ -444,8 +446,10 @@ start_helpers
 # 自动更新常驻（每 6 小时看一次）。从 tmpfs 里的副本运行、cwd 为 /：sh 会一直开着脚本文件，
 # 直接跑 $VD 里的那份会让 /mnt/base-us 在关机时卸不掉（EBUSY），哪怕 VeraDroid 早就停了。
 [ -x "$VD/boot/lib/auto-update.sh" ] && cp "$VD/boot/lib/auto-update.sh" "$W/auto-update.sh.tmp" 2>/dev/null && mv -f "$W/auto-update.sh.tmp" "$W/auto-update.sh" && ( cd / && exec setsid sh $W/auto-update.sh ) </dev/null >/dev/null 2>&1 &
-after_boot &
-echo $! > $W/afterboot.pid
+( _mp=; read -r _mp _ < /proc/self/stat 2>/dev/null || true
+  [ -n "$_mp" ] && vd_pid_save "$_mp" $W/afterboot.pid
+  trap '[ -n "$_mp" ] && [ "$(cat $W/afterboot.pid 2>/dev/null)" = "$_mp" ] && rm -f $W/afterboot.pid $W/afterboot.pid.start' EXIT
+  after_boot ) &
 t "started"
 vd_slog "started (container up, android booting)"
 exit 0

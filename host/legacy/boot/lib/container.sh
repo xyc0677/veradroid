@@ -145,9 +145,11 @@ display_start() {
     fi
     : > $W/epd.log   # 追加方式打开：watchdog 的 log_cap 截短它时，显示桥接着写在新的末尾（不会留下空洞）
     case "${KFB_SCROLLWFM:-0}" in 1|a2) _sa2=1 ;; *) _sa2=0 ;; esac
-    $VD/bin/veradroid-epd run $X/fb $X/epd.fifo $X/ctl --w ${viewWidth:-1272} --h ${viewHeight:-1696} --contrast ${KFB_CONTRAST:-1.3} --dither ${KFB_DITHER:-3} --flash ${KFB_FLASH:-0} --invert ${KFB_INVERT:-0} --lightf ${KFB_LIGHTF:-0} --darken ${KFB_DARKEN:-0} --y8 $(y8_enabled && echo 1 || echo 0) --mode ${KFB_MODE:-0} --settle ${KFB_SETTLE:-120} --hold ${KFB_HOLD:-70} --anim-mode ${KFB_ANIM_MODE:-1} --anim-dir ${KFB_ANIM_DIR:-2} --anim-steps ${KFB_ANIM_STEPS:-12} --anim-min ${KFB_ANIM_MIN:-60} --scroll-delay ${KFB_SCROLLDELAY:-500} --scroll-style ${KFB_SCROLLSTYLE:-1} --scroll-a2 $_sa2 $(rot_args) >>$W/epd.log 2>&1 &
-    echo $! > $W/epd.pid
-    [ -n "${KFB_EPD_NICE:--8}" ] && renice -n "${KFB_EPD_NICE:--8}" "$!" >/dev/null 2>&1 || true
+    rm -f $W/epd.ctl.fifo
+    $VD/bin/veradroid-epd run $X/fb $X/epd.fifo $X/ctl --ctl-fifo $W/epd.ctl.fifo --w ${viewWidth:-1272} --h ${viewHeight:-1696} --contrast ${KFB_CONTRAST:-1.3} --dither ${KFB_DITHER:-3} --flash ${KFB_FLASH:-0} --invert ${KFB_INVERT:-0} --lightf ${KFB_LIGHTF:-0} --darken ${KFB_DARKEN:-0} --y8 $(y8_enabled && echo 1 || echo 0) --mode ${KFB_MODE:-0} --settle ${KFB_SETTLE:-120} --hold ${KFB_HOLD:-70} --anim-mode ${KFB_ANIM_MODE:-1} --anim-dir ${KFB_ANIM_DIR:-2} --anim-steps ${KFB_ANIM_STEPS:-12} --anim-min ${KFB_ANIM_MIN:-60} --scroll-delay ${KFB_SCROLLDELAY:-500} --scroll-style ${KFB_SCROLLSTYLE:-1} --scroll-a2 $_sa2 $(rot_args) >>$W/epd.log 2>&1 &
+    _epd_pid=$!
+    if type vd_pid_save >/dev/null 2>&1; then vd_pid_save "$_epd_pid" $W/epd.pid; else echo "$_epd_pid" > $W/epd.pid; fi
+    [ -n "${KFB_EPD_NICE:--8}" ] && renice -n "${KFB_EPD_NICE:--8}" "$_epd_pid" >/dev/null 2>&1 || true
     rot_deg > $W/rotate
     # 以后能不能当场转 180：0 度启动时没传 --vw，可见宽 != 行宽（PW5 无 FBInk）的机器转了会偏 12 像素，只能重启
     if [ "$(rot_deg)" != 0 ] || [ -z "$viewVisWidth" ] || [ "$viewVisWidth" = "${viewWidth:-1272}" ]; then touch $W/rotate.live; else rm -f $W/rotate.live; fi
@@ -157,11 +159,13 @@ display_start() {
 display_stop() {
     if alive $W/epd.pid; then
         _ep=$(cat $W/epd.pid 2>/dev/null)
-        kill "$_ep" 2>/dev/null
-        _ei=0; while [ $_ei -lt 20 ] && kill -0 "$_ep" 2>/dev/null; do usleep 100000 2>/dev/null || sleep 1; _ei=$((_ei + 1)); done
-        kill -0 "$_ep" 2>/dev/null && kill -9 "$_ep" 2>/dev/null
+        if vd_pid_match "$_ep" epd "$W/epd.pid"; then
+            kill "$_ep" 2>/dev/null
+            _ei=0; while [ $_ei -lt 20 ] && kill -0 "$_ep" 2>/dev/null; do usleep 100000 2>/dev/null || sleep 1; _ei=$((_ei + 1)); done
+            kill -0 "$_ep" 2>/dev/null && vd_pid_match "$_ep" epd "$W/epd.pid" && kill -9 "$_ep" 2>/dev/null
+        fi
     fi
-    rm -f $W/epd.pid $W/rotate $W/rotate.live
+    rm -f $W/epd.pid $W/epd.pid.start $W/rotate $W/rotate.live
 }
 
 # 宿主命名空间（chroot）模式：3.0 内核（PW2 / PW3 / Oasis 1/2 / Voyage / 入门款 2014、2016）没有任何命名空间。
@@ -552,6 +556,47 @@ binder_repair() {
 }
 
 # 在新命名空间里执行（由 veradroid.sh --in-ns 调用）
+# Publish the optional override from host-owned storage. Keep a root-owned copy
+# at the old path for Android images that still read it.
+vd_swgl_prepare() (
+    cfg=$SYS/data/vd-config
+    if [ ! -e "$cfg" ] && [ ! -L "$cfg" ]; then ( umask 022 && mkdir "$cfg" ) || exit 1; fi
+    [ -d "$cfg" ] && [ ! -L "$cfg" ] && [ "$(stat -c %u:%a "$cfg")" = 0:755 ] || exit 1
+    swgl=$cfg/vd_swgl.list
+    legacy_swgl=$SYS/data/local/tmp/vd_swgl.list
+    swgl_owned() {
+        [ -f "$1" ] && [ ! -L "$1" ] || return 1
+        case "$(stat -c %u:%a "$1" 2>/dev/null)" in 0:644|0:600|0:444) return 0 ;; esac
+        return 1
+    }
+    src=$R/system/etc/vd_swgl.list
+    if swgl_owned "$swgl"; then src=$swgl
+    elif swgl_owned "$legacy_swgl"; then src=$legacy_swgl; fi
+    stage=$(vd_mktemp_dir "$cfg/.swgl") || exit 1
+    trap 'rm -f "$stage/vd_swgl.list"; rmdir "$stage" 2>/dev/null || true' EXIT
+    if [ -f "$src" ]; then
+        awk '
+            $0 == "app.reeden.eink" { next }
+            $0 == "com.jd.app.reader.pro" { pro = 1 }
+            $0 == "com.jingdong.app.reader" { jd = 1 }
+            { print }
+            END {
+                if (!pro) print "com.jd.app.reader.pro"
+                if (!jd) print "com.jingdong.app.reader"
+            }
+        ' "$src" > "$stage/vd_swgl.list" || exit 1
+    else
+        : > "$stage/vd_swgl.list" || exit 1
+    fi
+    chmod 644 "$stage/vd_swgl.list" && mv -f "$stage/vd_swgl.list" "$cfg/" || exit 1
+    if [ ! -L "$legacy_swgl" ] && [ -d "$legacy_swgl" ]; then
+        # Leave a directory left by older versions available for manual recovery.
+        mv "$legacy_swgl" "$stage/legacy-directory" || exit 1
+    fi
+    cp "$swgl" "$stage/vd_swgl.list" && chmod 644 "$stage/vd_swgl.list" &&
+        mv -f "$stage/vd_swgl.list" "${legacy_swgl%/*}/"
+)
+
 run_in_ns() {
     TOUCH=$1 KEYS=$2 PTKEYS=$3
     # HOSTNS=1：由 veradroid.sh --in-chroot 调用（没有命名空间，挂载直接做在宿主上，stop.sh 负责卸掉）
@@ -670,24 +715,38 @@ run_in_ns() {
         touch $R/opt/fbink; mount --bind "$FBINK" $R/opt/fbink
         mount --bind /usr/java/lib/fonts $R/fonts
     else
-        mkdir -p $SYS/data && mount --bind $SYS/data $R/data && mount -o remount,bind,nosuid,nodev,noatime $R/data
+        [ -d "$SYS/data" ] || ( umask 077 && mkdir "$SYS/data" ) || return 1
+        vd_system_parent "$SYS/data" || { t "unsafe Android data root"; return 1; }
+        mount --bind "$SYS/data" "$R/data" && mount -o remount,bind,nosuid,nodev,noatime "$R/data" || return 1
         mkdir -p $R/data/cache                       # 根里的 /cache 是指向 /data/cache 的符号链接
         # 存储：Android 里的 /sdcard 和 /storage/emulated/0 都指向 data/media/0（没有 sdcard 守护进程，直接绑）；
         # Kindle 自己的书库（documents）也绑进来，传书网页上传到“Kindle 书库”就直接出现在 Kindle 里。
-        mkdir -p $R/data/media/0/Books $R/data/local/tmp
-        chmod 777 $R/data/media $R/data/media/0 $R/data/media/0/Books $R/data/local/tmp 2>/dev/null
-        swgl="$R/data/local/tmp/vd_swgl.list"
-        if [ ! -f "$swgl" ] && [ -f "$R/system/etc/vd_swgl.list" ]; then cp "$R/system/etc/vd_swgl.list" "$swgl" 2>/dev/null || true; fi
-        if [ -f "$swgl" ]; then
-            for _pkg in com.jd.app.reader.pro com.jingdong.app.reader; do
-                grep -qx "$_pkg" "$swgl" 2>/dev/null || printf '%s\n' "$_pkg" >> "$swgl"
-            done
-            if grep -qx "app.reeden.eink" "$swgl" 2>/dev/null; then
-                sed -i '/^app\.reeden\.eink$/d' "$swgl" 2>/dev/null || true
-            fi
-            chmod 644 "$swgl" 2>/dev/null || true
+        vd_reclaim_dir "$SYS/data/media" 0755 &&
+            vd_reclaim_dir "$SYS/data/media/0" 1777 || { t "unsafe shared storage root"; return 1; }
+        vd_reclaim_dir "$SYS/data/media/0/Screenshots" 1777 || t "unsafe screenshot directory"
+        vd_reclaim_dir "$SYS/data/media/0/Android" 1777 || { t "unsafe Android shared directory"; return 1; }
+        for _shared in data obb; do
+            vd_reclaim_dir "$SYS/data/media/0/Android/$_shared" 1777 || { t "unsafe Android directory: $_shared"; return 1; }
+        done
+        vd_reclaim_dir "$SYS/data/media/0/Diagnostics" 0755 || t "unsafe diagnostics directory"
+        for _shared in Books WeRead Download; do
+            vd_reclaim_dir "$SYS/data/media/0/$_shared" 0777 2>/dev/null || true
+        done
+        # App processes have not started. Repair permissions on regular books left by older host versions.
+        if vd_system_dir "$SYS/data/media/0/Books"; then
+            find "$SYS/data/media/0/Books" -type f -exec chmod 644 {} + 2>/dev/null || true
         fi
-        upload_dir_fix 2>/dev/null     # 安装包暂存目录：Android 开机前就准备好（common.sh）
+        vd_system_parent "$SYS/data/local" || ( [ ! -e "$SYS/data/local" ] && [ ! -L "$SYS/data/local" ] &&
+            ( umask 022 && mkdir "$SYS/data/local" ) ) || { t "unsafe local data directory"; return 1; }
+        # Older Android init created this directory as shell:shell (2000:2000).
+        if [ -d "$SYS/data/local/tmp" ] && [ ! -L "$SYS/data/local/tmp" ] &&
+            { [ "$(stat -c %u "$SYS/data/local/tmp")" = 2000 ] || [ "$(stat -c %u:%g "$SYS/data/local/tmp")" = 0:0 ]; }; then
+            chown 0:2000 "$SYS/data/local/tmp" || return 1
+        fi
+        vd_prepare_dir "$SYS/data/local/tmp" 1771 || { t "unsafe local staging directory"; return 1; }
+        chown 0:2000 "$SYS/data/local/tmp" 2>/dev/null || true
+        vd_swgl_prepare || t "could not prepare WebView GLES override; using the image defaults"
+        vd_reclaim_dir "$SYS/data/media/0/.upload" 1777 2>/dev/null || true   # 安装包暂存目录：Android 开机前就准备好（common.sh）
         # Kindle 的 documents 属于它自己的框架用户、权限 755：Android 应用（传书网页）写不进去，“传到 Kindle 书库”报 Permission denied。
         # 给其他用户加上写权限（FUSE 那一侧的 /mnt/us/documents 本来就是 777）。
         [ -d /mnt/base-us/documents ] && chmod o+rwx /mnt/base-us/documents 2>/dev/null
@@ -708,10 +767,23 @@ run_in_ns() {
         fi
         type media_mount >/dev/null 2>&1 && media_mount   # 用户开启的书 / 媒体目录（VeraDroid-Media）：vfat 在才绑，不在就盖一层只读空目录（media.sh）
         # Kindle 自带字体（宋体/黑体/Bookerly 等）只读绑进 Android，阅读器可以直接选，不复制、不打包
-        mkdir -p $R/data/media/0/KindleFonts $R/data/media/0/Fonts
-        [ -d /usr/java/lib/fonts ] && mount --bind /usr/java/lib/fonts $R/data/media/0/KindleFonts && mount -o remount,ro,bind $R/data/media/0/KindleFonts 2>/dev/null || true
-        [ -d $VD/fonts ] && mount --bind $VD/fonts $R/data/media/0/Fonts
-        chmod 777 $R/data/media/0/Fonts 2>/dev/null
+        _kfdir=$SYS/data/media/0/KindleFonts
+        if vd_reclaim_dir "$_kfdir" 0755; then
+            if [ -d /usr/java/lib/fonts ] && mount --bind /usr/java/lib/fonts "$R/data/media/0/KindleFonts"; then
+                mount -o remount,ro,bind "$R/data/media/0/KindleFonts" 2>/dev/null || umount "$R/data/media/0/KindleFonts"
+            fi
+        else
+            t "unsafe KindleFonts mount point"
+        fi
+        _fdir=$SYS/data/media/0/Fonts
+        if vd_reclaim_dir "$_fdir" 1777; then
+            if [ ! -L "$VD" ] && vd_system_dir "$VD/fonts"; then
+                chmod 0777 "$VD/fonts" 2>/dev/null || true
+                mount --bind "$VD/fonts" "$R/data/media/0/Fonts" || t "could not bind user fonts"
+            fi
+        else
+            t "unsafe Fonts mount point"
+        fi
         sysfont_mount        # 系统字体（SYSTEM_FONT）：上面 sysfont_prepare 准备好的才绑
         hosts_mount          # 容器 /etc/hosts（hosts_prepare）
         sysbin_wrap_mount    # dex2oat / cmd 的包装（boot/*-wrap.sh）

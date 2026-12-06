@@ -182,10 +182,10 @@ static int fb2_map(struct ctx *c)
 {
     if (c->fb2) return 1;
     if (c->fb2_failed) return 0;
-    int fd = open(KFB_FB2, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+    int fd = open(KFB_FB2, O_RDWR | O_CREAT | O_CLOEXEC, 0660);
     struct stat sb;
     if (fd >= 0) {
-        (void)fchmod(fd, 0666);
+        (void)fchmod(fd, 0660);
         if (fstat(fd, &sb) == 0 &&
             ((size_t)sb.st_size >= c->page_bytes || ftruncate(fd, (off_t)c->page_bytes) == 0)) {
             void *m = mmap(NULL, c->page_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
@@ -202,10 +202,10 @@ static int fby8_map(struct ctx *c)
 {
     if (c->fby8) return 1;
     if (c->fby8_failed) return 0;
-    int fd = open(KFB_FBY8, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+    int fd = open(KFB_FBY8, O_RDWR | O_CREAT | O_CLOEXEC, 0660);
     struct stat sb;
     if (fd >= 0) {
-        (void)fchmod(fd, 0666);
+        (void)fchmod(fd, 0660);
         if (fstat(fd, &sb) == 0 &&
             ((size_t)sb.st_size >= c->y8_bytes || ftruncate(fd, (off_t)c->y8_bytes) == 0)) {
             void *m = mmap(NULL, c->y8_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
