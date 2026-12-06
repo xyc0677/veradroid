@@ -1,11 +1,6 @@
-把下面 3 个文件放进 documents（VeraDroid 离线安装包，Kindle PaperWhite 6 / Colorsoft）
+VeraDroid 离线安装包（Kindle PaperWhite 6 / Colorsoft）
 
-  VeraDroid-Offline.sh     ← 安装程序，书库里显示为“VeraDroid 安装（离线）”
-  bootstrap.sh
-  veradroid-pw6-版本号.tar.gz   （不用解压）
-
-1. USB 连电脑，把上面 3 个文件拷进 Kindle 盘的 documents 文件夹（这份说明拷不拷都行；同名的 .sha256 是校验文件，一起拷进去安装器会先核对整包有没有拷坏）。
-2. 拔掉 USB，在书库里点“VeraDroid 安装（离线）”。屏幕上会显示进度。
-3. 装好后安装文件会自动删掉，书库里只留下“VeraDroid 启动”，以后点它进 Android。
-
-Kindle Scribe、PaperWhite 5、入门款 2022 / 2024 不能用这个包，请用 VeraDroid-Offline-Experimental.zip（拿错了包，安装器会在屏幕上说该用哪个，什么都不改动）。
+1. 请先按 docs/host-settings.md 配置 Kindle 宿主的可信离线入口、发布验证器和发布公钥。
+2. 把 bootstrap.sh、veradroid-pw6-版本号.tar.gz 及其 .release、.release.sig 放进 documents。不要解开 tar.gz。
+3. 拔掉 USB 后从 KUAL 选择离线安装，或由管理员执行 sh /var/local/veradroid/VeraDroid-Offline.sh。
+4. 安装器会核对签名、机型和文件内容。安装成功后，书库里出现“VeraDroid 启动”。

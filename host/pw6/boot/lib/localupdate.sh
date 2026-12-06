@@ -7,16 +7,13 @@
 # 下次点“VeraDroid 启动”（veradroid.sh）或者桌面发 `localupdate install` 时：
 #   1. 只看文件名就能判断的先判断（便宜）：机型变体对不对（看内核），版本是不是比现在装的新。旧的 / 一样的 / 别的机型的
 #      改名成 *.rejected，不装、不再重试。
-#   2. 校验：整包里的 SHA256SUMS（pack.sh 写的，覆盖包里每个文件）逐个核对；老包没有 SHA256SUMS 时退一步，
-#      gzip 全文件 CRC 校验（tar -tz 读一遍）。旁边有 <包>.sha256 时也核对整个文件。manifest.json 的 product / version
-#      必须和文件名一致。
-#   3. 用包里自带的 bootstrap.sh（新包都带；老包用 update/ 里或 zip 里的 bootstrap.sh）走原来的离线安装流程：
-#      安装前备份、veradroid/state/install.incomplete 标记、被打断后回退，和书库里的离线安装一模一样（VD_BUNDLE）。
+#   2. 先用受信任的发布公钥认证清单，再核对实际归档的摘要、机型与版本。
+#   3. 只运行签名清单绑定的 bootstrap 私有副本。
 #   4. 成功（版本号变成新版本、没有 incomplete 标记）：删掉安装包。失败：包改名 *.failed，留着给用户看。
 #   结果写 veradroid/update/result.txt（KEY=value：result=ok|failed|rejected、file、from、to、time、reason）。
 # 用法：sh localupdate.sh check            只按文件名列出候选（给桌面看），不读包内容
 #       sh localupdate.sh install [--start] 校验并安装；--start = 装好后启动新版本（桌面命令用；开机路径由 veradroid.sh 自己接着启动）
-PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH; export PATH
+PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
 VD=/mnt/base-us/veradroid
 SYS=/mnt/base-us/system/veradroid
 W=/dev/shm/veradroid
@@ -117,7 +114,20 @@ if ! mkdir $W/localupdate.lock 2>/dev/null; then
     rm -rf $W/localupdate.lock; mkdir $W/localupdate.lock 2>/dev/null || exit 1
 fi
 read -r mypid _ < /proc/self/stat; echo "$mypid" > $W/localupdate.lock/pid
-trap '[ "$(cat $W/localupdate.lock/pid 2>/dev/null)" = "$mypid" ] && rm -rf $W/localupdate.lock' EXIT
+META=; VDO_STAGE_ROOT=; VDO_STAGE=
+lu_cleanup() {
+    type vdo_stage_close >/dev/null 2>&1 && vdo_stage_close
+    if [ -n "$META" ]; then
+        rm -f "$META/release.release" "$META/release.release.sig" "$META/manifest.json" "$META/bootstrap.sh"
+        rmdir "$META"
+    fi
+    if [ "$(cat "$W/localupdate.lock/pid" 2>/dev/null)" = "$mypid" ]; then
+        rm -f "$W/localupdate.lock/pid"
+        rmdir "$W/localupdate.lock"
+    fi
+}
+trap 'lu_cleanup' EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 { [ -f "$INCOMPLETE" ] || [ -f /mnt/base-us/veradroid-install.incomplete ]; } && { lg "previous install incomplete, not updating now"; exit 1; }   # root-legacy: 老安装器的标记
 
 # 1. 只按名字挑：先把不合格的改名（不再重试），在合格的里挑最新的
@@ -142,102 +152,99 @@ result result=running "file=$best" "from=$CUR" "to=$bestver"     # 桌面可以�
 lu_status state=verifying step=verify "label=校验离线更新 $bestver" "line1=$best" "ver=$bestver"
 eips 1 3 "VeraDroid：正在校验离线更新 $bestver…" >/dev/null 2>&1 || true
 
-# 2. 暂存目录（和 update/ 同一个分区：tar.gz 直接 mv，zip 解出整包和 bootstrap.sh）
+# 2. 先认证有限大小的发布清单，再拷到受保护的系统盘暂存区。
 fail() { # reason（一行：tar 的错误信息可能有好几行）
     lu_status state=error code=31 "label=离线更新没有安装" "line2=$(printf '%s' "$1" | tr '\n' ' ')" "ver=$bestver"
     result result=failed "file=$best" "from=$CUR" "to=$bestver" "reason=$(printf '%s' "$1" | tr '\n' ' ')"
     [ -f "$SRC" ] && mv -f "$SRC" "$SRC.failed" 2>/dev/null
-    # 只删暂存的安装包；keep/（用户的 update 目录）放不回去时还留在这里
-    rm -rf "$STAGE/x" "$STAGE/zip" "$STAGE/bootstrap.sh" "$STAGE"/veradroid-*.tar.gz "$STAGE/tar.err" "$STAGE/tar.list"
-    rmdir "$STAGE" 2>/dev/null
     eips 1 3 "VeraDroid：离线更新没有安装（$1）" >/dev/null 2>&1 || true
     exit 1
 }
-rm -rf "$STAGE/x" "$STAGE/zip" "$STAGE/bootstrap.sh" "$STAGE"/veradroid-*.tar.gz "$STAGE/tar.err" "$STAGE/tar.list"
-mkdir -p "$STAGE/x" || fail "无法创建暂存目录"
-B=$STAGE/veradroid-$VAR-$bestver.tar.gz
-zb=
+VDO_TRUST=/var/local/veradroid
+[ -d "$VDO_TRUST" ] && [ ! -L "$VDO_TRUST" ] &&
+    [ "$(stat -c %u:%a "$VDO_TRUST" 2>/dev/null)" = 0:755 ] &&
+    [ -f "$VDO_TRUST/offline-release.sh" ] && [ ! -L "$VDO_TRUST/offline-release.sh" ] &&
+    [ "$(stat -c %u:%a "$VDO_TRUST/offline-release.sh" 2>/dev/null)" = 0:644 ] || {
+    result result=failed "file=$best" "reason=离线发布验证器尚未安装"
+    lu_status state=error code=31 "label=离线发布验证器尚未安装"
+    exit 1
+}
+. "$VDO_TRUST/offline-release.sh"
+META=$(vdo_mktemp_dir /tmp/vd-local-release) || fail "无法创建发布清单暂存目录"
+[ -f "$SRC" ] && [ ! -L "$SRC" ] || fail "安装包不是普通文件"
 case "$SRC" in
     *.zip)
-        unzip -tq "$SRC" >/dev/null 2>&1 || fail "zip 文件损坏"
         zb=$(zip_bundle "$SRC")
-        unzip -o -q "$SRC" "$zb" -d "$STAGE" 2>/dev/null && [ -f "$STAGE/$zb" ] || fail "zip 里没有安装包（空间不够？）"
-        unzip -o -q "$SRC" bootstrap.sh -d "$STAGE/zip" 2>/dev/null || true
-        unzip -o -q "$SRC" "$zb.sha256" -d "$STAGE/zip" 2>/dev/null || true
-        mv -f "$STAGE/$zb" "$B" ;;
-    *) cp "$SRC" "$B" 2>/dev/null || { rm -f "$B"; fail "无法复制安装包（空间不够？）"; } ;;
+        [ "$zb" = "veradroid-$VAR-$bestver.tar.gz" ] || fail "zip 里的机型或版本已改变"
+        unzip -p "$SRC" "$zb.release" | vdo_read_bounded 4096 "$META/release.release" ||
+            fail "zip 中的发布清单过大或无法读取"
+        unzip -p "$SRC" "$zb.release.sig" | vdo_read_bounded 4096 "$META/release.release.sig" ||
+            fail "zip 中的发布签名过大或无法读取" ;;
+    *)
+        for ext in release release.sig; do
+            [ -f "$SRC.$ext" ] && [ ! -L "$SRC.$ext" ] &&
+                vdo_read_bounded 4096 "$META/release.$ext" < "$SRC.$ext" ||
+                fail "发布清单或签名过大或无法读取"
+        done ;;
 esac
-# 旁边的整文件校验和（可选）：.zip.sha256 校验 $SRC，.tar.gz.sha256 校验 $B
-if [ -f "$SRC.sha256" ]; then
-    want=$(tr 'A-F' 'a-f' < "$SRC.sha256" | tr -cd '0-9a-f' | cut -c1-64)
-    case "$SRC" in
-        *.zip) got=$(sha256sum "$SRC" | cut -c1-64) ;;
-        *) got=$(sha256sum "$B" | cut -c1-64) ;;
-    esac
-    [ "$want" = "$got" ] || fail "SHA-256 不对（$SRC.sha256）"
-    lg "outer sha256 ok"
-fi
-for s in "$UPD/veradroid-$VAR-$bestver.tar.gz.sha256" ${zb:+"$STAGE/zip/$zb.sha256"}; do
-    [ "$s" = "$SRC.sha256" ] && continue
-    [ -f "$s" ] || continue
-    want=$(tr 'A-F' 'a-f' < "$s" | tr -cd '0-9a-f' | cut -c1-64)
-    got=$(sha256sum "$B" | cut -c1-64)
-    [ "$want" = "$got" ] || fail "SHA-256 不对（$s）"
-    lg "bundle sha256 ok"; break
-done
-# 预检归档条目：拒绝以 / 开头、含 .. 路径段或非 veradroid-pw6/ 越界成员（防路径穿越/软链覆写）
-tar -tzf "$B" > "$STAGE/tar.list" 2>"$STAGE/tar.err" || fail "安装包损坏（$(head -c 100 "$STAGE/tar.err")）"
-[ -s "$STAGE/tar.list" ] || fail "安装包为空"
+# Retain the exact metadata bytes used to authenticate this release.
+vdo_load "$META/release" && [ "$VDO_VERSION" = "$bestver" ] ||
+    fail "发布签名无效或版本不符"
+[ ! -e "$STAGE/keep" ] && [ ! -L "$STAGE/keep" ] ||
+    fail "上次的更新文件还在 $STAGE/keep"
+vdo_stage_open "$SYS" "$(vdo_stage_kb "$VDO_BUNDLE_BYTES")" ||
+    fail "没有足够的私有离线暂存空间（需要约 $(vdo_stage_kb "$VDO_BUNDLE_BYTES") KiB）"
+B=$VDO_STAGE/veradroid-$VAR-$bestver.tar.gz
+pace=; [ "$VAR" != legacy ] || pace=paced
+cp "$META/release.release" "$B.release" && cp "$META/release.release.sig" "$B.release.sig" ||
+    fail "无法暂存已验签的发布清单"
+case "$SRC" in
+    *.zip)
+        unzip -p "$SRC" "$zb" | vdo_read_exact "$VDO_BUNDLE_BYTES" "$B" ||
+            fail "zip 内安装包的大小与签名不符或暂存失败" ;;
+    *)
+        vdo_copy_exact "$SRC" "$B" "$VDO_BUNDLE_BYTES" "$pace" ||
+            fail "安装包的大小与签名不符或暂存失败" ;;
+esac
+vdo_matches "$B" "$VDO_BUNDLE_SHA" || fail "安装包摘要与发布签名不符"
+# Inspect the authenticated archive without extracting an entire tree as root.
+tar -tzf "$B" > "$VDO_STAGE/tar.list" || fail "安装包损坏"
+[ -s "$VDO_STAGE/tar.list" ] || fail "安装包为空"
 while IFS= read -r te; do
     case "$te" in
         ''|/*|..|../*|*/..|*/../*) fail "安装包包含非法路径（$te）" ;;
         veradroid-pw6|veradroid-pw6/*) ;;
         *) fail "安装包包含越界路径（$te）" ;;
     esac
-done < "$STAGE/tar.list"
-rm -f "$STAGE/tar.list"
-# 包里的小文件（除了 rootfs.tar.gz 都很小）解到 x/，顺便整读一遍 gzip（CRC 错就失败）
-tar -xzf "$B" -C "$STAGE/x" --exclude veradroid-pw6/rootfs.tar.gz 2>$STAGE/tar.err || fail "安装包损坏（$(head -c 100 $STAGE/tar.err)）"
-P=$STAGE/x/veradroid-pw6
-[ -f "$P/manifest.json" ] || fail "安装包里没有 manifest.json"
-mprod=$(sed -n 's/.*"product": *"\([^"]*\)".*/\1/p' "$P/manifest.json")
-mver=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$P/manifest.json")
+done < "$VDO_STAGE/tar.list"
+tar -xzOf "$B" veradroid-pw6/manifest.json 2>/dev/null | vdo_read_bounded 16384 "$META/manifest.json" ||
+    fail "包内 manifest.json 过大或无法读取"
+mprod=$(sed -n 's/.*"product": *"\([^"]*\)".*/\1/p' "$META/manifest.json")
+mver=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$META/manifest.json")
 [ "$mprod" = "veradroid-$VAR" ] || fail "manifest 的机型是 $mprod，不是 veradroid-$VAR"
 [ "$mver" = "$bestver" ] || fail "manifest 的版本 $mver 和文件名 $bestver 不一致"
-if [ -f "$P/SHA256SUMS" ]; then
-    # 每行“sha256  相对路径”；rootfs.tar.gz 不解出来，直接从整包里流过 sha256sum
-    n=0
-    while read -r h f; do
-        case "$f" in ''|/*|*..*) fail "SHA256SUMS 格式不对" ;; esac
-        if [ "$f" = rootfs.tar.gz ]; then
-            got=$(tar -xzOf "$B" veradroid-pw6/rootfs.tar.gz | sha256sum | cut -c1-64)
-        else
-            [ -f "$P/$f" ] || fail "缺少文件 $f"
-            got=$(sha256sum "$P/$f" | cut -c1-64)
-        fi
-        [ "$got" = "$h" ] || fail "文件 $f 的 SHA-256 不对"
-        n=$((n + 1))
-        lu_status state=verifying step=verify "label=校验离线更新 $bestver" "line1=已核对 $n 个文件" "ver=$bestver"
-    done < "$P/SHA256SUMS"
-    grep -q ' rootfs.tar.gz$' "$P/SHA256SUMS" || fail "SHA256SUMS 里没有 rootfs.tar.gz"
-    lg "SHA256SUMS: $n files ok"
+BS_RUN=$META/bootstrap.sh
+lu_bootstrap_ok() { vdo_matches "$BS_RUN" "$VDO_BOOTSTRAP_SHA" && sh -n "$BS_RUN"; }
+if tar -xzOf "$B" veradroid-pw6/bootstrap.sh 2>/dev/null |
+    vdo_read_exact "$VDO_BOOTSTRAP_BYTES" "$BS_RUN" && lu_bootstrap_ok; then
+    BS=tar
+elif vdo_copy_exact "$UPD/bootstrap.sh" "$BS_RUN" "$VDO_BOOTSTRAP_BYTES" && lu_bootstrap_ok; then
+    BS=update
 else
-    # 老包：没有清单。整包 gzip CRC（上面的 tar 已经把 gzip 流读完了）+ 系统镜像能完整读出
-    tar -xzOf "$B" veradroid-pw6/rootfs.tar.gz | gzip -t 2>/dev/null || fail "系统镜像损坏"
-    lg "no SHA256SUMS in this bundle (built before 0.89/0.97): gzip CRC checked only"
+    case "$SRC" in
+        *.zip)
+            unzip -p "$SRC" bootstrap.sh 2>/dev/null |
+                vdo_read_exact "$VDO_BOOTSTRAP_BYTES" "$BS_RUN" && lu_bootstrap_ok ||
+                fail "未找到与发布签名匹配的 bootstrap.sh"
+            BS=zip ;;
+        *) fail "未找到与发布签名匹配的 bootstrap.sh" ;;
+    esac
 fi
-# 3. 安装器：包里的（和包同一版本）> update/ 里的 > zip 里的
-BS=
-for c in "$P/bootstrap.sh" "$UPD/bootstrap.sh" "$STAGE/zip/bootstrap.sh"; do
-    [ -f "$c" ] && sh -n "$c" 2>/dev/null && { BS=$c; break; }
-done
-[ -n "$BS" ] || fail "找不到 bootstrap.sh（老安装包请把离线包里的 bootstrap.sh 也放进 update/）"
-cp "$BS" "$STAGE/bootstrap.sh"
-rm -rf "$STAGE/x" "$STAGE/zip"
-# update/ 整个挪出 $VD（bootstrap 会把 $VD 挪成 host.bak），装完再放回新的 $VD
-rm -rf "$STAGE/keep"; mv "$UPD" "$STAGE/keep" || fail "无法暂存 update 目录"
+# 只把待恢复的用户 update/ 留在用户盘上，后续不从此处解包。
+[ ! -L "$STAGE" ] && mkdir -p "$STAGE" && mv "$UPD" "$STAGE/keep" ||
+    fail "无法暂存 update 目录"
 SRC=$STAGE/keep/$best
-lg "installing $bestver from $best with $(basename "$(dirname "$BS")")/bootstrap.sh"
+lg "installing $bestver from $best with $BS/bootstrap.sh"
 m=$(cat $SYS/model 2>/dev/null || cat $VD/model 2>/dev/null)
 case "$VAR" in k49) export VD_EXPERIMENTAL=1 ;; legacy) export VD_EXPERIMENTAL=1 VD_LEGACY_TEST=1 VD_EMUONLY_OK=1 ;; esac
 case "$m" in ''|pw6|cs|pw7|kt7|ks3|ksc) ;; *) export VD_MODEL="$m" VD_EXPERIMENTAL=1 ;; esac
@@ -250,7 +257,7 @@ case "$LU_UB" in full|light|off) ;; *) LU_UB=full ;; esac
 export VD_UPDATE_BACKUP=$LU_UB
 [ "$LU_UB" = full ] || export VD_BACKUP_MB=0
 lg "pre-install backup: $LU_UB"
-( cd / && VD_BUNDLE="$B" VD_VERSION="$bestver" VD_NO_START=1 sh "$STAGE/bootstrap.sh" ) </dev/null >> $LOG 2>&1
+( cd / && VD_BUNDLE="$B" VD_VERSION="$bestver" VD_NO_START=1 sh "$BS_RUN" ) </dev/null >> $LOG 2>&1
 rc=$?
 # 把 update/ 放回（新装好的 $VD，或安装器自己回退后的旧 $VD）。安装被打断、$VD 不完整时绝不能去建 $VD：
 # veradroid.sh 的回退是 mv host.bak.* $VD，$VD 已存在就会把备份挪进去当子目录。那时 update/ 留在暂存目录里。
@@ -263,9 +270,9 @@ else
 fi
 after=$(cur_version)
 if [ $rc = 0 ] && [ "$after" = "$bestver" ] && [ ! -f "$INCOMPLETE" ]; then
-    rm -f "$SRC" "$SRC.sha256" 2>/dev/null
+    rm -f "$SRC" "$SRC.sha256" "$SRC.release" "$SRC.release.sig" 2>/dev/null
     [ -e "$SRC" ] && mv -f "$SRC" "$SRC.done" 2>/dev/null || true
-    rm -rf "$STAGE"
+    rmdir "$STAGE" 2>/dev/null || true
     result result=ok "file=$best" "from=$CUR" "to=$bestver"
     if [ -n "$START" ]; then ( cd / && setsid sh "$VD/boot/veradroid.sh" home ) </dev/null >/dev/null 2>&1 & fi
     exit 0

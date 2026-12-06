@@ -528,7 +528,7 @@ framework_start() {
         rm -f $W/usb.switched
         t "fw: usb switch active, skipping delayed post-resume tasks"
     else
-        ( cd / && setsid sh -c 'sleep 10; [ -f "$1/usb.switched" ] && exit 0; [ -d /mnt/base-us/documents ] || exit 0; W=$1; VD=$2; SYS=$3; dm0=$4; dm1=$5; t() { :; }; [ -f "$VD/boot/lib/framework.sh" ] && . "$VD/boot/lib/framework.sh" && { launcher_ensure; fw_tidy_crash; }; if [ -n "$dm0" ] && [ -n "$dm1" ] && [ "$dm0" != "$dm1" ]; then lipc-set-prop com.lab126.scanner doFullScan 1 2>/dev/null; fi' _ "$W" "$VD" "$SYS" "$dm0" "$dm1" </dev/null >/dev/null 2>&1 & )
+        [ -n "${VD_BUNDLE:-}" ] || ( cd / && setsid sh -c 'sleep 10; [ -f "$1/usb.switched" ] && exit 0; [ -d /mnt/base-us/documents ] || exit 0; W=$1; VD=$2; SYS=$3; dm0=$4; dm1=$5; t() { :; }; [ -f "$VD/boot/lib/framework.sh" ] && . "$VD/boot/lib/framework.sh" && { launcher_ensure; fw_tidy_crash; }; if [ -n "$dm0" ] && [ -n "$dm1" ] && [ "$dm0" != "$dm1" ]; then lipc-set-prop com.lab126.scanner doFullScan 1 2>/dev/null; fi' _ "$W" "$VD" "$SYS" "$dm0" "$dm1" </dev/null >/dev/null 2>&1 & )
     fi
     t "kindle ui resumed"
 }

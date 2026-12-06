@@ -86,7 +86,8 @@ echo "\$u" >> $D/curl.log
 printf '#!/bin/sh\necho "exp=\${VD_EXPERIMENTAL:-} emu=\${VD_EMUONLY_OK:-}" > $D/env\nexit 0\n' > "\$o"
 CURL
 chmod 755 "$D/bin/"*
-sed -e "s#^PATH=.*#PATH=$D/bin:\$PATH; export PATH#" -e "s#/mnt/base-us#$D/bu#g" -e "s#/mnt/us#$D/us#g" -e "s#/proc/#$D/proc/#g" \
+sed -e "s#/usr/bin:/bin:/usr/sbin:/sbin#$D/bin:/usr/bin:/bin:/usr/sbin:/sbin#g" \
+    -e "s#/mnt/base-us#$D/bu#g" -e "s#/mnt/us#$D/us#g" -e "s#/proc/#$D/proc/#g" \
     -e "s#/tmp/vd-#$D/tmp/vd-#g" -e "s#/etc/prettyversion.txt#$D/etc/prettyversion.txt#g" "$K" > "$D/i.sh"
 run() { # kernel uptime [mode]
     echo "$2.00 1.00" > "$D/proc/uptime"; rm -f "$D/env" "$D/curl.log"
@@ -106,9 +107,24 @@ for kr in 3.0.35-lab126 4.1.15-lab126; do
     run $kr 1300; got " "; echo "install other-boot 1300" > "$D/bu/veradroid/state/confirm"
     run $kr 1320; got " "                                                   # other boot id: no
 done
-# offline item hands over to documents/VeraDroid-Offline.sh
-printf 'echo "offline $0" > %s/env\n' "$D" > "$D/us/documents/VeraDroid-Offline.sh"
-rm -f "$D/env"; VD_TEST_UNAME=3.0.35 sh "$D/i.sh" offline; [ "$(cat "$D/env" 2>/dev/null)" = "offline $D/us/documents/VeraDroid-Offline.sh" ] || F "offline item: $(cat "$D/env" 2>/dev/null)"
+# A script in documents is never a KUAL entry. Only the administrator-installed launcher is used.
+printf 'echo unexpected > %s/env\n' "$D" > "$D/us/documents/VeraDroid-Offline.sh"
+sed "s#/var/local/veradroid#$D/trust#g" "$D/i.sh" > "$D/offline.sh"
+rm -f "$D/env"
+if VD_TEST_UNAME=3.0.35 sh "$D/offline.sh" offline || [ -e "$D/env" ]; then F "offline item ran without its trusted launcher"; fi
+mkdir "$D/trust"
+printf 'echo "offline $0" > %s/env\n' "$D" > "$D/trust/VeraDroid-Offline.sh"
+cat > "$D/bin/stat" <<STAT
+#!/bin/sh
+case "\$3" in
+    "$D/trust") echo 0:755 ;;
+    "$D/trust/VeraDroid-Offline.sh") echo 0:644 ;;
+    *) exit 1 ;;
+esac
+STAT
+chmod 755 "$D/bin/stat"
+VD_TEST_UNAME=3.0.35 sh "$D/offline.sh" offline || F "trusted offline launcher was refused"
+[ "$(cat "$D/env" 2>/dev/null)" = "offline $D/trust/VeraDroid-Offline.sh" ] || F "offline item did not use trusted launcher"
 grep -q 'install.sh experimental' "$D/us/veradroid/logs/install.log" && :   # (log only)
 [ "$fail" = 0 ] && echo "INSTALLER PICK / KUAL OK"
 exit "$fail"

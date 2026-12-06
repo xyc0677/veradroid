@@ -2,10 +2,19 @@
 # 看门狗：每 10 秒看一次容器还在不在。桌面的命令走 lib/cmd.sh 的 FIFO（即时），这里只留旧的“命令文件”作后备：
 #   $X/ctl/exit 返回 Kindle   $X/ctl/stop 关机   $X/ctl/restart 只重启系统   $X/ctl/diag 存诊断日志
 # 诊断日志：存进 Android 存储的 Diagnostics/<时间>/，不含书的文件
-diag_save() {
-    d=$SYS/data/media/0/Diagnostics/$(date +%Y%m%d-%H%M%S)
-    DIAG_LAST_DIR=$d
-    mkdir -p $d && chmod 777 $SYS/data/media/0/Diagnostics $d 2>/dev/null
+diag_collect() {
+    DIAG_STAGE=
+    vd_system_parent "$SYS/data" || return 1
+    _dp=$$; [ -r /proc/self/stat ] && read -r _dp _ < /proc/self/stat 2>/dev/null || true
+    _dn=$(date +%Y%m%d-%H%M%S)
+    _ds="$SYS/data/vd-diag-stage.${_dn}.${_dp}"
+    if ! ( umask 077 && mkdir "$_ds" ) 2>/dev/null; then
+        t "diagnostics refused: cannot create private stage $_ds"
+        return 1
+    fi
+    DIAG_STAGE=$_ds
+    d="$DIAG_STAGE/${_dn}.${_dp}"
+    if ! mkdir "$d"; then diag_discard; return 1; fi
     {
         echo "VeraDroid diagnostics"
         date
@@ -129,7 +138,41 @@ diag_save() {
             adb_sh 'export PATH=/system/bin:/system/xbin; mount' > $d/android-mounts.txt 2>&1
         fi
     fi
-    t "diagnostics saved: $d"
+    return 0
+}
+
+diag_discard() {
+    [ -n "$DIAG_STAGE" ] || return 0
+    case "$DIAG_STAGE" in
+        "$SYS/data/vd-diag-stage."*)
+            if [ -d "$DIAG_STAGE" ] && [ ! -L "$DIAG_STAGE" ] &&
+                [ "$(stat -c %u:%a "$DIAG_STAGE" 2>/dev/null)" = 0:700 ]; then
+                rm -rf "$DIAG_STAGE" 2>/dev/null || true
+            fi ;;
+    esac
+    DIAG_STAGE=
+}
+
+diag_publish() {
+    _dp_dest="$SYS/data/media/0/Diagnostics"
+    vd_media_ready && vd_system_dir "$_dp_dest" && [ "$(stat -c %a "$_dp_dest" 2>/dev/null)" = 755 ] || {
+        t "diagnostics refused: export directory is not protected"
+        return 1
+    }
+    [ ! -e "$_dp_dest/${d##*/}" ] && [ ! -L "$_dp_dest/${d##*/}" ] || return 1
+    for _df in "$d"/*; do [ -f "$_df" ] && chmod 644 "$_df" 2>/dev/null || true; done
+    chmod 755 "$d" && mv "$d" "$_dp_dest/" || return 1
+    t "diagnostics saved: $_dp_dest/${d##*/}"
+}
+
+diag_save() {
+    trap 'diag_discard' EXIT
+    diag_collect || return 1
+    _ds_rc=0
+    diag_publish || _ds_rc=$?
+    diag_discard
+    trap - EXIT
+    return "$_ds_rc"
 }
 
 # 返回 Kindle：RETURN_MODE=freeze 时冻结留在内存（再打开几秒），否则关掉。在哪个辅助进程里调都行，调完结束该进程。
@@ -190,6 +233,7 @@ do_exit() {
                 de_k=$(cat $W/$f.pid 2>/dev/null)
                 case "$de_k" in ''|*[!0-9]*) continue ;; esac
                 case "$de_anc" in *" $de_k "*) continue ;; esac
+                if type vd_pid_match >/dev/null 2>&1; then vd_pid_match "$de_k" "$f" "$W/$f.pid" || continue; fi
                 kill "$de_k" 2>/dev/null
             done
             framework_start
@@ -363,6 +407,7 @@ host_oom_protect() {
     for ho_n in cmd watchdog guard sleep input epd slirp vdkaf shutw bt usb vdmemd; do
         ho_p=$(cat $W/$ho_n.pid 2>/dev/null)
         case "$ho_p" in ''|*[!0-9]*) continue ;; esac
+        if [ -e /proc/$ho_p/stat ] && type vd_pid_match >/dev/null 2>&1; then vd_pid_match "$ho_p" "$ho_n" "$W/$ho_n.pid" || continue; fi
         [ "$(cat /proc/$ho_p/oom_score_adj 2>/dev/null)" = "${HOST_OOM_ADJ--800}" ] || echo "${HOST_OOM_ADJ--800}" > /proc/$ho_p/oom_score_adj 2>/dev/null
     done
     return 0

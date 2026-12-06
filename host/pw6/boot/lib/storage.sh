@@ -29,7 +29,7 @@ st_log() { echo "[$(date '+%F %T')] $*" >> $ST_LOG 2>/dev/null; type t >/dev/nul
 # 工具：固件自带的优先（和固件的内核、文件系统特性是一套），没有才用整包里带的静态版
 st_tool() {
     command -v "$1" 2>/dev/null && return 0
-    [ -x "$VD/bin/$1" ] && { echo "$VD/bin/$1"; return 0; }
+    [ -f "${VD_LIB:-$VD}/bin/$1" ] && [ ! -L "${VD_LIB:-$VD}/bin/$1" ] && [ -x "${VD_LIB:-$VD}/bin/$1" ] && { echo "${VD_LIB:-$VD}/bin/$1"; return 0; }
     return 1
 }
 st_num() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; [ ${#1} -le 6 ]; }

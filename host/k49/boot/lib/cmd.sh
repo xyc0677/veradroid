@@ -123,48 +123,68 @@ diag_upload() {
     note=
     if [ "$1" = note ]; then
         # 先拿走：诊断要跑一两分钟，这期间别的上传（桌面崩溃时自动触发的）不该把这段话带走
-        if [ -f "$fb" ] && [ ! -L "$fb" ]; then note=$W/feedback.$$; head -c 4000 "$fb" > "$note" 2>/dev/null || note=; fi
+        if [ -f "$fb" ] && [ ! -L "$fb" ]; then
+            note=$(vd_mktemp_file "$W/feedback") || note=
+            if [ -n "$note" ] && ! head -c 4000 "$fb" > "$note" 2>/dev/null; then rm -f "$note"; note=; fi
+        fi
         rm -f "$X/home/feedback.txt" "$X/ctl/feedback.txt"
         [ -n "$note" ] || { diag_result ok=0 "error=no feedback text"; return 1; }
     fi
-    DIAG_LAST_DIR=
-    diag_save
-    d=${DIAG_LAST_DIR:-}
-    if [ -z "$d" ] || [ ! -d "$d" ]; then
-        d=$(ls -dt "$SYS/data/media/0/Diagnostics"/*/ 2>/dev/null | head -1)
-        d=${d%/}
+    trap '[ -z "$note" ] || rm -f "$note"; diag_discard' EXIT
+    if ! diag_collect; then
+        [ -z "$note" ] || rm -f "$note"; note=
+        trap - EXIT
+        diag_result ok=0 "error=diagnostics not saved"
+        return 1
     fi
-    [ -n "$d" ] && [ -d "$d" ] || { rm -f "$note"; diag_result ok=0 "error=diagnostics not saved"; return 1; }
-    [ -n "$note" ] && { mv -f "$note" "$d/feedback.txt" 2>/dev/null || { cp "$note" "$d/feedback.txt"; rm -f "$note"; }; }
-    tgz="${d%/*}/.${d##*/}.tgz"          # 放在诊断目录旁边（不在 $d 里：tar 不该把自己正在写的归档也打进去；也不放 tmpfs，几十 MB）
-    rm -rf "$tgz" 2>/dev/null
-    tar -czf "$tgz" -C "$d" . 2>/dev/null || { rm -rf "$tgz"; diag_result ok=0 "error=archive failed (disk full?)"; return 1; }
-    [ -f "$tgz" ] && [ -s "$tgz" ] || { rm -rf "$tgz"; diag_result ok=0 "error=empty archive (disk full?)"; return 1; }
+    if [ -n "$note" ]; then
+        if mv -f "$note" "$d/feedback.txt"; then
+            note=
+        else
+            rm -f "$note"; note=
+            diag_discard
+            trap - EXIT
+            diag_result ok=0 "error=feedback not saved"
+            return 1
+        fi
+    fi
+    tgz="$DIAG_STAGE/archive.tgz"
+    if ! tar -czf "$tgz" -C "$d" . 2>/dev/null || [ ! -s "$tgz" ]; then
+        diag_discard
+        trap - EXIT
+        diag_result ok=0 "error=archive failed (disk full?)"
+        return 1
+    fi
     sz=$(stat -c %s "$tgz" 2>/dev/null || echo 0)
     id=$(cat "$SYS/device-id" 2>/dev/null | tr -cd '0-9A-Za-z' | cut -c1-40)
     [ -n "$id" ] || id=unknown
     hwmodel=$(cat "$SYS/model" 2>/dev/null | tr -cd '0-9A-Za-z_.-' | cut -c1-32)
     ver=$(cat "$SYS/version" 2>/dev/null | tr -cd '0-9A-Za-z_.-' | cut -c1-32)
-    _co=; _dp=; _di=; _dd=
+    _dp=; _di=; _dd=
     _nc=/mnt/base-us/veradroid/network.conf
-    if [ -f "$_nc" ] && [ ! -L "$_nc" ]; then
+    if [ -f "$_nc" ] && [ ! -L "$_nc" ] && [ "$(wc -c < "$_nc" 2>/dev/null | tr -d ' ')" -le 16384 ] 2>/dev/null; then
         while IFS= read -r _l || [ -n "$_l" ]; do
             _l=$(printf '%s' "$_l" | tr -d '\r')
             case "$_l" in
-                VD_PROXY=*) _v=$(printf '%s' "${_l#VD_PROXY=}" | sed 's/^[" ]*//; s/[" ]*$//'); case "$_v" in ''|*[!A-Za-z0-9._:/@-]*) ;; *) _dp=$_v ;; esac ;;
+                VD_PROXY=*) _v=$(printf '%s' "${_l#VD_PROXY=}" | sed 's/^[" ]*//; s/[" ]*$//'); case "$_v" in ''|-*|*[!A-Za-z0-9._:/@-]*) ;; *) _dp=$_v ;; esac ;;
                 VD_IP=*)    _v=$(printf '%s' "${_l#VD_IP=}"    | sed 's/^[" ]*//; s/[" ]*$//'); case "$_v" in ''|*[!0-9.]*) ;; *) _di=$_v ;; esac ;;
                 VD_DNS=*)   _v=$(printf '%s' "${_l#VD_DNS=}"   | sed 's/^[" ]*//; s/[" ]*$//'); case "$_v" in ''|*[!0-9.,]*) ;; *) _dd=$_v ;; esac ;;
             esac
         done < "$_nc"
     fi
-    [ -n "$_dp" ] && _co="$_co -x $_dp"
-    [ -n "$_di" ] && _co="$_co --resolve veradroid.wenjin.jp:443:$_di --resolve veradroid.wenjin.jp:80:$_di"
-    [ -n "$_dd" ] && _co="$_co --dns-servers $_dd"
+    set --
+    [ -n "$_dp" ] && set -- "$@" -x "$_dp"
+    [ -n "$_di" ] && set -- "$@" --resolve "veradroid.wenjin.jp:443:$_di" --resolve "veradroid.wenjin.jp:80:$_di"
+    [ -n "$_dd" ] && set -- "$@" --dns-servers "$_dd"
     rc=0; r=; file=; _try=0; _insec=
     while [ $_try -lt 2 ]; do
         _try=$((_try + 1))
         rc=0
-        r=$(curl $_co $_insec -sS --connect-timeout 20 --max-time 180 -H "Expect:" -w '\nhttp=%{http_code}' -F "device_id=$id" -F "model=$hwmodel" -F "version=$ver" -F "file=@$tgz" "$DIAG_URL" 2>&1) || rc=$?
+        if [ -n "$_insec" ]; then
+            r=$(curl "$@" -k -sS --connect-timeout 20 --max-time 180 -H "Expect:" -w '\nhttp=%{http_code}' -F "device_id=$id" -F "model=$hwmodel" -F "version=$ver" -F "file=@$tgz" "$DIAG_URL" 2>&1) || rc=$?
+        else
+            r=$(curl "$@" -sS --connect-timeout 20 --max-time 180 -H "Expect:" -w '\nhttp=%{http_code}' -F "device_id=$id" -F "model=$hwmodel" -F "version=$ver" -F "file=@$tgz" "$DIAG_URL" 2>&1) || rc=$?
+        fi
         file=$(printf '%s' "$r" | sed -n 's/.*"file" *: *"\([A-Za-z0-9._-]\{1,80\}\)".*/\1/p' | head -1)
         [ -n "$file" ] && break
         if { [ "$rc" = 60 ] || [ "$rc" = 77 ]; } && [ -z "$_insec" ]; then
@@ -175,7 +195,10 @@ diag_upload() {
         [ $_try -lt 2 ] && sleep 3
     done
     rm -f "$tgz"
-    echo "$r" > "$d/upload-result.txt"
+    printf '%s\n' "$r" > "$d/upload-result.txt"
+    diag_publish || t "diag upload: local export failed"
+    diag_discard
+    trap - EXIT
     if [ -n "$file" ]; then
         diag_result ok=1 "id=$file"; t "diag upload ok: $file (${sz}B${_insec:+, tls-fallback})"
     else
@@ -421,7 +444,7 @@ bg_trim_pkg() {
 }
 # 整包更新：后台脱离 cmd/watchdog 进程，stop.sh 杀掉 cmd 也能继续下载/替换；优先直连主站，仅在 network.conf 显式配置 VD_DIRECT 时先试直链；白名单解析 network.conf
 do_fullupdate() {
-    ( setsid sh -c 'm=$(cat /mnt/base-us/system/veradroid/model 2>/dev/null || cat /mnt/base-us/veradroid/model 2>/dev/null); case "$m" in ""|pw6|cs) ;; *) export VD_MODEL="$m" VD_EXPERIMENTAL=1 ;; esac; case "$(uname -r)" in 4.9.*) export VD_EXPERIMENTAL=1 ;; esac; _ch=$(cat /mnt/base-us/veradroid/channel 2>/dev/null | tr -d "\r\n"); [ -n "$_ch" ] || _ch=$(sed -n "s/^UPDATE_CHANNEL=//p" /mnt/base-us/system/veradroid/settings.conf 2>/dev/null | tail -1 | tr -d "\r\n"); [ "$_ch" = beta ] && export VD_CHANNEL=beta; export VD_FROM_HOME=1; B=/tmp/vd-fullupdate-bootstrap.sh; cd /; U=/dev/shm/veradroid/kfb/ctl/update.status; VD_PROXY=; VD_IP=; VD_DNS=; VD_DIRECT=; _nc=/mnt/base-us/veradroid/network.conf; if [ -f "$_nc" ] && [ ! -L "$_nc" ]; then while IFS= read -r _l || [ -n "$_l" ]; do _l=$(printf "%s" "$_l" | tr -d "\r"); case "$_l" in VD_PROXY=*) _v=$(printf "%s" "${_l#VD_PROXY=}" | sed "s/^[\" ]*//; s/[\" ]*$//"); case "$_v" in ""|*[!A-Za-z0-9._:/@-]*) ;; *) VD_PROXY=$_v ;; esac ;; VD_IP=*) _v=$(printf "%s" "${_l#VD_IP=}" | sed "s/^[\" ]*//; s/[\" ]*$//"); case "$_v" in ""|*[!0-9.]*) ;; *) VD_IP=$_v ;; esac ;; VD_DNS=*) _v=$(printf "%s" "${_l#VD_DNS=}" | sed "s/^[\" ]*//; s/[\" ]*$//"); case "$_v" in ""|*[!0-9.,]*) ;; *) VD_DNS=$_v ;; esac ;; VD_DIRECT=*) _v=$(printf "%s" "${_l#VD_DIRECT=}" | sed "s/^[\" ]*//; s/[\" ]*$//"); case "$_v" in http://*|https://*) case "$_v" in *[!A-Za-z0-9._:/-]*) ;; *) VD_DIRECT=$_v ;; esac ;; esac ;; esac; done < "$_nc"; fi; CO=; [ -n "$VD_PROXY" ] && CO="$CO -x $VD_PROXY"; [ -n "$VD_IP" ] && CO="$CO --resolve veradroid.wenjin.jp:443:$VD_IP --resolve veradroid.wenjin.jp:80:$VD_IP"; [ -n "$VD_DNS" ] && CO="$CO --dns-servers $VD_DNS"; printf "state=checking\nstep=net\nlabel=正在连接更新服务器\nmode=manual\ntime=%s\n" "$(date +%s)" > $U.tmp && chmod 644 $U.tmp && mv -f $U.tmp $U; brc=1; if { [ -n "$VD_DIRECT" ] && curl $CO -fsSL --connect-timeout 8 --max-time 90 "${VD_DIRECT%/}/bootstrap.sh" -o "$B" && [ -s "$B" ] && sh -n "$B"; } || { curl $CO -fsSL --retry 3 --connect-timeout 20 --max-time 180 https://veradroid.wenjin.jp/bootstrap.sh -o "$B" && [ -s "$B" ] && sh -n "$B"; }; then sh "$B"; brc=$?; [ "$brc" = 0 ] || { grep -q "^state=error" $U 2>/dev/null || { printf "state=error\ncode=14\nlabel=更新没有装上\nline2=日志在 Kindle 的 veradroid/logs/install-detail.log\ntime=%s\n" "$(date +%s)" > $U.tmp && chmod 644 $U.tmp && mv -f $U.tmp $U; }; }; else printf "state=error\ncode=13\nlabel=连不上 VeraDroid 服务器（下载安装器失败）\nline2=可能被墙或服务器在维护，不是机器的问题。可以在 存储与连接 → 网络诊断 里看看是哪一步不通。\ntime=%s\n" "$(date +%s)" > $U.tmp && chmod 644 $U.tmp && mv -f $U.tmp $U; fi; rm -f "$B"; if [ "$brc" = 0 ] && [ ! -f /mnt/base-us/veradroid/state/install.incomplete ]; then i=0; while [ $i -lt 3 ]; do sleep 2; P=$(cat /dev/shm/veradroid/pid 2>/dev/null); if [ -n "$P" ] && kill -0 "$P" 2>/dev/null; then break; fi; sh /mnt/base-us/veradroid/boot/veradroid.sh home; i=$((i+1)); done; fi; exit "$brc"' > /tmp/veradroid-fullupdate.log 2>&1; echo $? > /tmp/veradroid-fullupdate.rc ) </dev/null >/dev/null 2>&1 3>&- &
+    ( setsid sh -c 'm=$(cat /mnt/base-us/system/veradroid/model 2>/dev/null || cat /mnt/base-us/veradroid/model 2>/dev/null); case "$m" in ""|pw6|cs) ;; *) export VD_MODEL="$m" VD_EXPERIMENTAL=1 ;; esac; case "$(uname -r)" in 4.9.*) export VD_EXPERIMENTAL=1 ;; esac; _ch=$(cat /mnt/base-us/veradroid/channel 2>/dev/null | tr -d "\r\n"); [ -n "$_ch" ] || _ch=$(sed -n "s/^UPDATE_CHANNEL=//p" /mnt/base-us/system/veradroid/settings.conf 2>/dev/null | tail -1 | tr -d "\r\n"); [ "$_ch" = beta ] && export VD_CHANNEL=beta; export VD_FROM_HOME=1; _bd=; if command -v mktemp >/dev/null 2>&1; then _bd=$(umask 077 && mktemp -d /tmp/vd-fullupdate.XXXXXX 2>/dev/null) || _bd=; fi; if [ -z "$_bd" ]; then _bi=0; while [ $_bi -lt 32 ]; do _bc="/tmp/vd-fullupdate.$$.$_bi"; if ( umask 077 && mkdir "$_bc" ) 2>/dev/null; then _bd=$_bc; break; fi; _bi=$((_bi + 1)); done; fi; [ -n "$_bd" ] && [ -d "$_bd" ] || exit 1; trap "rm -rf \"$_bd\"" EXIT; B="$_bd/bootstrap.sh"; cd /; U=/dev/shm/veradroid/kfb/ctl/update.status; VD_PROXY=; VD_IP=; VD_DNS=; VD_DIRECT=; _nc=/mnt/base-us/veradroid/network.conf; if [ -f "$_nc" ] && [ ! -L "$_nc" ] && [ "$(wc -c < "$_nc" 2>/dev/null | tr -d " ")" -le 16384 ] 2>/dev/null; then while IFS= read -r _l || [ -n "$_l" ]; do _l=$(printf "%s" "$_l" | tr -d "\r"); case "$_l" in VD_PROXY=*) _v=$(printf "%s" "${_l#VD_PROXY=}" | sed "s/^[\" ]*//; s/[\" ]*$//"); case "$_v" in ""|-*|*[!A-Za-z0-9._:/@-]*) ;; *) VD_PROXY=$_v ;; esac ;; VD_IP=*) _v=$(printf "%s" "${_l#VD_IP=}" | sed "s/^[\" ]*//; s/[\" ]*$//"); case "$_v" in ""|*[!0-9.]*) ;; *) VD_IP=$_v ;; esac ;; VD_DNS=*) _v=$(printf "%s" "${_l#VD_DNS=}" | sed "s/^[\" ]*//; s/[\" ]*$//"); case "$_v" in ""|*[!0-9.,]*) ;; *) VD_DNS=$_v ;; esac ;; VD_DIRECT=*) _v=$(printf "%s" "${_l#VD_DIRECT=}" | sed "s/^[\" ]*//; s/[\" ]*$//"); case "$_v" in https://dl.wenjin.jp|https://dl.wenjin.jp/|https://veradroid.wenjin.jp|https://veradroid.wenjin.jp/) VD_DIRECT=${_v%/} ;; esac ;; esac; done < "$_nc"; fi; set --; [ -n "$VD_PROXY" ] && set -- "$@" -x "$VD_PROXY"; [ -n "$VD_IP" ] && set -- "$@" --resolve "veradroid.wenjin.jp:443:$VD_IP" --resolve "veradroid.wenjin.jp:80:$VD_IP"; [ -n "$VD_DNS" ] && set -- "$@" --dns-servers "$VD_DNS"; printf "state=checking\nstep=net\nlabel=正在连接更新服务器\nmode=manual\ntime=%s\n" "$(date +%s)" > $U.tmp && chmod 644 $U.tmp && mv -f $U.tmp $U; brc=1; if { [ -n "$VD_DIRECT" ] && curl "$@" -fsSL --connect-timeout 8 --max-time 90 "$VD_DIRECT/bootstrap.sh" -o "$B" && [ -s "$B" ] && sh -n "$B"; } || { curl "$@" -fsSL --retry 3 --connect-timeout 20 --max-time 180 https://veradroid.wenjin.jp/bootstrap.sh -o "$B" && [ -s "$B" ] && sh -n "$B"; }; then sh "$B"; brc=$?; [ "$brc" = 0 ] || { grep -q "^state=error" $U 2>/dev/null || { printf "state=error\ncode=14\nlabel=更新没有装上\nline2=日志在 Kindle 的 veradroid/logs/install-detail.log\ntime=%s\n" "$(date +%s)" > $U.tmp && chmod 644 $U.tmp && mv -f $U.tmp $U; }; }; else printf "state=error\ncode=13\nlabel=连不上 VeraDroid 服务器（下载安装器失败）\nline2=可能被墙或服务器在维护，不是机器的问题。可以在 存储与连接 → 网络诊断 里看看是哪一步不通。\ntime=%s\n" "$(date +%s)" > $U.tmp && chmod 644 $U.tmp && mv -f $U.tmp $U; fi; rm -rf "$_bd"; if [ "$brc" = 0 ] && [ ! -f /mnt/base-us/veradroid/state/install.incomplete ]; then i=0; while [ $i -lt 3 ]; do sleep 2; P=$(cat /dev/shm/veradroid/pid 2>/dev/null); if [ -n "$P" ] && kill -0 "$P" 2>/dev/null; then break; fi; sh /mnt/base-us/veradroid/boot/veradroid.sh home; i=$((i+1)); done; fi; exit "$brc"' > /tmp/veradroid-fullupdate.log 2>&1; echo $? > /tmp/veradroid-fullupdate.rc ) </dev/null >/dev/null 2>&1 3>&- &
 }
 cmd_listen() {
     mkdir -p $X/ctl
@@ -483,15 +506,29 @@ cmd_listen() {
         feedback)    ( diag_upload note ) 3>&- & ;;   # 同上，另把用户在“问题反馈”里写的话（ctl/feedback.txt）放进归档
         clear)   epd_send FULL ;;
         screenshot)
-            mkdir -p $SYS/data/media/0/Screenshots && chmod 777 $SYS/data/media/0/Screenshots 2>/dev/null
+            sc_dir="$SYS/data/media/0/Screenshots"
+            if ! vd_media_ready || ! vd_prepare_dir "$sc_dir" 1777; then
+                t "screenshot refused: unsafe export directory"
+                continue
+            fi
             ( : > $X/ctl/.act.screenshot.$$ && mv -f $X/ctl/.act.screenshot.$$ $X/ctl/act.screenshot
               si=0; while [ $si -lt 15 ] && [ -e $X/ctl/act.screenshot ]; do usleep 100000; si=$((si + 1)); done
               if [ -e $X/ctl/act.screenshot ]; then
                   rm -f $X/ctl/act.screenshot
-                  sc_f=/data/media/0/Screenshots/screen-$(date +%Y%m%d-%H%M%S).png
-                  vd_timeout 30 $(vd_in) /system/bin/screencap -p "$sc_f" >/dev/null 2>&1
-                  if [ -s "$SYS$sc_f" ]; then t "screenshot saved (screencap)"
-                  else rm -f "$SYS$sc_f"; t "screenshot failed (0 bytes)"; fi
+                  sc_in=$(vd_in) && [ -n "$sc_in" ] || exit 1
+                  sc_stage=$(vd_mktemp_dir "$SYS/data/vd-screen") || exit 1
+                  trap 'rm -f "$sc_file"; rmdir "$sc_stage" 2>/dev/null' EXIT
+                  sc_name="screen-$(date +%Y%m%d-%H%M%S)-${sc_stage##*vd-screen.}.png"
+                  sc_file=$sc_stage/$sc_name
+                  vd_timeout 30 $sc_in /system/bin/screencap -p "/data/${sc_stage##*/}/$sc_name" >/dev/null 2>&1
+                  if [ -s "$sc_file" ] && chmod 644 "$sc_file" && mv -f "$sc_file" "$sc_dir/"; then
+                      t "screenshot saved (screencap)"
+                  else
+                      rm -f "$sc_file"
+                      t "screenshot failed"
+                  fi
+                  rmdir "$sc_stage" 2>/dev/null
+                  trap - EXIT
               fi ) </dev/null 3>&- & ;;
         fg)      _fg_prev=$(cat $W/appprof.pkg 2>/dev/null)
                  type appprof_fg >/dev/null 2>&1 && appprof_fg "$a"       # 前台应用变了（VeraHome 的任务栈监听），见 appprof.sh
@@ -557,12 +594,19 @@ cmd_listen() {
                 t "uninstall: $VD/boot/uninstall.sh missing, nothing done"
             fi ;;
         appdirs) # create/repair per-app download dirs (WeRead writes /sdcard/WeRead)
-            case "$a" in ''|*[!A-Za-z0-9._]*) ;; *)
-                mkdir -p $SYS/data/media/0/WeRead $SYS/data/media/0/Download 2>/dev/null
-                chmod 777 $SYS/data/media/0 $SYS/data/media/0/WeRead $SYS/data/media/0/Download 2>/dev/null
-                mkdir -p "$SYS/data/media/0/Android/data/$a" 2>/dev/null
-                chmod 777 "$SYS/data/media/0/Android/data/$a" 2>/dev/null
-                t "appdirs $a: WeRead/Android/data writable" ;;
+            case "$a" in ''|.|..|*..*|.*|*.|*[!A-Za-z0-9._]*) ;; *)
+                if vd_media_ready && vd_system_dir "$SYS/data/media/0/Android" &&
+                    [ "$(stat -c %a "$SYS/data/media/0/Android")" = 1777 ] &&
+                    vd_system_dir "$SYS/data/media/0/Android/data" &&
+                    [ "$(stat -c %a "$SYS/data/media/0/Android/data")" = 1777 ]; then
+                    _ad_ok=1
+                    for _ad in "$SYS/data/media/0/WeRead" "$SYS/data/media/0/Download" "$SYS/data/media/0/Android" "$SYS/data/media/0/Android/data" "$SYS/data/media/0/Android/data/$a"; do
+                        [ -L "$_ad" ] && { t "appdirs $a: symlink refused ($_ad)"; _ad_ok=0; break; }
+                        [ -d "$_ad" ] || ( umask 000 && mkdir "$_ad" ) 2>/dev/null
+                        [ -d "$_ad" ] && [ ! -L "$_ad" ] || { _ad_ok=0; break; }
+                    done
+                    [ "$_ad_ok" = 1 ] && t "appdirs $a: WeRead/Android/data ready"
+                fi ;;
             esac ;;
         uninstallapp) # 卸载普通应用：宿主 root 跑 pm uninstall，避免 deletePackage 需要 observer
             case "$a" in ''|*[!A-Za-z0-9._]*) ;; *)
@@ -615,7 +659,7 @@ cmd_listen() {
                 iname=${ipath##*/}
                 case "$ipath" in /data/vd-stage/*) _stg=$SYS$ipath ;; *) _stg= ;; esac   # root-owned verified copy (wa_install): gone when this install ends
                 rm -f $X/ctl/inst.$iname
-                ( upload_dir_fix 2>/dev/null; chmod 777 $SYS/data/local/tmp 2>/dev/null
+                ( upload_dir_fix 2>/dev/null
                   # 桌面的进度卡片（我的 页）：正在装哪个、从什么时候开始（大应用要装几分钟）
                   if type wa_apkinst_status >/dev/null 2>&1; then wa_apkinst_status installing "$iname" "start=$(date +%s)"
                   elif type vp_kvw >/dev/null 2>&1; then vp_kvw $X/ctl/apkinst.status state=installing "name=$iname" "start=$(date +%s)"; fi

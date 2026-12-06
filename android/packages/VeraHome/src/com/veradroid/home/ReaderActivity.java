@@ -415,6 +415,7 @@ public class ReaderActivity extends Activity {
                     }
                     List<Chapter> all = null;
                     List<Epub.TocItem> bookToc = null;
+                    String bookNotice = null;
                     Chapter first = null;
                     int firstIdx = 0, from = 0;
                     if ("epub".equals(ext)) {
@@ -432,6 +433,8 @@ public class ReaderActivity extends Activity {
                         // MOBI / AZW3（没有 DRM）：整本解压成 HTML，按 EPUB 的办法排；续读按存下的章节号 + 字符位置
                         Epub.Book b = Mobi.load(f);
                         all = b.chapters; bookToc = b.toc;
+                        if (b.truncated) bookNotice = "书籍超出读取上限，部分正文未加载";
+                        else if (b.metadataLimited) bookNotice = "部分目录、链接或插图超出读取上限";
                         if (all.isEmpty()) throw new Exception("这本书里没有读得出来的文字");
                         if (hasPos && c0 >= 0 && c0 < all.size()) { first = all.get(c0); firstIdx = c0; from = o0; }
                         else if (hasPos || fresh) { first = all.get(0); firstIdx = 0; from = 0; }
@@ -465,12 +468,14 @@ public class ReaderActivity extends Activity {
                     if (all.isEmpty()) throw new Exception("EPUB 里没有可读的章节");
                     final List<Chapter> chs = all;
                     final List<Epub.TocItem> tc = bookToc;
+                    final String notice = bookNotice;
                     // 分页前：目录换成整本读出来的那份，翻页 / 跳章先用读进来的章节（大书分页要几十秒）
                     ui.post(new Runnable() { @Override public void run() {
                         if (destroyed || isDestroyed()) return;
                         preChapters = chs;
                         provBookReady();
                         if (tc != null) { toc.clear(); toc.addAll(tc); tocEntries = null; }
+                        if (notice != null) VeraToast.show(ReaderActivity.this, notice);
                     } });
                     final List<Page> pg = new ArrayList<Page>();
                     final List<Integer> starts = new ArrayList<Integer>();

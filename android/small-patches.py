@@ -76,7 +76,7 @@ PATCHES = [
      "            fclose(cf);\n"
      "        }\n"
      "        if (proc[0] != '\\0') {\n"
-     "            FILE* lf = fopen(\"/data/local/tmp/vd_swgl.list\", \"re\");\n"
+     "            FILE* lf = fopen(\"/data/vd-config/vd_swgl.list\", \"re\");\n"
      "            if (!lf) lf = fopen(\"/system/etc/vd_swgl.list\", \"re\");\n"
      "            if (lf) {\n"
      "                char line[256];\n"
@@ -277,7 +277,7 @@ PATCHES = [
      "#include <sys/statfs.h>\n#include <limits.h>   // VeraDroid: vd_is_mount_point\n#include <stdio.h>\n#include <string.h>\n#include <unistd.h>\n"),
     ("frameworks/native/cmds/installd/utils.cpp",
      "static int _delete_dir_contents(DIR *d,\n                                int (*exclusion_predicate)(const char *name, const int is_dir))\n{",
-     "// VeraDroid: is the directory open on fd the root of a mount (e.g. the Kindle library bound into /data)?\nstatic bool vd_is_mount_point(int fd) {\n    char lnk[64], path[PATH_MAX];\n    snprintf(lnk, sizeof(lnk), \"/proc/self/fd/%d\", fd);\n    ssize_t n = readlink(lnk, path, sizeof(path) - 1);\n    if (n <= 0) return false;\n    path[n] = 0;\n    FILE* f = fopen(\"/proc/self/mountinfo\", \"re\");\n    if (f == NULL) return false;\n    char line[1024], mp[PATH_MAX];\n    bool hit = false;\n    while (!hit && fgets(line, sizeof(line), f)) {\n        if (sscanf(line, \"%*s %*s %*s %*s %4095s\", mp) == 1 && strcmp(mp, path) == 0) hit = true;\n    }\n    fclose(f);\n    return hit;\n}\n\nstatic int _delete_dir_contents(DIR *d,\n                                int (*exclusion_predicate)(const char *name, const int is_dir))\n{"),
+     "// VeraDroid: unescape octal escapes (\\040, \\011, \\012, \\134) in /proc/self/mountinfo paths\nstatic void vd_unescape_mountinfo(char* s) {\n    char* r = s;\n    char* w = s;\n    while (*r) {\n        if (r[0] == '\\\\' && r[1] >= '0' && r[1] <= '3' &&\n            r[2] >= '0' && r[2] <= '7' && r[3] >= '0' && r[3] <= '7') {\n            *w++ = (char)(((r[1] - '0') << 6) | ((r[2] - '0') << 3) | (r[3] - '0'));\n            r += 4;\n        } else {\n            *w++ = *r++;\n        }\n    }\n    *w = '\\0';\n}\n\n// VeraDroid: is the directory open on fd the root of a mount (e.g. the Kindle library bound into /data)?\n// Fail-closed: on readlink/fopen/read/truncation failure return true so deletion never traverses an unverified mount.\nstatic bool vd_is_mount_point(int fd) {\n    if (fd < 0) return true;\n    char lnk[64], path[PATH_MAX];\n    snprintf(lnk, sizeof(lnk), \"/proc/self/fd/%d\", fd);\n    ssize_t n = readlink(lnk, path, sizeof(path) - 1);\n    if (n <= 0 || (size_t)n >= sizeof(path) - 1) return true;\n    path[n] = 0;\n    FILE* f = fopen(\"/proc/self/mountinfo\", \"re\");\n    if (f == NULL) return true;\n    char line[4096], mp[PATH_MAX];\n    bool hit = false;\n    while (!hit && fgets(line, sizeof(line), f)) {\n        size_t len = strlen(line);\n        bool truncated = (len > 0 && line[len - 1] != '\\n' && !feof(f));\n        if (truncated) {\n            int ch;\n            while ((ch = fgetc(f)) != '\\n' && ch != EOF) { }\n            // Ensure field 5 (mount point) finished before truncation (at least 5 spaces in line).\n            int sp = 0;\n            for (size_t i = 0; i < len && sp < 5; i++) if (line[i] == ' ') sp++;\n            if (sp < 5) { hit = true; break; }\n        }\n        if (sscanf(line, \"%*s %*s %*s %*s %4095s\", mp) != 1) { hit = true; break; }\n        if (strlen(mp) >= sizeof(mp) - 1) { hit = true; break; }\n        vd_unescape_mountinfo(mp);\n        if (strcmp(mp, path) == 0) hit = true;\n    }\n    bool io_err = ferror(f) != 0;\n    fclose(f);\n    return hit || io_err;\n}\n\nstatic int _delete_dir_contents(DIR *d,\n                                int (*exclusion_predicate)(const char *name, const int is_dir))\n{\n    if (d != NULL && vd_is_mount_point(dirfd(d))) {\n        ALOGE(\"VeraDroid: not deleting inside mount point\\n\");\n        return -1;\n    }"),
     ("frameworks/native/cmds/installd/utils.cpp",
      "            subfd = openat(dfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);\n            if (subfd < 0) {\n                ALOGE(\"Couldn't openat %s: %s\\n\", name, strerror(errno));\n                result = -1;\n                continue;\n            }\n            subdir = fdopendir(subfd);",
      "            subfd = openat(dfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);\n            if (subfd < 0) {\n                ALOGE(\"Couldn't openat %s: %s\\n\", name, strerror(errno));\n                result = -1;\n                continue;\n            }\n            if (vd_is_mount_point(subfd)) {   // VeraDroid: never delete through a mount point\n                ALOGE(\"VeraDroid: not deleting inside mount point %s\\n\", name);\n                close(subfd);\n                result = -1;\n                continue;\n            }\n            subdir = fdopendir(subfd);"),
@@ -403,10 +403,10 @@ PATCHES = [
     # 崩溃照常记录、进程照常被杀 / 按原规则重启；无响应（ANR）照常记录 traces，然后直接结束该应用（相当于点了“关闭应用”）。
     ("frameworks/base/services/core/java/com/android/server/am/AppErrors.java",
      "            if ((mService.canShowErrorDialogs() || showBackground) && !crashSilenced) {\n                proc.crashDialog = new AppErrorDialog(mContext, mService, data);",
-     "            if ((mService.canShowErrorDialogs() || showBackground) && !crashSilenced\n                    && Settings.Global.getInt(mContext.getContentResolver(), \"hide_error_dialogs\", 0) == 0) { // VeraDroid\n                proc.crashDialog = new AppErrorDialog(mContext, mService, data);"),
+     "            if ((mService.canShowErrorDialogs() || showBackground) && !crashSilenced\n                    && !android.eink.EinkConfig.hideErrorDialogs(mContext)) { // VeraDroid (cached off AMS lock)\n                proc.crashDialog = new AppErrorDialog(mContext, mService, data);"),
     ("frameworks/base/services/core/java/com/android/server/am/AppErrors.java",
      "            if (mService.canShowErrorDialogs() || showBackground) {\n                d = new AppNotRespondingDialog(mService,",
-     "            if ((mService.canShowErrorDialogs() || showBackground)\n                    && Settings.Global.getInt(mContext.getContentResolver(), \"hide_error_dialogs\", 0) == 0) { // VeraDroid\n                d = new AppNotRespondingDialog(mService,"),
+     "            if ((mService.canShowErrorDialogs() || showBackground)\n                    && !android.eink.EinkConfig.hideErrorDialogs(mContext)) { // VeraDroid (cached off AMS lock)\n                d = new AppNotRespondingDialog(mService,"),
     # hostnet：Kindle 的 Wi-Fi 在 Android 开机时还没连上（真机 PW4 第一份报告），宿主写的 hostnet 里没有地址，上面那段返回 null，
     # 原来的代码就在 Kindle 自己的 wlan0 上跑 DHCP（拿到第二个租约，应用照样上不了网）。hostnet 模式下一律等 Kindle 自己把网卡配好
     # （VdHostNet.waitForKindle，地址 / 网关直接读内核），绝不跑 DHCP、不改网卡。
@@ -498,11 +498,12 @@ PATCHES = [
      "            return false;\n"
      "        }\n"
      "        update();"),
-    # 按需进程级 CPU GLES 2.0（SwiftShader Subzero）：仅当调用方进程命中白名单（/data/local/tmp/vd_swgl.list 优先或 /system/etc/vd_swgl.list）
+    # 按需进程级 CPU GLES 2.0（SwiftShader Subzero）：仅当调用方进程命中白名单（宿主配置优先，再读系统默认配置）
     # 且 /system/lib/egl/libGLESv2_swiftshader.so 存在时，向该进程上报 reqGlEsVersion = 0x20000；不改全局 ro.opengles.version，绝不误伤其他应用。
     ("frameworks/base/services/core/java/com/android/server/am/ActivityManagerService.java",
      "            config.reqGlEsVersion = GL_ES_VERSION;\n        }\n        return config;\n    }",
      "            config.reqGlEsVersion = GL_ES_VERSION;\n        }\n"
+     "        android.eink.EinkConfig.initHideErrorDialogs(mContext);\n"
      "        if (config.reqGlEsVersion < 0x20000) {\n"
      "            String callingProc = null;\n"
      "            synchronized (mPidsSelfLocked) {\n"
@@ -518,7 +519,7 @@ PATCHES = [
      "    private static boolean vdUseSwiftShaderForProcess(String procName) {\n"
      "        if (procName == null || procName.isEmpty()) return false;\n"
      "        if (!new File(\"/system/lib/egl/libGLESv2_swiftshader.so\").exists()) return false;\n"
-     "        String[] paths = new String[] { \"/data/local/tmp/vd_swgl.list\", \"/system/etc/vd_swgl.list\" };\n"
+     "        String[] paths = new String[] { \"/data/vd-config/vd_swgl.list\", \"/system/etc/vd_swgl.list\" };\n"
      "        for (String path : paths) {\n"
      "            File listFile = new File(path);\n"
      "            if (!listFile.isFile() || !listFile.canRead()) continue;\n"
@@ -541,15 +542,71 @@ PATCHES = [
      "        return false;\n"
      "    }"),
 ]
+
+# 增量迁移：把已打过旧版补丁的 AOSP 工作树无损升级到当前补丁文本（避免重复插入或锚点缺失）
+MIGRATIONS = [
+    ("frameworks/native/opengl/libs/EGL/Loader.cpp",
+     'fopen("/data/local/tmp/vd_swgl.list", "re")',
+     'fopen("/data/vd-config/vd_swgl.list", "re")'),
+    ("frameworks/base/services/core/java/com/android/server/am/ActivityManagerService.java",
+     'new String[] { "/data/local/tmp/vd_swgl.list", "/system/etc/vd_swgl.list" }',
+     'new String[] { "/data/vd-config/vd_swgl.list", "/system/etc/vd_swgl.list" }'),
+    ("frameworks/native/cmds/installd/utils.cpp",
+     "// VeraDroid: is the directory open on fd the root of a mount (e.g. the Kindle library bound into /data)?\nstatic bool vd_is_mount_point(int fd) {\n    char lnk[64], path[PATH_MAX];\n    snprintf(lnk, sizeof(lnk), \"/proc/self/fd/%d\", fd);\n    ssize_t n = readlink(lnk, path, sizeof(path) - 1);\n    if (n <= 0) return false;\n    path[n] = 0;\n    FILE* f = fopen(\"/proc/self/mountinfo\", \"re\");\n    if (f == NULL) return false;\n    char line[1024], mp[PATH_MAX];\n    bool hit = false;\n    while (!hit && fgets(line, sizeof(line), f)) {\n        if (sscanf(line, \"%*s %*s %*s %*s %4095s\", mp) == 1 && strcmp(mp, path) == 0) hit = true;\n    }\n    fclose(f);\n    return hit;\n}\n\nstatic int _delete_dir_contents(DIR *d,\n                                int (*exclusion_predicate)(const char *name, const int is_dir))\n{",
+     "static int _delete_dir_contents(DIR *d,\n                                int (*exclusion_predicate)(const char *name, const int is_dir))\n{"),
+    ("frameworks/base/services/core/java/com/android/server/am/AppErrors.java",
+     "            if ((mService.canShowErrorDialogs() || showBackground) && !crashSilenced\n                    && Settings.Global.getInt(mContext.getContentResolver(), \"hide_error_dialogs\", 0) == 0) { // VeraDroid\n                proc.crashDialog = new AppErrorDialog(mContext, mService, data);",
+     "            if ((mService.canShowErrorDialogs() || showBackground) && !crashSilenced) {\n                proc.crashDialog = new AppErrorDialog(mContext, mService, data);"),
+    ("frameworks/base/services/core/java/com/android/server/am/AppErrors.java",
+     "            if ((mService.canShowErrorDialogs() || showBackground)\n                    && Settings.Global.getInt(mContext.getContentResolver(), \"hide_error_dialogs\", 0) == 0) { // VeraDroid\n                d = new AppNotRespondingDialog(mService,",
+     "            if (mService.canShowErrorDialogs() || showBackground) {\n                d = new AppNotRespondingDialog(mService,"),
+    ("frameworks/base/services/core/java/com/android/server/am/ActivityManagerService.java",
+     "            config.reqGlEsVersion = GL_ES_VERSION;\n        }\n        if (config.reqGlEsVersion < 0x20000) {\n            String callingProc = null;",
+     "            config.reqGlEsVersion = GL_ES_VERSION;\n        }\n        android.eink.EinkConfig.initHideErrorDialogs(mContext);\n        if (config.reqGlEsVersion < 0x20000) {\n            String callingProc = null;"),
+]
+
+# 两阶段校验后原子落盘：先在内存里完成全部迁移和补丁检查，任何必需锚点缺失都不改写磁盘
+staged = {}
+dirty = set()
+actions = []
+
+def _load(rel):
+    if rel not in staged:
+        with open(os.path.join(SRC, rel), encoding="utf-8") as rf:
+            staged[rel] = rf.read()
+    return staged[rel]
+
+for rel, old, new in MIGRATIONS:
+    p = os.path.join(SRC, rel)
+    if not os.path.exists(p):
+        continue
+    s = _load(rel)
+    if old in s:
+        staged[rel] = s.replace(old, new, 1)
+        dirty.add(rel)
+
 for patch in PATCHES:
     rel, old, new = patch[:3]
-    p = os.path.join(SRC, rel)
-    s = open(p, encoding="utf-8").read()
+    s = _load(rel)
     if new in s:
-        print("already patched:", rel); continue
+        actions.append(("already patched:", rel))
+        continue
     if old not in s and len(patch) > 3:
-        print("not needed:", rel); continue
+        actions.append(("not needed:", rel))
+        continue
     if old not in s:
-        print("ERROR: text not found in", rel); sys.exit(1)
-    open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
-    print("patched:", rel)
+        print("ERROR: text not found in", rel)
+        sys.exit(1)
+    staged[rel] = s.replace(old, new, 1)
+    dirty.add(rel)
+    actions.append(("patched:", rel))
+
+for rel in dirty:
+    p = os.path.join(SRC, rel)
+    tmp = p + ".vd.tmp"
+    with open(tmp, "w", encoding="utf-8") as wf:
+        wf.write(staged[rel])
+    os.replace(tmp, p)
+
+for msg, rel in actions:
+    print(msg, rel)

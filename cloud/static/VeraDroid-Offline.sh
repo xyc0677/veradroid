@@ -7,7 +7,11 @@
 # 整个脚本包在 { } 里：sh 先读完再执行，防止安装过程中本文件被清理后 sh 读到半截报 syntax error。
 {
 trap '' PIPE   # 书库启动器把输出管道给 fbink；fbink 缺失/崩溃时管道断开，不能让 SIGPIPE 杀掉脚本
-PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH; export PATH   # 系统自带的 curl/tar 优先：越狱工具或插件装的 curl 可能没有根证书（HTTPS 全部失败）
+PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
+[ "$0" = /var/local/veradroid/VeraDroid-Offline.sh ] || {
+    eips 1 3 "Run the trusted offline installer from KUAL." 2>/dev/null
+    exit 1
+}
 LOG=/mnt/us/veradroid/logs/install.log
 mkdir -p /mnt/us/veradroid/logs 2>/dev/null
 if : >>"$LOG" 2>/dev/null; then exec >>"$LOG" 2>&1; fi   # 写不了日志也要继续，不能让 exec 失败直接退出
@@ -27,8 +31,8 @@ screen() {
 "; fi
     done
     eips -c >/dev/null 2>&1 || true
-    fb=; for c in "$(command -v fbink 2>/dev/null)" /var/local/kmc/bin/fbink /mnt/us/libkh/bin/fbink /mnt/us/koreader/fbink /mnt/base-us/veradroid/bin/fbink; do
-        [ -n "$c" ] && [ -x "$c" ] && "$c" -e >/dev/null 2>&1 && fb=$c && break   # 每个候选真的跑一次（KT6 上越狱自带的那个会段错误）
+    fb=; for c in /usr/bin/fbink /usr/sbin/fbink; do
+        [ -f "$c" ] && [ ! -L "$c" ] && [ -x "$c" ] && "$c" -e >/dev/null 2>&1 && fb=$c && break
     done
     ft=; for c in /usr/java/lib/fonts/STHeitiMedium.ttf /usr/java/lib/fonts/STSongMedium.ttf /usr/java/lib/fonts/MYingHeiSMedium.ttf; do [ -f "$c" ] && ft=$c && break; done
     if [ -n "$fb" ] && [ -n "$ft" ]; then
@@ -63,10 +67,9 @@ fail() {
     fi
     exit 1
 }
-# 有的固件用 sh -c 之类的方式启动，$0 不是脚本路径：退回到 documents
-HERE=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
-case "$HERE" in ''|/|/bin|/usr/bin|/tmp) HERE=/mnt/us/documents ;; esac
-ls "$HERE"/veradroid-*-*.tar.gz >/dev/null 2>&1 || HERE=/mnt/us/documents
+# 可信入口固定位于 /var/local/veradroid/VeraDroid-Offline.sh，离线安装包数据固定从 documents 读取
+HERE=/mnt/us/documents
+ls "$HERE"/veradroid-*-*.tar.gz >/dev/null 2>&1 || [ ! -d /mnt/base-us/documents ] || HERE=/mnt/base-us/documents
 echo "HERE=$HERE"
 [ "$(id -u 2>/dev/null)" = 0 ] || fail "需要 root 权限运行（当前 uid=$(id -u)），请确认越狱已生效" "Needs root (uid=$(id -u)). Is the jailbreak active?"
 # ---- 这台 Kindle 该用哪个离线包（按内核，和 bootstrap.sh 的检查一样）----
@@ -114,8 +117,8 @@ if [ -z "$B" ]; then
         echo "wrong offline package: $other (from $oz); this device needs $WANTZ"
         i=0; while [ $i -lt 4 ]; do   # 书库界面可能会盖住：40 秒里重画几次
             screen "VeraDroid 安装（离线）：离线包拿错了" "" "这台 Kindle：$DEV" "documents 里的是：$other" "（来自 $oz，不是给这台机器的）" "" \
-                "请到官网下载：$WANTZ" "解压后把里面的 3 个文件放进 documents，" "删掉 $other，再点“VeraDroid 安装（离线）”。" "" "什么都没有改动。" \
-                -- "VeraDroid: WRONG OFFLINE PACKAGE" "" "This Kindle: $DEVEN" "Found: $other" "(from $oz)" "" "Download $WANTZ" "from the VeraDroid website, copy its 3 files" "into documents, delete $other, tap again." "" "Nothing was changed."
+                "请到官网下载：$WANTZ" "解压后把所有安装文件放进 documents，" "删掉 $other，再点“VeraDroid 安装（离线）”。" "" "什么都没有改动。" \
+                -- "VeraDroid: WRONG OFFLINE PACKAGE" "" "This Kindle: $DEVEN" "Found: $other" "(from $oz)" "" "Download $WANTZ" "from the VeraDroid website, copy its installation files" "into documents, delete $other, tap again." "" "Nothing was changed."
             sleep 10; i=$((i + 1))
         done
         exit 1
@@ -128,16 +131,30 @@ if [ -z "$VER" ]; then
     case "$VER" in ''|*[!0-9.]*|.*|*.|*..*|*.*.*.*.*) VER= ;; esac
 fi
 case "$B" in *veradroid-k49-*|*veradroid-legacy-*) export VD_EXPERIMENTAL=1 ;; esac   # 实验机型 / 老机型离线包
+[ -f "$HERE/bootstrap.sh" ] && [ ! -L "$HERE/bootstrap.sh" ] || fail "缺少 bootstrap.sh，请把 $WANTZ 里的文件全部放进 documents" "Missing bootstrap.sh. Copy all files of $WANTZ into documents."
+[ ! -L "$B" ] || fail "拒绝通过符号链接读取离线包" "Refused symlink offline bundle."
+VDO_TRUST=/var/local/veradroid
+[ -d "$VDO_TRUST" ] && [ ! -L "$VDO_TRUST" ] &&
+    [ "$(stat -c %u:%a "$VDO_TRUST" 2>/dev/null)" = 0:755 ] &&
+    [ -f "$VDO_TRUST/offline-release.sh" ] && [ ! -L "$VDO_TRUST/offline-release.sh" ] &&
+    [ "$(stat -c %u:%a "$VDO_TRUST/offline-release.sh" 2>/dev/null)" = 0:644 ] || fail "离线发布验证器尚未安装" "Install the trusted offline verifier first."
+. "$VDO_TRUST/offline-release.sh"
+vdo_load "$B" || fail "离线发布签名无效或机型不符" "Invalid release signature or device family."
+VER=$VDO_VERSION
 # ---- 只在模拟器上验证过的机型（3.0 内核 PW2 / PW3 / Voyage，4.1 内核 PW4 / 入门款 2019 / Oasis 2 / Oasis 3）----
 # 先在屏幕上把风险说清楚，要用户在 10 秒到 2 分钟之内再点一次本脚本才继续（Kindle 上没有键盘，这是最简单的“确认”）。
 # 真机验证过的实验机型（PW5 / KT5 / KT6 / Scribe，4.9 / 5.x 内核）不经过这里，流程和以前一样。
 EMU=; EMU_EN=
 case "$(uname -r)" in 3.*) EMU="3.0 内核（PW2 / PW3 / Voyage 一代）"; EMU_EN="kernel 3.0 (PW2/PW3/Voyage)" ;; 4.1.*) EMU="4.1 内核（PW4 / 入门款 2019 / Oasis 2 / Oasis 3）"; EMU_EN="kernel 4.1 (PW4/KT4/Oasis 2/Oasis 3)" ;; esac
 if [ -n "$EMU" ]; then
-    CF=/mnt/base-us/veradroid/state/confirm
-    mkdir -p /mnt/base-us/veradroid/state 2>/dev/null
+    CF=$VDO_TRUST/offline-confirm
     bid=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null); now=$(cut -d. -f1 /proc/uptime)
-    set -- $(cat "$CF" 2>/dev/null); cw=${1:-}; cb=${2:-}; cu=${3:-0}
+    cw=; cb=; cu=0
+    if [ -f "$CF" ] && [ ! -L "$CF" ]; then
+        read -r cw cb cu _ < "$CF" || true
+    fi
+    case "$cu" in ''|*[!0-9]*|0?*) cu=0 ;; esac
+    [ "${#cu}" -le 9 ] || cu=0
     rm -f "$CF"
     if [ "$cw" = install ] && [ "$cb" = "$bid" ] && [ $((now - cu)) -ge 10 ] && [ $((now - cu)) -le 120 ] 2>/dev/null; then
         echo "emulator-only model ($EMU): confirmed by the second tap after $((now - cu))s"
@@ -167,23 +184,21 @@ if [ -n "$EMU" ]; then
     fi
 fi
 
-[ -f "$HERE/bootstrap.sh" ] || fail "缺少 bootstrap.sh，请把 $WANTZ 里的文件全部放进 documents" "Missing bootstrap.sh. Copy all files of $WANTZ into documents."
-BS_RUN="$HERE/bootstrap.sh"
-if ! sh -n "$BS_RUN" 2>/dev/null; then
-    # 兼容 Windows 换行符（CRLF）导致 sh 报语法错；若剥掉 \r 仍不通过则说明拷贝被截断/文件损坏
-    tr -d '\r' < "$HERE/bootstrap.sh" > /tmp/vd-offline-bootstrap.sh 2>/dev/null || true
-    if [ -s /tmp/vd-offline-bootstrap.sh ] && sh -n /tmp/vd-offline-bootstrap.sh 2>/dev/null; then
-        echo "offline bootstrap.sh had CRLF, stripped to /tmp/vd-offline-bootstrap.sh"
-        BS_RUN=/tmp/vd-offline-bootstrap.sh
-    else
-        rm -f /tmp/vd-offline-bootstrap.sh
-        fail "bootstrap.sh 文件不完整或已损坏（常见于 USB 未安全弹出或下载中断）。请重新下载并完整解压 $WANTZ 到 documents 后重试" "bootstrap.sh is truncated or corrupted. Re-extract $WANTZ into documents and eject USB safely."
-    fi
+OFF_STAGE=$(vdo_mktemp_dir /tmp/vd-off) ||
+    fail "无法创建私有暂存目录" "Cannot create private staging directory."
+BS_RUN="$OFF_STAGE/bootstrap.sh"
+trap 'rm -f "$BS_RUN"; rmdir "$OFF_STAGE" 2>/dev/null || true' EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+if ! vdo_read_exact "$VDO_BOOTSTRAP_BYTES" "$BS_RUN" < "$HERE/bootstrap.sh" ||
+    ! vdo_matches "$BS_RUN" "$VDO_BOOTSTRAP_SHA" || ! sh -n "$BS_RUN"; then
+    fail "bootstrap.sh 与已签名的发布清单不符" "Bootstrap does not match the signed release."
 fi
 msg "VeraDroid：使用离线整包安装…"
-VD_BUNDLE="$B" VD_OFFLINE_BUNDLE="$B" VD_INSTALLER="$0" VD_HELPER="$HERE/bootstrap.sh" VD_VERSION="$VER" sh "$BS_RUN"
+VD_BUNDLE="$B" VD_OFFLINE_BUNDLE="$B" VD_HELPER="$HERE/bootstrap.sh" VD_VERSION="$VER" sh "$BS_RUN"
 rc=$?
-rm -f /tmp/vd-offline-bootstrap.sh
+rm -f "$BS_RUN"
+rmdir "$OFF_STAGE" 2>/dev/null || true
+trap - EXIT INT TERM HUP
 echo "bootstrap rc=$rc"
 # 安装器在进度画面出现之前就停下（机型 / 分辨率 / 固件检查）时，原因只在日志里：把它的最后一句话也写到屏幕上
 # 屏幕上写“为什么没装上”：优先取安装器 die() 写进日志的原因行（“安装失败（代码 N）：原因”）。以前只取日志最后一行有内容的话，

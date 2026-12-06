@@ -217,16 +217,16 @@ settings_load() {
     if lowmem_ram; then KFB_ONEPAGE=1; KFB_RGB565=1; fi
     # Optional per-model overlay (models/<id>.conf). User settings.conf still wins.
     m=$(cat "$SYS/model" 2>/dev/null)
-    if [ -n "$m" ] && [ -f "$VD/models/$m.conf" ]; then
-        . "$VD/models/$m.conf"
+    if [ -n "$m" ] && [ -f "${VD_LIB:-$VD}/models/$m.conf" ]; then
+        . "${VD_LIB:-$VD}/models/$m.conf"
     fi
     # legacy 包：安装器只按内核代际写 legacy / imx41，具体机型（pw2 / kv / pw3 / oa1 / pw4 / kt4 / oa2 / ko3）在这里按硬件认，
     # 再叠一层 models/<机型>.conf（每台机型的调优默认值）。settings.conf 仍然最后读、优先。
     # 两层：models/old-base.conf = 所有老机型共用的默认值（先验证、单独量），models/<机型>.conf = 这台机型在共用层之上的少量差异。
     MODEL_SUB=$(model_sub)
     if [ -n "$MODEL_SUB" ]; then
-        [ -f "$VD/models/old-base.conf" ] && . "$VD/models/old-base.conf"
-        [ -f "$VD/models/$MODEL_SUB.conf" ] && . "$VD/models/$MODEL_SUB.conf"
+        [ -f "${VD_LIB:-$VD}/models/old-base.conf" ] && . "${VD_LIB:-$VD}/models/old-base.conf"
+        [ -f "${VD_LIB:-$VD}/models/$MODEL_SUB.conf" ] && . "${VD_LIB:-$VD}/models/$MODEL_SUB.conf"
     fi
     [ "$MODEL_SUB" = pw4 ] && dither_migrate
     settings_migrate_saverexit
@@ -235,7 +235,7 @@ settings_load() {
     # 排障 / 测试用的覆盖：系统盘没挂上时也能改（settings.conf 在系统盘里）
     [ -f "$VD/slim" ] && SLIM=$(cat "$VD/slim" 2>/dev/null)
     # 同上，任意设置（KEY=value 行，比如测试时 LOWMEM=off / KINDLE_UI=keep）：程序目录在用户分区上，不用先挂系统盘
-    [ -f "$VD/settings.test" ] && . "$VD/settings.test"
+    [ -z "${VD_BUNDLE:-}" ] && [ -f "$VD/settings.test" ] && . "$VD/settings.test"
     # Low-memory mode: page-turn animation is an optional heavy feature, off unless the user chose one.
     if lowmem && ! grep -qs '^KFB_ANIM_MODE=' "$SYS/settings.conf"; then KFB_ANIM_MODE=0; fi
     # 先按全局 KFB_SMOOTH 展开再记下全局值：面板 / 设置页显示和修改的是全局实际生效设置，
@@ -474,8 +474,9 @@ epd_scroll_lines() {
     echo "MONO ${KFB_MONO:-0}"; echo "MAXDEFER ${KFB_MAXDEFER:-1200}"; echo "FLIPINPUT ${KFB_FLIPINPUT:-2000}"
 }
 epd_send_scroll() {
-    [ -p $X/epd.fifo ] && alive $W/epd.pid || return 0
-    vd_timeout 3 sh -c 'printf "%s\n" "$1" > "$2"' sh "$(epd_scroll_lines)" $X/epd.fifo
+    _esf=$X/epd.fifo; [ -p "$W/epd.ctl.fifo" ] && [ ! -L "$W/epd.ctl.fifo" ] && _esf=$W/epd.ctl.fifo
+    [ -p "$_esf" ] && [ ! -L "$_esf" ] && alive $W/epd.pid || return 0
+    vd_timeout 3 sh -c 'printf "%s\n" "$1" > "$2"' sh "$(epd_scroll_lines)" "$_esf"
 }
 
 # 每个手势的开关写给 veradroid-input（--gconf）：它在每次触摸开始时看文件有没有变，变了就重读，立即生效

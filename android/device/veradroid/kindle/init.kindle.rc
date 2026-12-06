@@ -32,8 +32,10 @@ on early-boot
 on boot
     # shared storage: there is no sdcard daemon, so /sdcard simply is /data/media/0, and the system app that receives
     # uploads (and the apps that read them) must be able to get into it - init creates both directories as 0770 media_rw
-    chmod 0777 /data/media
-    chmod 0777 /data/media/0
+    chmod 0755 /data/media
+    chmod 1777 /data/media/0
+    chown root shell /data/local/tmp
+    chmod 1771 /data/local/tmp
     mkdir /storage/self 0755 root root
     symlink /data/media/0 /storage/self/primary
     # host <-> system control channel (see boot/lib/container.sh)
@@ -75,7 +77,7 @@ service perfprofd /system/xbin/perfprofd
 
 # E-ink reader: the host (veradroid) owns sleeping, so Android must never fall asleep on its own.
 # A sleeping Android (wakefulness=Asleep) makes InputDispatcher drop every touch event.
-service vd_setup /system/bin/sh -c "chmod 0777 /data/media /data/media/0; settings put system screen_off_timeout 2147483647; settings put system sound_effects_enabled 0; settings put global stay_on_while_plugged_in 0; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; settings put global captive_portal_server connect.rom.miui.com; settings put global captive_portal_use_https 0; settings put secure enabled_notification_listeners com.veradroid.home/com.veradroid.home.NotifService; input keyevent KEYCODE_WAKEUP"
+service vd_setup /system/bin/sh -c "chmod 0755 /data/media; chmod 1777 /data/media/0; settings put system screen_off_timeout 2147483647; settings put system sound_effects_enabled 0; settings put global stay_on_while_plugged_in 0; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; settings put global captive_portal_server connect.rom.miui.com; settings put global captive_portal_use_https 0; settings put secure enabled_notification_listeners com.veradroid.home/com.veradroid.home.NotifService; input keyevent KEYCODE_WAKEUP"
     user root
     oneshot
     disabled

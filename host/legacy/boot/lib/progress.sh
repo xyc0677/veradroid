@@ -46,8 +46,16 @@ VP_FEN=$(vp_font $VPF/Amazon-Ember-Bold.ttf $VPF/AmazonEmberBold-Bold.ttf $VPF/A
 [ -n "$VP_FEN" ] || VP_FEN=$VP_FZB
 # 找一个能跑的 FBInk：每个候选真的跑一次 -e（KT6 上越狱自带的那个会段错误）。$@ = 额外的候选（放在前面）
 vp_fb_find() {
-    for f in "$@" "${VD:-/mnt/base-us/veradroid}/bin/fbink" /mnt/us/libkh/bin/fbink /mnt/us/koreader/fbink /usr/bin/fbink /usr/local/bin/fbink; do
+    if [ -n "${VD_BUNDLE:-}" ]; then
+        set -- /usr/bin/fbink /usr/sbin/fbink
+    else
+        set -- "$@" "${VD:-/mnt/base-us/veradroid}/bin/fbink" /mnt/us/libkh/bin/fbink /mnt/us/koreader/fbink /usr/bin/fbink /usr/local/bin/fbink
+    fi
+    for f in "$@"; do
         [ -n "$f" ] && [ -x "$f" ] || continue
+        if [ -n "${VD_BUNDLE:-}" ]; then
+            [ -f "$f" ] && [ ! -L "$f" ] || continue
+        fi
         e=$("$f" -e 2>/dev/null) || continue
         w=$(printf '%s' "$e" | tr ';' '\n' | sed -n 's/^viewWidth=//p' | head -1)
         h=$(printf '%s' "$e" | tr ';' '\n' | sed -n 's/^viewHeight=//p' | head -1)
@@ -418,15 +426,41 @@ vp_netcheck() {
 }
 # 桌面“网络诊断”（宿主命令 netdiag，结果写 $X/ctl/netdiag.status）：和安装器同样的三项检查，再用真实的安装包测几秒下载速度
 # （只连我们自己的服务器，不找第三方测速站）。在子 shell 里跑：会读 network.conf（代理 / DNS / IP）。
+vp_load_netconf() {
+    [ -f "$1" ] && [ ! -L "$1" ] || return 0
+    [ "$(wc -c < "$1" 2>/dev/null || echo 99999)" -le 16384 ] 2>/dev/null || return 0
+    while IFS= read -r _pl || [ -n "$_pl" ]; do
+        _pl=$(printf '%s' "$_pl" | tr -d '\r')
+        while :; do case "$_pl" in ' '*|'	'*) _pl=${_pl#?} ;; *) break ;; esac; done
+        case "$_pl" in ''|'#'*) continue ;; *=*) ;; *) continue ;; esac
+        _pk=${_pl%%=*}; _pv=${_pl#*=}
+        case "$_pk" in 'export '*|'export	'*) _pk=${_pk#export}; while :; do case "$_pk" in ' '*|'	'*) _pk=${_pk#?} ;; *) break ;; esac; done ;; esac
+        while :; do case "$_pk" in *' '|*'	') _pk=${_pk%?} ;; *) break ;; esac; done
+        while :; do case "$_pv" in ' '*|'	'*) _pv=${_pv#?} ;; *) break ;; esac; done
+        case "$_pv" in
+            \"*\"*) _pv=${_pv#\"}; _pv=${_pv%%\"*} ;;
+            \'*\'*) _pv=${_pv#\'}; _pv=${_pv%%\'*} ;;
+            *)      _pv=${_pv%%#*} ;;
+        esac
+        while :; do case "$_pv" in *' '|*'	') _pv=${_pv%?} ;; *) break ;; esac; done
+        case "$_pk" in
+            VD_PROXY) case "$_pv" in ''|-*|*[!A-Za-z0-9._:/@\[\]-]*) ;; *) VD_PROXY=$_pv ;; esac ;;
+            VD_IP)    case "$_pv" in ''|-*|*[!0-9a-fA-F.:\[\]]*) ;; *) VD_IP=$_pv ;; esac ;;
+            VD_DNS)   case "$_pv" in ''|-*|*[!0-9a-fA-F.,:\[\]]*) ;; *) VD_DNS=$_pv ;; esac ;;
+        esac
+    done < "$1"
+}
 vp_netdiag() { # 输出文件 [服务器根地址]
     nf=$1; nb=${2:-https://veradroid.wenjin.jp}
     VD=${VD:-/mnt/base-us/veradroid}
-    [ -f "$VD/network.conf" ] && . "$VD/network.conf"
-    CURL_OPTS=
-    [ -n "${VD_PROXY:-}" ] && CURL_OPTS="$CURL_OPTS -x $VD_PROXY"
-    [ -n "${VD_IP:-}" ] && CURL_OPTS="$CURL_OPTS --resolve veradroid.wenjin.jp:443:$VD_IP --resolve veradroid.wenjin.jp:80:$VD_IP"
-    [ -n "${VD_DNS:-}" ] && CURL_OPTS="$CURL_OPTS --dns-servers $VD_DNS"
-    type curl_do >/dev/null 2>&1 || curl_do() { curl $CURL_OPTS "$@"; }
+    vp_load_netconf "$VD/network.conf"
+    type curl_do >/dev/null 2>&1 || curl_do() {
+        set -- "$@"
+        [ -n "${VD_DNS:-}" ] && set -- --dns-servers "$VD_DNS" "$@"
+        [ -n "${VD_IP:-}" ] && set -- --resolve "veradroid.wenjin.jp:443:$VD_IP" --resolve "veradroid.wenjin.jp:80:$VD_IP" "$@"
+        [ -n "${VD_PROXY:-}" ] && set -- -x "$VD_PROXY" "$@"
+        curl "$@"
+    }
     t0=$(date +%s)
     vp_kvw "$nf" state=running step=check "line1=正在检查 Wi-Fi、域名解析、服务器…" "start=$t0"
     if ! vp_netcheck "$nb"; then

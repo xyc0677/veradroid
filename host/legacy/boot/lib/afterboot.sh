@@ -249,18 +249,6 @@ shizuku_start() {
     adb_sh 'pidof shizuku_server' >/dev/null 2>&1 && return 0
     if adb_sh "$sl" >/dev/null 2>&1; then t "shizuku: server started (root)"; else t "shizuku: start failed"; fi
 }
-# /data/media/0 是 0777，任何应用都能在里面建软链；宿主 root 做 mkdir/chmod/chown 时严禁跟随符号链接。
-ab_safe_dir777() { # parent name...
-    local p=$1 n d
-    shift
-    [ ! -L "$p" ] && [ -d "$p" ] || return 1
-    for n in "$@"; do
-        d=$p/$n
-        [ -L "$d" ] && continue
-        [ -d "$d" ] || mkdir "$d" 2>/dev/null || continue
-        [ ! -L "$d" ] && [ -d "$d" ] && chmod 777 "$d" 2>/dev/null
-    done
-}
 ab_safe_chown_tree() { # uid dir
     local u=$1 d=$2
     [ ! -L "$d" ] && [ -d "$d" ] || return 0
@@ -268,15 +256,6 @@ ab_safe_chown_tree() { # uid dir
         find -P "$d" ! -type l -exec chown "$u" {} + 2>/dev/null
     else
         find "$d" ! -type l -exec chown "$u" {} + 2>/dev/null
-    fi
-}
-ab_safe_chmod_files() { # mode dir
-    local m=$1 d=$2
-    [ ! -L "$d" ] && [ -d "$d" ] || return 0
-    if find -P "$d" -maxdepth 0 >/dev/null 2>&1; then
-        find -P "$d" -type f ! -type l -exec chmod "$m" {} + 2>/dev/null
-    else
-        find "$d" -type f ! -type l -exec chmod "$m" {} + 2>/dev/null
     fi
 }
 
@@ -365,9 +344,6 @@ after_boot() {
     trust_unlock      # 剪贴板可读（见 trust_unlock）
     # 默认桌面固定为 VeraHome（装了自带“桌面”入口的应用后，系统会让用户重新选）。cmd 走 binder，不起 JVM，约 0.1 秒。
     adb_sh 'cmd package set-home-activity com.veradroid.home/.HomeActivity' >/dev/null 2>&1
-    for _md in "$SYS/data/media" "$SYS/data/media/0"; do
-        [ ! -L "$_md" ] && [ -d "$_md" ] && chmod 777 "$_md" 2>/dev/null   # init / vold 会把它们改回 770，传书和读书应用都要能进去
-    done
     # 商店 / 传书 / 在线更新的下载暂存目录：宿主固定从这里 pm install。
     # 以前它可能不存在或者属主不对，商店点“安装”会报“无法创建下载目录”。
     # /data/media/0 is 0771 root:sdcard_rw on a clean image; VeraHome's uid is
@@ -389,6 +365,11 @@ Paperwhite 6 / Colorsoft 用 pw6 的包，其他机型（PW5、KT5、KT6、Scrib
 结果写在这个文件夹的 result.txt 里。
 RDME
     fi
+    # 兼容仅升级宿主脚本、旧 rootfs 的 init.kindle.rc 仍将 media/media/0 改为 0777 的情况（$SYS/data 为 0771 system:system）
+    if vd_system_parent "$SYS/data"; then
+        vd_prepare_dir "$SYS/data/media" 0755 2>/dev/null &&
+            vd_prepare_dir "$SYS/data/media/0" 1777 2>/dev/null || true
+    fi
     upload_dir_fix || t "after_boot: upload staging dir $SYS/data/media/0/.upload is not usable ($(ls -ldn $SYS/data/media/0/.upload 2>&1))"
     # 桌面的主题 / 状态目录 .vdhome：系统重装后 VeraHome 的 uid 可能变了（Scribe 2 模拟器实测 u0_a4 -> u0_a2），
     # 目录还属于旧 uid 时壁纸 / 自定义图标写不进去。每次开机把它交给当前的 VeraHome。
@@ -400,17 +381,8 @@ RDME
     fi
     type kfb_home_chown >/dev/null 2>&1 && kfb_home_chown
     type appdata_owner_fix >/dev/null 2>&1 && appdata_owner_fix
-    # WeRead and other readers keep downloads under /sdcard/Android/data and
-    # /sdcard/WeRead.  The parents are often 0770 root:root after a clean
-    # install, so the app's DownloadService never finishes.
-    ab_safe_dir777 "$SYS/data/media/0" Android WeRead Download
-    ab_safe_dir777 "$SYS/data/media/0/Android" data obb
     # 内部存储/Screensaver：屏保图片放这里（saver.sh）
     type saver_dir_fix >/dev/null 2>&1 && saver_dir_fix
-    # Books pushed by the host are root:root 0600; KOReader runs as an app uid
-    # and cannot read them. Make the book directory readable on every boot.
-    ab_safe_dir777 "$SYS/data/media/0" Books
-    ab_safe_chmod_files 644 "$SYS/data/media/0/Books"
     # installd creates per-app profile dirs here; a clean 32-bit image may not have
     # them, and then every new APK fails with create_app_data -1.
     ensure_installd_dirs
@@ -430,13 +402,27 @@ RDME
     # 网页正文永远空白；GPU 线程拿空 GLES2 建上下文，网页由 CPU 画。关掉要媒体服务的视频编解码探测（没有 mediaserver，
     # 探测会抛异常让 WebView 崩），关掉会画到 GPU 纹理里的加速 canvas / WebGL（空 GLES2 画不出东西，页面会自己退回软件）。
     # 旧镜像没有这个库：保持原来的 --disable-gpu（至少不崩）。
-    mkdir -p $SYS/data/local/tmp
-    if [ -f $SYS/rootfs/system/lib/libGLESv2_vdnull.so ]; then
-        echo "webview --skip-gpu-data-loading --disable-accelerated-video-decode --disable-webrtc-hw-encoding --disable-webrtc-hw-decoding --disable-accelerated-2d-canvas --disable-webgl --disable-gpu-rasterization" > $SYS/data/local/tmp/webview-command-line
-    else
-        echo "webview --skip-gpu-data-loading --disable-gpu" > $SYS/data/local/tmp/webview-command-line
+    if vd_system_parent "$SYS/data" && vd_system_parent "$SYS/data/local" &&
+        vd_prepare_dir "$SYS/data/local/tmp" 1771 2>/dev/null; then
+        _wvs="$SYS/data/vd-stage-ab"
+        if [ ! -L "$_wvs" ]; then
+            if mkdir -p "$_wvs" 2>/dev/null && chown 0:1000 "$_wvs" 2>/dev/null && chmod 0750 "$_wvs" 2>/dev/null; then
+                _wvd="$_wvs/.wvcl.$$"
+                if ( umask 077 && mkdir "$_wvd" ) 2>/dev/null; then
+                    _wvt="$_wvd/webview-command-line"
+                    if [ -f "$SYS/rootfs/system/lib/libGLESv2_vdnull.so" ]; then
+                        echo "webview --skip-gpu-data-loading --disable-accelerated-video-decode --disable-webrtc-hw-encoding --disable-webrtc-hw-decoding --disable-accelerated-2d-canvas --disable-webgl --disable-gpu-rasterization" > "$_wvt"
+                    else
+                        echo "webview --skip-gpu-data-loading --disable-gpu" > "$_wvt"
+                    fi
+                    chmod 644 "$_wvt" 2>/dev/null && mv -f "$_wvt" "$SYS/data/local/tmp/" 2>/dev/null || rm -f "$_wvt" 2>/dev/null
+                    rmdir "$_wvd" 2>/dev/null
+                fi
+            else
+                t "after_boot: webview stage dir $_wvs setup failed, skipped webview-command-line"
+            fi
+        fi
     fi
-    chmod 644 $SYS/data/local/tmp/webview-command-line
     local d=$VD/apps f
     # 装好后删不掉的安装包（KT6 / Scribe 5.17+ 的加密存储上，中文文件名的 rm 会失败：用户诊断，
     # 每次进 Android 都把微信读书重装一遍，正在看书时被强制关掉）：按 名字 大小 修改时间 记下，以后跳过
@@ -464,12 +450,17 @@ RDME
             apk_failed "$f" "$bad" ""
             continue
         fi
-        # /data/local/tmp 在容器内可写；pm 需要读得到文件
+        # 暂存在 root:system 0750 私有目录，避免 /data/local/tmp (0777) 被第三方应用符号链接或 TOCTOU 替换 APK
         ensure_installd_dirs
-        mkdir -p $SYS/data/local/tmp 2>/dev/null
-        if ! cp "$f" $SYS/data/local/tmp/vdinst.apk; then
-            rm -f $SYS/data/local/tmp/vdinst.apk
-            t "after_boot: failed to copy $(basename "$f") to /data/local/tmp (storage full?), skipping"
+        _ab_sd=$SYS/data/vd-stage-ab
+        if [ -L "$_ab_sd" ] || ! mkdir -p "$_ab_sd" 2>/dev/null || ! chown 0:1000 "$_ab_sd" 2>/dev/null || ! chmod 750 "$_ab_sd" 2>/dev/null; then
+            t "after_boot: failed to prepare $_ab_sd, skipping $(basename "$f")"
+            continue
+        fi
+        rm -f "$_ab_sd/vdinst.apk"
+        if ! cp "$f" "$_ab_sd/vdinst.apk" || ! chown 0:1000 "$_ab_sd/vdinst.apk" 2>/dev/null || ! chmod 640 "$_ab_sd/vdinst.apk" 2>/dev/null; then
+            rm -f "$_ab_sd/vdinst.apk"
+            t "after_boot: failed to copy $(basename "$f") to /data/vd-stage-ab (storage full?), skipping"
             continue
         fi
         # 安装期间不要冻结 Android（屏保 / 休眠时 sleep.sh 看这个标记）：冻在 dex2oat 中间，解冻后 PackageManager
@@ -477,8 +468,8 @@ RDME
         read -r mypid _ < /proc/self/stat; echo "$mypid" > $W/installing    # 本进程（after_boot 是后台子 shell，$$ 是早已退出的父进程）
         type compile_hold >/dev/null 2>&1 && compile_hold      # 后台编译拿着 PackageManager 的锁：先让开（compile.sh）
         type vp_kvw >/dev/null 2>&1 && vp_kvw $X/ctl/apkinst.status state=installing "name=$(basename "$f")" "start=$(date +%s)" from=apps
-        r=$(adb_sh 'pm install -d -g /data/local/tmp/vdinst.apk' 2>&1)
-        case "$r" in *Success*) ;; *) r=$(adb_sh 'pm install -r -d -g /data/local/tmp/vdinst.apk' 2>&1) ;; esac
+        r=$(adb_sh 'pm install -d -g /data/vd-stage-ab/vdinst.apk' 2>&1)
+        case "$r" in *Success*) ;; *) r=$(adb_sh 'pm install -r -d -g /data/vd-stage-ab/vdinst.apk' 2>&1) ;; esac
         type compile_release >/dev/null 2>&1 && compile_release
         rm -f $W/installing
         printf '%s\n' "$r" | tail -n 3 >> $LOG
@@ -506,7 +497,7 @@ RDME
                 t "after_boot: install interrupted ($n/3), apk kept for the next boot"
             fi
         fi
-        rm -f $SYS/data/local/tmp/vdinst.apk
+        rm -f "$_ab_sd/vdinst.apk"
     done
     # 输入法：VeraIME 装好后确保在已启用列表中；仅当默认输入法为空或所属包已卸载时才设为默认，保留用户第三方输入法
     if [ -n "$AB_ONCE" ] && pkg_installed com.veradroid.ime; then

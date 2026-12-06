@@ -120,9 +120,10 @@ NEWWIN"
             ap_msg="$ap_msg
 NEWWIN 0"
         fi
-        if [ -p $X/epd.fifo ] && alive $W/epd.pid; then
-            if type vd_timeout >/dev/null 2>&1; then vd_timeout 3 sh -c 'printf "%s\n" "$1" > "$2"' sh "$ap_msg" $X/epd.fifo
-            else printf '%s\n' "$ap_msg" > $X/epd.fifo; fi
+        _apf=$X/epd.fifo; [ -p "$W/epd.ctl.fifo" ] && [ ! -L "$W/epd.ctl.fifo" ] && _apf=$W/epd.ctl.fifo
+        if [ -p "$_apf" ] && alive $W/epd.pid; then
+            if type vd_timeout >/dev/null 2>&1; then vd_timeout 3 sh -c 'printf "%s\n" "$1" > "$2"' sh "$ap_msg" "$_apf"
+            else printf '%s\n' "$ap_msg" > "$_apf"; fi
         fi
         t "app display $ap_pkg: same as before (${ap_spec:-global})"; return 0
     fi
@@ -135,7 +136,8 @@ NEWWIN 0"
 # 一次写进 FIFO（一次 open，一批命令；以前每条 epd_send 都要 fork 一次查进程，切换应用时多出约 100 ms）
 appprof_send() {
     settings_load 2>/dev/null || true
-    [ -p $X/epd.fifo ] && alive $W/epd.pid || return 0
+    _apf=$X/epd.fifo; [ -p "$W/epd.ctl.fifo" ] && [ ! -L "$W/epd.ctl.fifo" ] && _apf=$W/epd.ctl.fifo
+    [ -p "$_apf" ] && alive $W/epd.pid || return 0
     ap_msg=$({ if [ "$ap_pkg" = home ]; then echo "ANIM 0"; else echo "ANIM $KFB_ANIM_MODE $KFB_ANIM_DIR $KFB_ANIM_STEPS $KFB_ANIM_MIN"; fi
       echo "SET $KFB_CONTRAST $KFB_DITHER $KFB_FLASH $KFB_INVERT $KFB_MODE $KFB_SETTLE ${KFB_LIGHTF:-0} ${KFB_DARKEN:-0}"
       echo "COLOR ${KFB_COLOR:-1}"
@@ -154,8 +156,8 @@ appprof_send() {
       fi; })
     # 显示桥在上面的检查和这次写之间退出时，打开 FIFO 写会一直等读者：和 epd_send 一样限 3 秒（vd_timeout，common.sh），
     # 不让命令监听（fg / appset）卡死。没有 vd_timeout 的老宿主照旧直接写。
-    if type vd_timeout >/dev/null 2>&1; then vd_timeout 3 sh -c 'printf "%s\n" "$1" > "$2"' sh "$ap_msg" $X/epd.fifo
-    else printf '%s\n' "$ap_msg" > $X/epd.fifo; fi
+    if type vd_timeout >/dev/null 2>&1; then vd_timeout 3 sh -c 'printf "%s\n" "$1" > "$2"' sh "$ap_msg" "$_apf"
+    else printf '%s\n' "$ap_msg" > "$_apf"; fi
 }
 
 # 合并表里这个包的 SLIM=（后台瘦身的选择；没有 = 空）

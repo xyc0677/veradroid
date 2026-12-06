@@ -3,37 +3,43 @@
 # Whole-image auto updater.  Runs detached from veradroid.sh; checks every 6h.
 # Set /mnt/base-us/veradroid/autoupdate to 0 to disable, to notify to only write $VD/update.available (no install).
 VD=/mnt/base-us/veradroid
-BASE=https://veradroid.wenjin.jp
+BASE="${VD_BASE:-https://veradroid.wenjin.jp}"
 load_network_conf() {
-    [ -f "$1" ] || return 0
+    [ -f "$1" ] && [ ! -L "$1" ] || return 0
+    [ "$(wc -c < "$1" 2>/dev/null || echo 99999)" -le 16384 ] 2>/dev/null || return 0
     while IFS= read -r _line || [ -n "$_line" ]; do
         _line=$(printf '%s' "$_line" | tr -d '\r')
+        while :; do case "$_line" in ' '*|'	'*) _line=${_line#?} ;; *) break ;; esac; done
         case "$_line" in ''|'#'*) continue ;; *=*) ;; *) continue ;; esac
         _k=${_line%%=*}; _v=${_line#*=}
-        _k=${_k#export }
-        while :; do case "$_k" in ' '*|'	'*) _k=${_k#?} ;; *) break ;; esac; done
+        case "$_k" in 'export '*|'export	'*) _k=${_k#export}; while :; do case "$_k" in ' '*|'	'*) _k=${_k#?} ;; *) break ;; esac; done ;; esac
         while :; do case "$_k" in *' '|*'	') _k=${_k%?} ;; *) break ;; esac; done
-        case "$_k" in VD_PROXY|VD_IP|VD_DNS|VD_DIRECT|VD_MIRROR|BASE) ;; *) continue ;; esac
+        # 仅允许从不可信的 network.conf 覆盖网络传输参数，不允许重定向 BASE / VD_MIRROR / 非官方 VD_DIRECT 改变 root 更新信任源
+        case "$_k" in VD_PROXY|VD_IP|VD_DNS|VD_DIRECT) ;; *) continue ;; esac
         while :; do case "$_v" in ' '*|'	'*) _v=${_v#?} ;; *) break ;; esac; done
+        case "$_v" in
+            \"*\"*) _v=${_v#\"}; _v=${_v%%\"*} ;;
+            \'*\'*) _v=${_v#\'}; _v=${_v%%\'*} ;;
+            *)      _v=${_v%%#*} ;;
+        esac
         while :; do case "$_v" in *' '|*'	') _v=${_v%?} ;; *) break ;; esac; done
-        case "$_v" in \"*\") _v=${_v#\"}; _v=${_v%\"} ;; \'*\') _v=${_v#\'}; _v=${_v%\'} ;; esac
         case "$_v" in *[\;\|\&\$\`\(\)\<\>\\\"\'\ \	]*) continue ;; esac
         case "$_k" in
-            VD_PROXY)  VD_PROXY=$_v ;;
-            VD_IP)     VD_IP=$_v ;;
-            VD_DNS)    VD_DNS=$_v ;;
-            VD_DIRECT) VD_DIRECT=$_v ;;
-            VD_MIRROR) VD_MIRROR=$_v ;;
-            BASE)      case "$_v" in http://*|https://*) BASE=$_v ;; esac ;;
+            VD_PROXY)  case "$_v" in ''|-*|*[!A-Za-z0-9._:/@\[\]-]*) ;; *) VD_PROXY=$_v ;; esac ;;
+            VD_IP)     case "$_v" in ''|-*|*[!0-9a-fA-F.:\[\]]*) ;; *) VD_IP=$_v ;; esac ;;
+            VD_DNS)    case "$_v" in ''|-*|*[!0-9a-fA-F.,:\[\]]*) ;; *) VD_DNS=$_v ;; esac ;;
+            VD_DIRECT) case "$_v" in ''|https://dl.wenjin.jp|https://dl.wenjin.jp/|https://veradroid.wenjin.jp|https://veradroid.wenjin.jp/) VD_DIRECT=$_v ;; esac ;;
         esac
     done < "$1"
 }
 load_network_conf "$VD/network.conf"
-CURL_OPTS=
-[ -n "${VD_PROXY:-}" ] && CURL_OPTS="$CURL_OPTS -x $VD_PROXY"
-[ -n "${VD_IP:-}" ] && CURL_OPTS="$CURL_OPTS --resolve veradroid.wenjin.jp:443:$VD_IP --resolve veradroid.wenjin.jp:80:$VD_IP"
-[ -n "${VD_DNS:-}" ] && CURL_OPTS="$CURL_OPTS --dns-servers $VD_DNS"
-curl_do() { curl $CURL_OPTS "$@"; }
+curl_do() {
+    set -- "$@"
+    [ -n "${VD_DNS:-}" ] && set -- --dns-servers "$VD_DNS" "$@"
+    [ -n "${VD_IP:-}" ] && set -- --resolve "veradroid.wenjin.jp:443:$VD_IP" --resolve "veradroid.wenjin.jp:80:$VD_IP" "$@"
+    [ -n "${VD_PROXY:-}" ] && set -- -x "$VD_PROXY" "$@"
+    curl "$@"
+}
 # 直链优先（站长 2026-11-19）：元数据和安装器先从直链拿（dl.wenjin.jp：同一台服务器，不经过 Cloudflare），拿不到 / 不像样再走主站。
 # dl.wenjin.jp 现在只放行下载路径，这两样回 404，于是退回主站（多一次很快的请求）；放行以后自动走直链。network.conf 里 VD_DIRECT= 关掉
 case "$BASE" in https://veradroid.wenjin.jp) DIRECT=${VD_DIRECT-https://dl.wenjin.jp} ;; *) DIRECT=${VD_DIRECT-} ;; esac

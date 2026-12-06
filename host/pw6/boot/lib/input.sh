@@ -3,7 +3,7 @@
 # 返回 Kindle（冻结）时必须把触摸屏还给 Kindle 界面：给它发 SIGUSR1 释放，再回来时发 SIGUSR2 重新独占，虚拟设备一直在，
 # 容器里绑的设备节点不会变。
 # 蓝牙翻页器 / 键盘桥（可选，没有蓝牙的机型什么都不做）：触摸前端起来以后接着起，跟着放开 / 独占 / 停止
-[ -f "$VD/boot/lib/bt.sh" ] && . "$VD/boot/lib/bt.sh"
+[ -f "${VD_LIB:-$VD}/boot/lib/bt.sh" ] && . "${VD_LIB:-$VD}/boot/lib/bt.sh"
 type bt_start >/dev/null 2>&1 || { bt_start() { :; }; bt_release() { :; }; bt_grab() { :; }; bt_stop() { :; }; }
 input_sysname() {   # $1 = 设备名；打印它的 eventN
     for d in /sys/class/input/input*; do
@@ -91,8 +91,9 @@ input_touch_start() {
     if [ -n "$ACCELDEV" ] || [ "${HAS_ACCEL:-0}" = 1 ]; then ACCEL_HW=1; else ACCEL_HW=0; fi
     export ACCEL_HW
     : > $W/input.err   # 追加方式打开（同 epd.log：watchdog 的 log_cap 会截短它）
-    $VD/bin/veradroid-input $REAL $W/input.log $VD/boot/action.sh --w ${viewWidth:-1272} --h ${viewHeight:-1696} --edge 120 --window ${G_WINDOW:-40} --edge-hold 100 --edge-swipe 80 --edge-back ${KFB_EDGE_BACK:-1} --corner-ms $cm --flag $W/nogestures --inject $W/inject --gconf $W/gestures --fg $X/fg ${TAPDEV:+--tapdev $TAPDEV} ${KFB_KEYS:+--ptkeys $KFB_KEYS --ptmap ${PAGE_KEYS_MAP:-volume} --ptswap ${PAGE_KEYS_SWAP:-0}} ${ACCELDEV:+--accel $ACCELDEV --accel-mode ${ACCEL_MODE:-modern}} --rt ${INPUT_RT:-0} $(input_cpufreq_arg) $(type idle_vinput_args >/dev/null 2>&1 && idle_vinput_args) $(rot_args) >>$W/input.err 2>&1 &
-    echo $! > $W/input.pid
+    $VD/bin/veradroid-input $REAL $W/input.log $VD/boot/action.sh --epd-fifo $W/epd.ctl.fifo --w ${viewWidth:-1272} --h ${viewHeight:-1696} --edge 120 --window ${G_WINDOW:-40} --edge-hold 100 --edge-swipe 80 --edge-back ${KFB_EDGE_BACK:-1} --corner-ms $cm --flag $W/nogestures --inject $W/inject --gconf $W/gestures --fg $X/fg ${TAPDEV:+--tapdev $TAPDEV} ${KFB_KEYS:+--ptkeys $KFB_KEYS --ptmap ${PAGE_KEYS_MAP:-volume} --ptswap ${PAGE_KEYS_SWAP:-0}} ${ACCELDEV:+--accel $ACCELDEV --accel-mode ${ACCEL_MODE:-modern}} --rt ${INPUT_RT:-0} $(input_cpufreq_arg) $(type idle_vinput_args >/dev/null 2>&1 && idle_vinput_args) $(rot_args) >>$W/input.err 2>&1 &
+    _inp_pid=$!
+    if type vd_pid_save >/dev/null 2>&1; then vd_pid_save "$_inp_pid" $W/input.pid; else echo "$_inp_pid" > $W/input.pid; fi
     # 每 50 毫秒看一次（以前 200 毫秒），最多仍是 4 秒
     i=0; while [ $i -lt 80 ]; do
         vt=$(input_sysname veradroid-touch); vk=$(input_sysname veradroid-keys)
@@ -114,10 +115,14 @@ input_touch_start() {
     export KFB_TOUCH KFB_KEYS_VIRT
     t "input: touch $REAL -> $KFB_TOUCH, keys $KFB_KEYS_VIRT"
 }
-input_release() { bt_release; alive $W/input.pid && kill -USR1 "$(cat $W/input.pid)" 2>/dev/null; }
-input_grab()    { bt_grab; alive $W/input.pid && kill -USR2 "$(cat $W/input.pid)" 2>/dev/null; }
+input_release() { bt_release; _ip=$(cat $W/input.pid 2>/dev/null); [ -n "$_ip" ] && vd_pid_match "$_ip" input "$W/input.pid" && kill -USR1 "$_ip" 2>/dev/null; }
+input_grab()    { bt_grab; _ip=$(cat $W/input.pid 2>/dev/null); [ -n "$_ip" ] && vd_pid_match "$_ip" input "$W/input.pid" && kill -USR2 "$_ip" 2>/dev/null; }
 input_stop()    { bt_stop; input_touch_stop; }
-input_touch_stop() { alive $W/input.pid && kill "$(cat $W/input.pid)" 2>/dev/null; rm -f $W/input.pid; }
+input_touch_stop() {
+    _ip=$(cat $W/input.pid 2>/dev/null)
+    [ -n "$_ip" ] && vd_pid_match "$_ip" input "$W/input.pid" && kill "$_ip" 2>/dev/null
+    rm -f $W/input.pid $W/input.pid.start
+}
 
 # 触摸加速（veradroid-input --cpufreq，BOOST_MS / BOOST_KHZ 在 $W/gestures 里）：有 cpufreq 的内核才给
 input_cpufreq_arg() {

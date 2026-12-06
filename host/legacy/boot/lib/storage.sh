@@ -25,7 +25,7 @@ ST_FATCAP=3968       # FAT32 单文件安全上限（留余量防触碰 4 GiB - 
 ST_HARDMAX=65536     # 非 FAT（ext4/f2fs/exfat 等魔改大盘）允许扩到 64 GB
 ST_MINIMUM=768       # 不管用了多少，最小也不低于这个
 # 启动时把太小 / 快满的镜像离线扩到合适大小（sysgrow.sh；st_recover 收尾后调 sg_start_grow，看门狗调 sg_low_tick）
-[ -f "$VD/boot/lib/sysgrow.sh" ] && . "$VD/boot/lib/sysgrow.sh"
+[ -f "${VD_LIB:-$VD}/boot/lib/sysgrow.sh" ] && . "${VD_LIB:-$VD}/boot/lib/sysgrow.sh"
 # 返回 1 = 扩到一半没收好（sysgrow.sh 的 sg_grow_now），这次别挂载
 sg_hook() { [ -n "$ST_START" ] && [ -z "$ST_OWNER" ] && type sg_start_grow >/dev/null 2>&1 || return 0; sg_start_grow; }
 
@@ -33,7 +33,7 @@ st_log() { echo "[$(date '+%F %T')] $*" >> $ST_LOG 2>/dev/null; type t >/dev/nul
 # 工具：固件自带的优先（和固件的内核、文件系统特性是一套），没有才用整包里带的静态版
 st_tool() {
     command -v "$1" 2>/dev/null && return 0
-    [ -x "$VD/bin/$1" ] && { echo "$VD/bin/$1"; return 0; }
+    [ -f "${VD_LIB:-$VD}/bin/$1" ] && [ ! -L "${VD_LIB:-$VD}/bin/$1" ] && [ -x "${VD_LIB:-$VD}/bin/$1" ] && { echo "${VD_LIB:-$VD}/bin/$1"; return 0; }
     return 1
 }
 st_num() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; [ ${#1} -le 6 ]; }

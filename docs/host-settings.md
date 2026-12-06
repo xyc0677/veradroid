@@ -213,20 +213,26 @@ last=com.foo ok 37     # 上一个：包 结果(ok|fail) 秒数
 
 - `veradroid-pw6-<版本>.tar.gz`（PW6 / Colorsoft，5.x 内核）或 `veradroid-k49-<版本>.tar.gz`（PW5 / KT5 / KT6，4.9 内核）
 - 整个离线包 `VeraDroid-Offline.zip` / `VeraDroid-Offline-Experimental.zip`（不用解压）
-- 可选：`<包名>.sha256`（整个文件的 SHA-256），老的不带清单的包可以再放一个离线包里的 `bootstrap.sh`
+- 裸 tar 包需同放 `<包名>.release` 和 `<包名>.release.sig`。ZIP 将这两份文件与 tar 包放在同一级。
+  ZIP 里的 `bootstrap.sh` 或 tar 内的 `veradroid-pw6/bootstrap.sh` 必须与发布清单绑定的安装器相同。
 
-**什么时候装**：下次点“VeraDroid 启动”（Android 没在运行时的冷启动），或者桌面发命令 `localupdate install`
-（会先停掉 Android，装完自动启动新版本）。
+**准备可信入口**。通过可信的管理员通道，把当前版本的 `cloud/static/VeraDroid-Offline.sh`、
+`cloud/static/offline-release.sh` 和已独立核实的发布公钥 `release.pem` 安装到 Kindle 宿主的
+`/var/local/veradroid/`。目录为 root:root、0755，脚本和公钥为 root:root、0644。宿主需要 OpenSSL。
+不要把公钥从待验证的离线包导入，也不要在书库运行从共享目录拷入的安装脚本。
 
-**检查**（按顺序，前面的只看文件名，很快）：
+发布者使用 RSA 发布私钥执行
+`sh tools/build/sign-offline-release.sh RELEASE_PRIVATE_KEY veradroid-FAMILY-VERSION.tar.gz bootstrap.sh`，
+并随包分发生成的 `.release` 与 `.release.sig`。私钥留在发布端；签署时使用当前实现的 bootstrap。
+当前清单为 v2，绑定整包和 bootstrap 的字节数与摘要。旧版清单要用当前发布脚本重新签发。
 
-1. 这台机器的内核对不对（5.x 只认 pw6，4.x 只认 k49；3.0 内核的老机型暂不支持）、版本是不是**比已装的新**——
-   一样或更旧的绝不安装（不降级）。不合格的改名 `*.rejected`，以后不再看。
-2. 包里的 `manifest.json`：`product` 必须是 `veradroid-<变体>`，`version` 必须和文件名一致。
-3. 包里的 `SHA256SUMS`（pack.sh 从 0.89 / 0.97 起写，覆盖包里每个文件；系统镜像 `rootfs.tar.gz` 直接从整包流过 sha256sum，不解出来）逐个核对。
-   之前打的包没有清单：退一步，整包和系统镜像的 gzip CRC 都完整读一遍。有 `.sha256` 时再核对整个文件。
-4. 安装器：用包里自带的 `bootstrap.sh`（同版本），老包用 `update/` 里或 zip 里的。走书库离线安装同一条路（`VD_BUNDLE`）：
-   安装前备份用户文件、`veradroid-install.incomplete` 标记、旧程序目录 / 系统留作 `host.bak.*` / `rootfs.bak.*`，被打断时下次启动自动回退。
+**什么时候装**。下次冷启动 VeraDroid，或桌面发出 `localupdate install`。全新离线安装从 KUAL
+的离线入口进入，或者由管理员执行 `sh /var/local/veradroid/VeraDroid-Offline.sh`。
+
+**检查**。验证器先认证发布清单，再按签名中的大小读取整包和 bootstrap。归档在 Android 系统盘上的宿主私有目录中校验和解包。
+暂存空间需要约为压缩整包的 2.1 倍加 64 MiB。若系统盘空间不足，管理员也可将支持 Unix 权限的专用文件系统挂载在
+`/var/local/veradroid/stage`，目录应归 root 所有并禁止组与其他用户写入。
+安装前备份以及安装中断后的回退流程保持原有语义。
 
 **结果**：`veradroid/update/result.txt`（`KEY=value`）：
 
@@ -327,7 +333,7 @@ PW5 / KT5 / KT6 / Scribe（`host/k49`）。PW6（`host/pw6`）没有镜像，And
 | 位置 | 文件 | 谁写 | 谁删 |
 |---|---|---|---|
 | `documents/` | `VeraDroid 启动.sh`（书库标题 **VeraDroid**）和它的 `.sdr` | 安装器；被删后 `launcher_ensure` 补回 | 卸载 |
-| `documents/` | `VeraDroid.sh` / `VeraDroid-Experimental.sh` / `VeraDroid-Offline.sh`（标题“VeraDroid 安装…”）和 `.sdr` | 用户自己放的 | 安装成功 30 秒后安装器删掉 |
+| `documents/` | `VeraDroid.sh` / `VeraDroid-Experimental.sh`（标题“VeraDroid 安装…”）和 `.sdr` | 用户自己放的 | 安装成功 30 秒后安装器删掉 |
 | `documents/` | 离线包带来的 `veradroid-*-*.tar.gz`、`bootstrap.sh`、我们那份 `README.txt` | 用户放的 | 离线安装成功后 |
 | `veradroid/` | 程序目录；其中 `VeraDroid-Launch.sh` 是入口的备份，标题 **VeraDroid（备用入口）** | 安装器 | 卸载 |
 | `extensions/VeraDroid/` | KUAL 菜单（`start.sh` `install.sh` `config.xml` `menu.json`） | 安装器 | 卸载（只删这四个文件，目录空了才删） |
