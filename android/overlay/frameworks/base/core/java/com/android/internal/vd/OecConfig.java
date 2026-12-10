@@ -364,8 +364,8 @@ public final class OecConfig {
         }
         final float x = w * 0.5f, y0 = h * (next ? 0.8f : 0.2f), y1 = h * (next ? 0.2f : 0.8f);
         final long down = SystemClock.uptimeMillis();
-        final int steps = 6;
-        final long total = 200;
+        final int steps = 3;
+        final long total = 75;
         sSwipeActive = true;
         sSwipeDecor = decor;
         sSwipeDown = down;
@@ -419,8 +419,8 @@ public final class OecConfig {
             if (sWebFont > 0 && view.getSettings().getTextZoom() != sWebFont) view.getSettings().setTextZoom(sWebFont);
             String css = webCss();
             if (css == null) return;
-            String js = "(function(){var d=document,id='vd-oec-css',s=d.getElementById(id);if(!s){s=d.createElement('style');"
-                    + "s.id=id;(d.head||d.documentElement).appendChild(s);}s.textContent=" + jsString(css) + ";})()";
+            String js = "(function(){var d=document,id='vd-oec-css',css=" + jsString(css) + ",s=d.getElementById(id);if(!s){s=d.createElement('style');"
+                    + "s.id=id;s.textContent=css;(d.head||d.documentElement).appendChild(s);}else if(s.textContent!==css){s.textContent=css;}})()";
             view.evaluateJavascript(js, null);
         } catch (Throwable t) {
             Log.w(TAG, "web: " + t);

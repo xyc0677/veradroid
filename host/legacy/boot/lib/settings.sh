@@ -444,15 +444,16 @@ settings_apply() {
     fi
     # ANIM 必须先于 SET：显示桥收到 SET 会立刻重绘，若 ANIM 在后面，这次重绘仍用旧步数，
     # 下一条 P/D 又可能先碰到旧缓冲，导致“设置里选了 6 步，日志还是 12”。
-    if [ "$(cat $W/appprof.pkg 2>/dev/null)" = home ]; then
-        epd_send ANIM 0
-    else
-        epd_send ANIM $KFB_ANIM_MODE $KFB_ANIM_DIR $KFB_ANIM_STEPS $KFB_ANIM_MIN
+    # 拼装单次原子批量写入 FIFO
+    _sa_anim="ANIM $KFB_ANIM_MODE $KFB_ANIM_DIR $KFB_ANIM_STEPS $KFB_ANIM_MIN"
+    [ "$(cat $W/appprof.pkg 2>/dev/null)" = home ] && _sa_anim="ANIM 0"
+    _sa_buf=$(printf '%s\nSET %s %s %s %s %s %s %s %s\nHOLD %s\nQPASS %s\n%s' \
+        "$_sa_anim" \
+        "$KFB_CONTRAST" "$KFB_DITHER" "$KFB_FLASH" "$KFB_INVERT" "$KFB_MODE" "$KFB_SETTLE" "${KFB_LIGHTF:-0}" "${KFB_DARKEN:-0}" \
+        "${KFB_HOLD:-70}" "${KFB_QPASS:-0}" "$(epd_scroll_lines)")
+    if [ -p $X/epd.fifo ] && alive $W/epd.pid; then
+        vd_timeout 3 sh -c 'printf "%s\n" "$1" > "$2"' sh "$_sa_buf" "$X/epd.fifo"
     fi
-    epd_send SET $KFB_CONTRAST $KFB_DITHER $KFB_FLASH $KFB_INVERT $KFB_MODE $KFB_SETTLE ${KFB_LIGHTF:-0} ${KFB_DARKEN:-0}
-    epd_send HOLD ${KFB_HOLD:-70}
-    epd_send QPASS ${KFB_QPASS:-0}
-    epd_send_scroll
     # 仅 DNS_MODE 改动时才进容器跑 ndc（避免每次改显示/手势都阻塞命令循环 1–3 秒）
     if [ "$sa_dns_ch" = 1 ] || [ "$DNS_MODE" != "$dns_before" ]; then dns_apply; fi
     # 新键（docs/host-settings.md）：立即生效的部分
@@ -557,7 +558,7 @@ gestures_write() {
       _pp=${PASS_PX:-12}; [ "${FAST_DRAG:-1}" = 0 ] && _pp=0
       echo "BOOST_MS=${BOOST_MS:-150}"; echo "BOOST_KHZ=$(_gw_boost_khz)"; echo "SCROLL_PX=${SCROLL_PX:-20}"; echo "PASS_PX=$_pp"; echo "FAST_DRAG=${FAST_DRAG:-1}"
       echo "G_CORNERS=${cs:-none}"   # 只有配了动作的角才算手势，别的角的长按照样给 Android
-      echo "G_HINT=$([ "${GESTURE_HINT:-all}" = off ] && echo 0 || echo 1)"
+      echo "G_HINT=$([ "${GESTURE_HINT:-all}" = all ] && echo 1 || echo 0)"
       echo "ROTATE=$(rot_deg)"; echo "AUTO_ROTATE=${KFB_AUTO_ROTATE:-1}"; echo "PT_MAP=${PAGE_KEYS_MAP:-volume}"; echo "PT_SWAP=${PAGE_KEYS_SWAP:-0}"; } > "$gw_t" \
         && mv -f "$gw_t" $W/gestures \
         || rm -f "$gw_t"

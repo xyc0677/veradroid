@@ -125,6 +125,7 @@ hwc_prepare() {
     fi
     if [ "${KFB_HWC:-1}" = 1 ] && [ -f "$R/system/lib/hw/hwcomposer.kindle.so" ]; then rm -f $X/hwc.off; else touch $X/hwc.off; fi
     case "$KFB_HZ" in 60|20|15|12) echo $KFB_HZ > $X/hz ;; *) echo 30 > $X/hz ;; esac
+    echo 12 > "$X/vsync.scroll_hz"
     case "${KFB_DIM:-20}" in off) echo -1 > $X/hwc.dim ;; ''|*[!0-9]*) echo 51 > $X/hwc.dim ;;
         *) d=${KFB_DIM}; [ "$d" -gt 100 ] && d=100; echo $((d * 255 / 100)) > $X/hwc.dim ;; esac
     # framework 项目：只有支持的镜像认这些开关文件，老镜像看不见它们；开启立省 16–30 MB 显存

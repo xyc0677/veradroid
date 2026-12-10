@@ -47,9 +47,6 @@ android_freeze() {
     _nhp=$(cat $W/netheal.pid 2>/dev/null); [ -n "$_nhp" ] && { kill "$_nhp" 2>/dev/null; rm -f $W/netheal.pid; }
     vinput_reset freeze
     rm -f $W/idlefz
-    # sync 不再挡在冻结前面：真机上它要等镜像文件的脏页全部写完（几十秒），屏保 / 返回 Kindle 都被它拖住。
-    # 进程停住以后不会再有新的脏页，放到后台写，结果一样。
-    ( sync ) </dev/null >/dev/null 2>&1 &
     if fz_signal; then
         _sp=$(ns_pids)
         [ -n "$_sp" ] || { t "freeze: signal mode found no container pids"; return 1; }
@@ -59,7 +56,9 @@ android_freeze() {
         [ -n "$_sp2" ] && kill -STOP $_sp2 2>/dev/null
         echo FROZEN > $FZ/state
         net_pause
+        type ksm_pause >/dev/null 2>&1 && ksm_pause
         [ "${FREEZE_POWERSAVE:-1}" != 0 ] && { cpu_gov_set powersave 2>/dev/null || true; }
+        ( sync ) </dev/null >/dev/null 2>&1 3>&- &
         return 0
     fi
     wd_release 2>/dev/null
@@ -76,7 +75,9 @@ android_freeze() {
         return 1
     fi
     net_pause
+    type ksm_pause >/dev/null 2>&1 && ksm_pause
     [ "${FREEZE_POWERSAVE:-1}" != 0 ] && { cpu_gov_set powersave 2>/dev/null || true; }
+    ( sync ) </dev/null >/dev/null 2>&1 3>&- &
     return 0
 }
 android_thaw() {
@@ -88,10 +89,12 @@ android_thaw() {
     if fz_signal; then
         kill -CONT $(ns_pids) 2>/dev/null
         echo THAWED > $FZ/state
+        type ksm_resume >/dev/null 2>&1 && ksm_resume
         return 0
     fi
     wd_hold
     echo THAWED > $FZ/freezer.state
+    type ksm_resume >/dev/null 2>&1 && ksm_resume
     wd_release_later
 }
 # 屏保醒来（KINDLE_UI=freeze）：先放应用、过 $1 秒再放 system_server。冻结时 Kindle 的框架也留在内存里，换出去的多，应用解冻后要
@@ -111,6 +114,7 @@ android_thaw_staged() {
         sleep $dl
         kill -CONT $ss 2>/dev/null
         echo THAWED > $FZ/state
+        type ksm_resume >/dev/null 2>&1 && ksm_resume
         t "thaw: apps first, system_server ${dl}s later"
         return 0
     fi
@@ -126,6 +130,7 @@ android_thaw_staged() {
     sleep $dl
     for x in $(cat $FZ/ss/tasks 2>/dev/null); do echo $x > $FZ/tasks 2>/dev/null; done
     echo THAWED > $FZ/ss/freezer.state 2>/dev/null; rmdir $FZ/ss 2>/dev/null
+    type ksm_resume >/dev/null 2>&1 && ksm_resume
     t "thaw: apps first, system_server ${dl}s later"
     wd_release_later
 }
@@ -140,13 +145,11 @@ wd_hold() {
     case "$0" in *stop.sh) return 0 ;; esac
     [ -d $FZ/wd ] && return 0
     case "$(cat $FZ/freezer.state 2>/dev/null)" in FROZEN|FREEZING) ;; *) return 0 ;; esac
-    ss=; for p in $(cat $FZ/cgroup.procs 2>/dev/null); do
-        [ "$(cat /proc/$p/comm 2>/dev/null)" = system_server ] && { ss=$p; break; }
-    done
+    ss=$(sed 's#^#/proc/#; s#$#/comm#' $FZ/cgroup.procs 2>/dev/null | xargs grep -lx system_server 2>/dev/null | head -n 1)
+    ss=${ss#/proc/}; ss=${ss%/comm}
     [ -n "$ss" ] || return 0
-    wt=; for d in /proc/$ss/task/*; do
-        [ "$(cat $d/comm 2>/dev/null)" = watchdog ] && { wt=${d##*/}; break; }
-    done
+    wt=$(grep -lx watchdog /proc/$ss/task/*/comm 2>/dev/null | head -n 1)
+    wt=${wt%/comm}; wt=${wt##*/}
     [ -n "$wt" ] || return 0
     mkdir $FZ/wd 2>/dev/null || return 0
     if echo FROZEN > $FZ/wd/freezer.state 2>/dev/null && echo $wt > $FZ/wd/tasks 2>/dev/null; then

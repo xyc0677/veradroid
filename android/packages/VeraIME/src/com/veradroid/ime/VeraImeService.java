@@ -150,13 +150,13 @@ public class VeraImeService extends InputMethodService {
         normal.setColor(Color.WHITE);
         normal.setStroke(dp(2), Color.BLACK);
         normal.setCornerRadius(0);   // 直角框（#115：圆角框和方块风格不搭，墨水屏上圆角边也会抖成灰点）
-        GradientDrawable pressed = new GradientDrawable();
-        pressed.setColor(Color.BLACK);
-        pressed.setStroke(dp(2), Color.BLACK);
-        pressed.setCornerRadius(0);   // 直角框（#115：圆角框和方块风格不搭，墨水屏上圆角边也会抖成灰点）
+        GradientDrawable selected = new GradientDrawable();
+        selected.setColor(Color.BLACK);
+        selected.setStroke(dp(2), Color.BLACK);
+        selected.setCornerRadius(0);
         StateListDrawable s = new StateListDrawable();
-        s.addState(new int[] { android.R.attr.state_pressed }, pressed);
-        s.addState(new int[] { android.R.attr.state_selected }, pressed);
+        // Omit state_pressed black/white inversion so each key tap triggers 1 EPD refresh instead of 2
+        s.addState(new int[] { android.R.attr.state_selected }, selected);
         s.addState(new int[] {}, normal);
         return s;
     }
@@ -166,8 +166,8 @@ public class VeraImeService extends InputMethodService {
         t.setGravity(Gravity.CENTER);
         t.setBackground(keyBackground());
         t.setTextColor(new android.content.res.ColorStateList(
-            new int[][] { { android.R.attr.state_pressed }, { android.R.attr.state_selected }, {} },
-            new int[] { Color.WHITE, Color.WHITE, Color.BLACK }));
+            new int[][] { { android.R.attr.state_selected }, {} },
+            new int[] { Color.WHITE, Color.BLACK }));
         t.setClickable(true);
         t.setFocusable(false);
         t.setSoundEffectsEnabled(false);
@@ -1273,22 +1273,29 @@ public class VeraImeService extends InputMethodService {
         updateKeyLabels();
     }
 
+    private static void setTextIfChanged(TextView tv, String next) {
+        if (tv == null || next == null) return;
+        CharSequence cur = tv.getText();
+        if (cur == null || !next.contentEquals(cur)) tv.setText(next);
+    }
+
     private void updateKeyLabels() {
         if (numeric || symbols || editMode || optionsMode) return;
         boolean upper = shift || caps;
-        if (modeKey != null) modeKey.setText(chinese ? "中" : "EN");
-        if (commaKey != null) commaKey.setText(leftPunct());
-        if (spaceKey != null) spaceKey.setText(chinese ? "空格" : "space");
-        if (periodKey != null) periodKey.setText(rightPunct());
+        setTextIfChanged(modeKey, chinese ? "中" : "EN");
+        setTextIfChanged(commaKey, leftPunct());
+        setTextIfChanged(spaceKey, chinese ? "空格" : "space");
+        setTextIfChanged(periodKey, rightPunct());
         if (shiftKey != null) {
-            shiftKey.setText(caps ? "CAPS" : (shift ? "SHIFT" : "Shift"));
-            shiftKey.setSelected(upper);
+            setTextIfChanged(shiftKey, caps ? "CAPS" : (shift ? "SHIFT" : "Shift"));
+            if (shiftKey.isSelected() != upper) shiftKey.setSelected(upper);
         }
         for (TextView b : letterKeys) {
-            String s = String.valueOf(b.getText());
-            if (s.length() == 1) {
-                char c = s.charAt(0);
-                b.setText(String.valueOf(upper ? Character.toUpperCase(c) : Character.toLowerCase(c)));
+            CharSequence cs = b.getText();
+            if (cs != null && cs.length() == 1) {
+                char c = cs.charAt(0);
+                char target = upper ? Character.toUpperCase(c) : Character.toLowerCase(c);
+                if (c != target) b.setText(String.valueOf(target));
             }
         }
     }

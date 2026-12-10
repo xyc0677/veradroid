@@ -338,7 +338,8 @@ sleep_apply_body() { # saver | active
         if [ "${sv:-0}" != 1 ] && [ "$(cat $W/sleep.cur 2>/dev/null)" = saver ] && [ "$(sleep_state)" != active ]; then
             screensaver_show; sv=1
         fi
-        ( sync ) </dev/null >/dev/null 2>&1 3>&- &
+        # android_freeze 已启动后台 sync；容器留在运行时仍在这里落盘。
+        if [ ! -f "$W/saver_frozen" ]; then ( sync ) </dev/null >/dev/null 2>&1 3>&- & fi
         date +%s > $W/saver.t0      # 墙上时间（深度休眠 /proc/uptime 停走；saver_exit_check 做范围保护防无 RTC/NTP 跳变误杀）
         t "screensaver on, android $([ -f $W/saver_frozen ] && echo frozen || echo 'left running') ($(awk -v a=$sw0 -v b=$(cut -d' ' -f1 /proc/uptime) 'BEGIN{printf "%.1f", b-a}') s after powerd went to screenSaver)"
         sleep_plog "saver on ($([ -f $W/saver_frozen ] && echo frozen || echo running))"
@@ -382,8 +383,13 @@ sleep_apply_body() { # saver | active
             usleep 500000 2>/dev/null || sleep 1
             epd_send FULL || sleep_plog "wake active: epd_send FULL retry failed"
         fi
-        # 兜底盖掉 Kindle 原生 blanket 晚到的「正在唤醒」遮罩（Colorsoft 长休眠后偶发）
-        ( usleep 800000 2>/dev/null || sleep 1; [ ! -f "$X/ctl/sleep" ] && [ "$(cat "$W/sleep.cur" 2>/dev/null)" = active ] && epd_send FULL ) </dev/null >/dev/null 2>&1 3>&- &
+        # 兜底盖掉 Kindle 原生 blanket 晚到的「正在唤醒」遮罩（仅 Colorsoft 彩屏长休眠后偶发；黑白机型不再二次黑闪）
+        _wake_mod=${MODEL_ID:-$(cat "$SYS/model" 2>/dev/null)}
+        _wake_bpp=
+        [ -r /sys/class/graphics/fb0/bits_per_pixel ] && read -r _wake_bpp < /sys/class/graphics/fb0/bits_per_pixel 2>/dev/null
+        if [ "$_wake_mod" = cs ] || [ "$_wake_mod" = ksc ] || { [ "${KFB_COLOR:-0}" != 0 ] && [ "$_wake_bpp" = 32 ]; }; then
+            ( usleep 800000 2>/dev/null || sleep 1; [ ! -f "$X/ctl/sleep" ] && [ "$(cat "$W/sleep.cur" 2>/dev/null)" = active ] && epd_send FULL ) </dev/null >/dev/null 2>&1 3>&- &
+        fi
         t "screensaver off, android thawed"
         date +%s > "$W/wake.t" 2>/dev/null || true
         sleep_plog "wake active (thawed, display restored)"
@@ -495,11 +501,47 @@ sleep_cpu_tick() {
 }
 sw_now() { sw_n=; read -r sw_n _ < /proc/uptime 2>/dev/null; sw_n=${sw_n%%.*}; case "$sw_n" in ''|*[!0-9]*) sw_n=$(date +%s) ;; esac; }
 sleep_poll_saver() {
-    sp_i=0; sp_stuck_t0=; sp_to_n=0; sp_unk_n=0
+    sp_i=0; sp_elapsed=0; sp_stuck_t0=; sp_to_n=0; sp_unk_n=0
     while kill -0 "$me" 2>/dev/null && [ -f $W/sleep.pid ]; do
         sp_c=; read -r sp_c < $W/sleep.cur 2>/dev/null
         [ "$sp_c" = saver ] || [ -f $W/saver_frozen ] || return 0
-        if [ $sp_i -lt ${SLEEP_POLL_FAST_N:-15} ]; then sleep 1; sp_i=$((sp_i + 1)); else sleep ${SLEEP_POLL_SAVER_S:-5}; fi
+        if [ $sp_i -lt ${SLEEP_POLL_FAST_N:-15} ]; then
+            sp_step=1; sp_i=$((sp_i + 1))
+        elif [ "${SLEEP_POLL_BACKOFF:-1}" = 0 ]; then
+            sp_step=${SLEEP_POLL_SAVER_S:-5}
+        elif [ $sp_elapsed -lt 60 ]; then
+            sp_step=3
+        elif [ $sp_elapsed -lt 300 ]; then
+            sp_step=10
+        else
+            sp_step=${SLEEP_POLL_MAX_S:-30}
+        fi
+        if [ "${1:-}" = events ]; then
+            ( sleep "$sp_step"; echo __POLL__ >&3 ) &
+            sp_timer=$!
+            sp_ev=; read -r sp_ev _ <&3
+            if [ "$sp_ev" != __POLL__ ]; then
+                for sp_child in $(pgrep -P "$sp_timer" 2>/dev/null); do kill "$sp_child" 2>/dev/null; done
+                kill "$sp_timer" 2>/dev/null
+            fi
+            wait "$sp_timer" 2>/dev/null
+            case "$sp_ev" in
+                __POLL__) ;;
+                outOfScreenSaver|exitingScreenSaver)
+                    rm -f "$W/sleep.powerd_stuck"
+                    sleep_apply active
+                    return 0 ;;
+                wakeupFromSuspend)
+                    # 深睡唤醒不一定是亮屏。先核对状态，再订阅出屏保事件。
+                    [ "$(sleep_state)" != active ] || sleep_apply active
+                    return 0 ;;
+                __EOF__) set -- ;;  # 订阅不可用，继续用状态查询兜底
+                *) return 0 ;;
+            esac
+        else
+            sleep "$sp_step"
+        fi
+        sp_elapsed=$((sp_elapsed + sp_step))
         [ -f $W/sleep.pid ] || return 1
         sleep_cpu_tick; sp_tick0=$sct_t
         sp_raw=$(sleep_raw_state)
@@ -573,7 +615,7 @@ sleep_poll_saver() {
 sleep_watch() {
     # 订阅 powerd 进 / 出屏保事件，按事件名立刻处理（KPW4 掀盖发出 outOfScreenSaver 的瞬间 state 还在 screenSaver，只看 state 会晚 60-120 秒）。
     # 单次等待模式（不加 -m）：收到首个事件后 lipc-wait-event 立即退出并 flush stdout，彻底避免管道/FIFO 全缓冲把事件卡在缓冲区里导致按电源键等 1 分钟。
-    # 同时订阅 wakeupFromSuspend / exitingScreenSaver 兼容 4.1 内核；屏保中每 SLEEP_RESUB_SAVER（默认 5 秒，深度休眠时内核停走不耗电）核对一次兜底。
+    # 屏保中也订阅唤醒事件，定时器到期才查询 powerd，兼容漏事件的固件。
     rm -f $W/sleep.cur
     me=$(exec sh -c 'echo $PPID')
     s=$(sleep_state); [ -n "$s" ] && sleep_apply "$s"
@@ -581,16 +623,21 @@ sleep_watch() {
     if [ "${SLEEP_POLL:-0}" != 1 ] && command -v lipc-wait-event >/dev/null 2>&1 && { rm -f $sw_fifo; mkfifo $sw_fifo 2>/dev/null; }; then
         while kill -0 "$me" 2>/dev/null; do
             sw_cur=; read -r sw_cur < $W/sleep.cur 2>/dev/null
-            if [ "$sw_cur" = saver ] || [ -f $W/saver_frozen ]; then
-                sleep_poll_saver || break
-                continue
-            fi
-            sw_to=${SLEEP_RESUB:-60}
+            sw_to=${SLEEP_RESUB:-300}
             rm -f $sw_fifo; mkfifo $sw_fifo 2>/dev/null || break
             exec 3<>$sw_fifo
             sw_now; sw_t0=$sw_n
             ( lipc-wait-event com.lab126.powerd goingToScreenSaver,outOfScreenSaver,wakeupFromSuspend,exitingScreenSaver </dev/null >&3 2>/dev/null; echo __EOF__ >&3 ) </dev/null >/dev/null 2>&1 &
             sw_lw=$!
+            if [ "$sw_cur" = saver ] || [ -f "$W/saver_frozen" ]; then
+                sleep_poll_saver events; sw_poll_rc=$?
+                for _sw_c in $(pgrep -P "$sw_lw" 2>/dev/null); do kill -9 "$_sw_c" 2>/dev/null; done
+                kill -9 "$sw_lw" 2>/dev/null
+                wait "$sw_lw" 2>/dev/null
+                exec 3>&-
+                [ "$sw_poll_rc" = 0 ] || break
+                continue
+            fi
             ( sleep $sw_to; echo __TICK__ >&3 ) </dev/null >/dev/null 2>&1 &
             sw_kp=$!
             sw_got_ev=0; sw_eof=0; sw_wake=0

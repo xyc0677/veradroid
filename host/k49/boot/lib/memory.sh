@@ -233,7 +233,7 @@ swapon_prio() { # <prio> <dev_or_file>
 }
 KSM_SYS=${KSM_SYS:-/sys/kernel/mm/ksm}
 ksm_want() {
-    case "${KSM:-auto}" in
+    case "${KSM_MODE:-${KSM:-auto}}" in
         0|off) return 1 ;;
         1|on) return 0 ;;
         *)
@@ -244,21 +244,76 @@ ksm_want() {
 }
 ksm_on() {
     [ -w "$KSM_SYS/run" ] || return 0
+    rm -f "$W/ksm.paused" "$W/ksm.ondemand" 2>/dev/null
     if ! ksm_want; then
         [ "$(cat "$KSM_SYS/run" 2>/dev/null)" = 1 ] && {
             [ -f "$W/ksm.state" ] || echo 1 > "$W/ksm.state" 2>/dev/null || true
             echo 0 > "$KSM_SYS/run" 2>/dev/null || true
         }
-        t "ksm: off (KSM=${KSM:-auto}, >=700MB RAM)"
+        t "ksm: off (KSM=${KSM_MODE:-${KSM:-auto}}, >=700MB RAM)"
         return 0
     fi
     [ -f "$W/ksm.state" ] || cat "$KSM_SYS/run" > "$W/ksm.state" 2>/dev/null || true
-    [ -w "$KSM_SYS/pages_to_scan" ] && echo 64 > "$KSM_SYS/pages_to_scan" 2>/dev/null || true
-    [ -w "$KSM_SYS/sleep_millisecs" ] && echo 500 > "$KSM_SYS/sleep_millisecs" 2>/dev/null || true
-    echo 1 > "$KSM_SYS/run" 2>/dev/null && t "ksm: on (pages_to_scan=64, sleep_millisecs=500)"
+    [ -w "$KSM_SYS/pages_to_scan" ] && echo "${KSM_PAGES:-100}" > "$KSM_SYS/pages_to_scan" 2>/dev/null || true
+    [ -w "$KSM_SYS/sleep_millisecs" ] && echo "${KSM_SLEEP_MS:-2000}" > "$KSM_SYS/sleep_millisecs" 2>/dev/null || true
+    echo 1 > "$KSM_SYS/run" 2>/dev/null && t "ksm: on (pages_to_scan=${KSM_PAGES:-100}, sleep_millisecs=${KSM_SLEEP_MS:-2000})"
+    return 0
+}
+ksm_pause() {
+    [ -w "$KSM_SYS/run" ] || return 0
+    _kp_r=; read -r _kp_r < "$KSM_SYS/run" 2>/dev/null
+    if [ "$_kp_r" = 1 ]; then
+        echo 0 > "$KSM_SYS/run" 2>/dev/null && : > "$W/ksm.paused"
+    fi
+    return 0
+}
+ksm_resume() {
+    [ -f "$W/ksm.paused" ] || return 0
+    [ -w "$KSM_SYS/run" ] || return 0
+    case "${KSM_MODE:-${KSM:-auto}}" in
+        0|off) ;;
+        *) if ksm_want || [ -f "$W/ksm.ondemand" ]; then
+               echo 1 > "$KSM_SYS/run" 2>/dev/null || return 0
+           fi ;;
+    esac
+    rm -f "$W/ksm.paused"
+    return 0
+}
+ksm_pressure_tick() {
+    [ -w "$KSM_SYS/run" ] || return 0
+    [ -f "$W/frozen" ] || [ -f "$W/saver_frozen" ] || [ -f "$W/idlefz" ] && return 0
+    [ ! -f "$W/ksm.paused" ] || return 0
+    _km_mode=${KSM_MODE:-${KSM:-auto}}
+    case "$_km_mode" in 0|off) return 0 ;; esac
+    _km_av=; _km_free=0; _km_cached=0
+    while read -r _km_k _km_v _; do
+        case "$_km_v" in ''|*[!0-9]*) continue ;; esac
+        case "$_km_k" in
+            MemFree:) _km_free=$_km_v ;;
+            Cached:) _km_cached=$_km_v ;;
+            MemAvailable:) _km_av=$_km_v; break ;;
+        esac
+    done < /proc/meminfo 2>/dev/null || return 0
+    _km_av=${_km_av:-$((_km_free + _km_cached))}
+    if ksm_want; then
+        if [ -w "$KSM_SYS/pages_to_scan" ]; then
+            if [ "$_km_av" -lt 81920 ]; then echo 400 > "$KSM_SYS/pages_to_scan" 2>/dev/null || true
+            else echo "${KSM_PAGES:-100}" > "$KSM_SYS/pages_to_scan" 2>/dev/null || true; fi
+        fi
+    elif [ "$_km_mode" = auto ]; then
+        if [ "$_km_av" -lt 184320 ] && [ ! -f "$W/ksm.ondemand" ]; then
+            [ -f "$W/ksm.state" ] || cat "$KSM_SYS/run" > "$W/ksm.state" 2>/dev/null || true
+            [ -w "$KSM_SYS/pages_to_scan" ] && echo 200 > "$KSM_SYS/pages_to_scan" 2>/dev/null || true
+            [ -w "$KSM_SYS/sleep_millisecs" ] && echo 2000 > "$KSM_SYS/sleep_millisecs" 2>/dev/null || true
+            echo 1 > "$KSM_SYS/run" 2>/dev/null && : > "$W/ksm.ondemand"
+        elif [ "$_km_av" -gt 266240 ] && [ -f "$W/ksm.ondemand" ]; then
+            echo 0 > "$KSM_SYS/run" 2>/dev/null && rm -f "$W/ksm.ondemand"
+        fi
+    fi
     return 0
 }
 ksm_restore() {
+    rm -f "$W/ksm.paused" "$W/ksm.ondemand" 2>/dev/null
     [ -f "$W/ksm.state" ] || return 0
     [ -w "$KSM_SYS/run" ] && cat "$W/ksm.state" > "$KSM_SYS/run" 2>/dev/null || true
     rm -f "$W/ksm.state"

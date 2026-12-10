@@ -322,7 +322,6 @@ final class Transfer {
             if (r == null) return;
             s.setSoTimeout(BODY_READ_MS);
             r.ip = s.getInetAddress().getHostAddress();
-            touchActivity();   // somebody is using it: keep the Kindle from going to sleep
             route(r, in, out);
             out.flush();
         } catch (Throwable e) {
@@ -463,6 +462,8 @@ final class Transfer {
             json(out, 423, obj("ok", false, "locked", true, "msg", "Kindle 上的 VeraDroid 已锁屏：请先在 Kindle 上输入锁屏密码解锁，再刷新这个网页"));
             return;
         }
+        // GET downloads keep the device awake only while streaming valid files.
+        if (r.method.equals("POST")) touchActivity();
         if (admin != null && admin.handle(r, in, out)) return;
 
         if (r.path.equals("/api/state")) { json(out, 200, state()); return; }

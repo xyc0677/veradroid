@@ -54,7 +54,7 @@ final class PinyinDecoder {
     private final int[] bCount = new int[MAX_LETTERS + 1];
     private final int[] bCost = new int[(MAX_LETTERS + 1) * BEAM], bWord = new int[(MAX_LETTERS + 1) * BEAM],
         bNode = new int[(MAX_LETTERS + 1) * BEAM], bPrev = new int[(MAX_LETTERS + 1) * BEAM];
-    private final int[] hRow = new int[BEAM], hBow = new int[BEAM];
+    private final int[] hRow = new int[BEAM], hBow = new int[BEAM], order = new int[BEAM];
     /** per decode: syllable id of the letters [pos, pos+len) (-1 none), and the id range of syllables they begin */
     private final int[] sylAt = new int[MAX_LETTERS * 7], sylLo = new int[MAX_LETTERS * 7], sylHi = new int[MAX_LETTERS * 7];
     /** word id -> bigram row of its context word, kept across decodes (direct mapped) */
@@ -147,16 +147,21 @@ final class PinyinDecoder {
         // 1. the user's own phrases for everything typed
         Collections.sort(firstUser, BY_COST);
         for (Cand c : firstUser) if (c.end == rawEnd[n] && seen.add(c.text)) out.add(c);
-        // 2. the best chains of words
+        // 2. the best chains of words (primitive int[] insertion sort, zero boxing / GC)
         if (e > 0) {
-            Integer[] order = new Integer[bCount[e]];
-            for (int k = 0; k < order.length; k++) order[k] = k;
+            int cnt = bCount[e];
             final int base = e * BEAM;
-            java.util.Arrays.sort(order, new Comparator<Integer>() {
-                @Override public int compare(Integer a, Integer b) { return bCost[base + a] - bCost[base + b]; }
-            });
+            for (int k = 0; k < cnt; k++) {
+                int cost = bCost[base + k];
+                int j = k;
+                while (j > 0 && bCost[base + order[j - 1]] > cost) {
+                    order[j] = order[j - 1];
+                    j--;
+                }
+                order[j] = k;
+            }
             int best = bCost[base + order[0]];
-            for (int i = 0; i < order.length && i < 3; i++) {
+            for (int i = 0; i < cnt && i < 3; i++) {
                 if (bCost[base + order[i]] > best + 40) break;
                 Cand c = chain(e, order[i]);
                 if (seen.add(c.text)) out.add(c);

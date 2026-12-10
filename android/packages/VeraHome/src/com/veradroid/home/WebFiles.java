@@ -338,7 +338,7 @@ final class WebFiles {
                 z.putNextEntry(e);
                 try {
                     int n;
-                    while ((n = in.read(buf)) > 0) z.write(buf, 0, n);
+                    while ((n = in.read(buf)) > 0) { z.write(buf, 0, n); t.touchActivity(); }
                 } finally {
                     try { in.close(); } catch (IOException ignored) { }
                     z.closeEntry();

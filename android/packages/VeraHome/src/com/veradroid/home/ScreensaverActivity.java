@@ -656,8 +656,18 @@ public class ScreensaverActivity extends Activity {
      * RGB_565 里变成黑色，缩略图就是一整块黑；现在统一 ARGB_8888 解码、有透明的垫白底（和 SaverImage.convert 一样）。
      * 解出来是纯黑的（采样发现几乎每个点都是黑色，多半是解码出了问题）也当作预览失败，不显示一块黑。
      */
+    private static final android.util.LruCache<String, Bitmap> THUMB_CACHE =
+        new android.util.LruCache<String, Bitmap>(4 * 1024 * 1024) {
+            @Override protected int sizeOf(String key, Bitmap bm) {
+                return bm == null ? 0 : bm.getByteCount();
+            }
+        };
+
     static Bitmap thumb(File f, int w, int h) {
         if (f == null || !f.isFile() || f.length() > SaverImage.MAX_BYTES) return null;
+        String cacheKey = f.getPath() + ":" + f.lastModified() + ":" + w + "x" + h;
+        Bitmap cached = THUMB_CACHE.get(cacheKey);
+        if (cached != null && !cached.isRecycled()) return cached;
         try {
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inJustDecodeBounds = true;
@@ -678,6 +688,7 @@ public class ScreensaverActivity extends Activity {
             bm = onWhite(bm);
             bm = SaverImage.upright(bm, f);   // 照片的 EXIF 方向（和转好的屏保图一样）
             if (looksBlack(bm)) { bm.recycle(); return null; }
+            THUMB_CACHE.put(cacheKey, bm);
             return bm;
         } catch (Throwable t) {
             return null;

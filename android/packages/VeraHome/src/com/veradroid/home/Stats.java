@@ -42,7 +42,7 @@ final class Stats {
     private static final File SLEEP_FILE = new File(HostLink.CTL + "sleep");
     private static final File TOUCH_STAMP_FILE = new File(HostLink.KFB + "lasttouch");
     private static final long IDLE_TOUCH_CUTOFF_MS = 5L * 60_000L; // pause 3rd-party reading timer after 5 min without any touch
-    private static final long MAX_SINGLE_TICK_MS = 90_000L;   // fgPoll runs every 30s; gap > 90s means suspend/freeze
+    private static final long MAX_SINGLE_TICK_MS = 90_000L;   // fgPoll runs every 60s; gap > 90s means suspend/freeze
     private static final long FLUSH_MS = 60_000L;             // flush 3rd-party reading to prefs once per minute
     private static final long MIN_FLUSH_MS = 5_000L;          // ignore sub-5s accidental launches
     private static final long MAX_ADD_CALL_MS = 14_400_000L;  // sanity cap per single addReading call (4h)
@@ -179,7 +179,7 @@ final class Stats {
         return false;
     }
 
-    /** Called by HostService on TaskStackListener events and 30s fgPoll. Zero extra wakeups. */
+    /** Called by HostService on TaskStackListener events and fgPoll. Zero extra wakeups. */
     static void onForeground(Context c, String pkg, String cls) {
         if (c == null) return;
         long nowUp = SystemClock.uptimeMillis();

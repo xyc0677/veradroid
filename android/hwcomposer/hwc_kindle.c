@@ -63,6 +63,9 @@
 #include <arm_neon.h>
 #endif
 #include <cutils/log.h>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 #include <hardware/hardware.h>
 #include <hardware/hwcomposer.h>
 
@@ -83,6 +86,9 @@
 #define KFB_Y8   KFB_DIR "/y8"
 #define KFB_FBY8 KFB_DIR "/fb.y8"
 #define KFB_Y8OK KFB_DIR "/y8.ok"
+#define KFB_TOUCH_TS KFB_DIR "/touch_ts"
+#define KFB_VSYNC_ADAPT KFB_DIR "/vsync.adapt"
+#define KFB_VSYNC_SCROLL_HZ KFB_DIR "/vsync.scroll_hz"
 #define PAGE_Y8  3
 #define DIM_DEFAULT 51
 
@@ -126,6 +132,16 @@ struct ctx {
     int lost;                 /* an announcement to the bridge was not delivered */
     time_t force_checked;
     long period_ns;
+    long scroll_period_ns;    /* adaptive VSync steady scroll period (default 15Hz = 66.7ms) */
+    int vsync_adapt;          /* 1 = adaptive touch-triggered VSync, 0 = fixed KFB_HZ */
+    int blanked;              /* hwc_blank state */
+    int vsync_restart;       /* recompute the deadline when the display starts or stops */
+    int burst_frames;         /* consecutive active VSync frames */
+    long long last_vsync_ns;
+    long long vsync_off_ns;
+    const volatile uint32_t *touch_down_ms;
+    uint32_t last_seen_touch_ms;
+    long long touch_ts_tried_ns;
     pthread_t vthread;
     pthread_mutex_t lock;
     pthread_cond_t cond;
@@ -537,6 +553,10 @@ static int hwc_set(hwc_composer_device_1_t *dev, size_t n, hwc_display_contents_
         l->releaseFenceFd = -1;
     }
     list->retireFenceFd = -1;
+    pthread_mutex_lock(&c->lock);
+    int is_blanked = c->blanked;
+    pthread_mutex_unlock(&c->lock);
+    if (is_blanked) return 0;
     if (c->overlay && nl > 0) {
         long long t0 = now_ns();
         /* in place, into the page that is on screen: only rows that differ are written, so we know what changed */
@@ -747,20 +767,77 @@ static int hwc_set(hwc_composer_device_1_t *dev, size_t n, hwc_display_contents_
     return 0;
 }
 
+static void touch_ts_try_map(struct ctx *c, long long now)
+{
+    if (c->touch_down_ms || (c->touch_ts_tried_ns && now - c->touch_ts_tried_ns < 5000000000LL)) return;
+    c->touch_ts_tried_ns = now;
+    int fd = open(KFB_TOUCH_TS, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    struct stat st;
+    size_t len = sizeof(uint64_t) + sizeof(uint32_t);
+    if (fstat(fd, &st) == 0 && st.st_size >= (off_t)len) {
+        const uint8_t *p = mmap(NULL, len, PROT_READ, MAP_SHARED, fd, 0);
+        if (p != MAP_FAILED) c->touch_down_ms = (const volatile uint32_t *)(p + sizeof(uint64_t));
+    }
+    close(fd);
+}
+
 static void *vsync_thread(void *arg)
 {
     struct ctx *c = arg;
-    long long next = now_ns();
+    long long next = 0;
+    pthread_mutex_lock(&c->lock);
     for (;;) {
-        pthread_mutex_lock(&c->lock);
-        while (!c->vsync_on) { pthread_cond_wait(&c->cond, &c->lock); next = now_ns(); }
+        while (!c->vsync_on || c->blanked) pthread_cond_wait(&c->cond, &c->lock);
+        long long now = now_ns();
+        if (c->vsync_restart || !next) {
+            c->vsync_restart = 0;
+            next = now + c->period_ns;
+            if (c->vsync_adapt) {
+                long long earliest = c->last_vsync_ns + 16000000LL;
+                if (now >= earliest || now - c->vsync_off_ns >= 150000000LL) c->burst_frames = 0;
+                next = now > earliest ? now : earliest;
+            }
+        }
+        long long deadline = next;
+        if (c->vsync_adapt && !c->touch_down_ms) touch_ts_try_map(c, now);
+        if (c->vsync_adapt && c->burst_frames >= 2) {
+            if (c->touch_down_ms) {
+                uint32_t touch = *c->touch_down_ms;
+                /* A new contact or key may start a burst. Motion samples only update vdmemd's timestamp. */
+                uint32_t age_ms = (uint32_t)(now / 1000000LL) - touch;
+                long long since_vsync = now - c->last_vsync_ns;
+                if (touch != c->last_seen_touch_ms && touch && age_ms <= 100 &&
+                    age_ms < since_vsync / 1000000LL && since_vsync >= 16000000LL) {
+                    c->last_seen_touch_ms = touch;
+                    c->burst_frames = 0;
+                    next = deadline = now;
+                } else if (now + 16000000LL < deadline) {
+                    deadline = now + 16000000LL;
+                }
+            }
+        }
+        if (now < next) {
+            struct timespec ts = { deadline / 1000000000LL, deadline % 1000000000LL };
+            pthread_cond_timedwait(&c->cond, &c->lock, &ts);
+            continue;
+        }
+
+        const hwc_procs_t *procs = c->procs;
+        long long stamp = c->vsync_adapt ? now : next;
+        if (c->vsync_adapt) {
+            if (c->touch_down_ms) c->last_seen_touch_ms = *c->touch_down_ms;
+            c->last_vsync_ns = now;
+            if (c->burst_frames < 2) c->burst_frames++;
+            long step = c->burst_frames >= 2 ? c->scroll_period_ns : 33333333L;
+            if (step < c->period_ns) step = c->period_ns;
+            next = now + step;
+        } else {
+            next += c->period_ns * (1 + (now - next) / c->period_ns);
+        }
         pthread_mutex_unlock(&c->lock);
-        next += c->period_ns;
-        long long t = now_ns();
-        if (next < t) next = t + c->period_ns - (t - next) % c->period_ns;
-        struct timespec ts = { next / 1000000000LL, next % 1000000000LL };
-        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR) {}
-        if (c->vsync_on && c->procs && c->procs->vsync) c->procs->vsync(c->procs, HWC_DISPLAY_PRIMARY, next);
+        if (procs && procs->vsync) procs->vsync(procs, HWC_DISPLAY_PRIMARY, stamp);
+        pthread_mutex_lock(&c->lock);
     }
     return NULL;
 }
@@ -770,13 +847,30 @@ static int hwc_event_control(hwc_composer_device_1_t *dev, int disp, int event, 
     struct ctx *c = (struct ctx *)dev;
     if (disp != HWC_DISPLAY_PRIMARY || event != HWC_EVENT_VSYNC) return -EINVAL;
     pthread_mutex_lock(&c->lock);
-    c->vsync_on = enabled != 0;
-    pthread_cond_signal(&c->cond);
+    if (c->vsync_on != (enabled != 0)) {
+        c->vsync_on = enabled != 0;
+        if (!c->vsync_on) c->vsync_off_ns = now_ns();
+        c->vsync_restart = 1;
+        pthread_cond_signal(&c->cond);
+    }
     pthread_mutex_unlock(&c->lock);
     return 0;
 }
 
-static int hwc_blank(hwc_composer_device_1_t *dev, int disp, int blank) { (void)dev; (void)disp; (void)blank; return 0; }
+static int hwc_blank(hwc_composer_device_1_t *dev, int disp, int blank)
+{
+    struct ctx *c = (struct ctx *)dev;
+    if (disp != HWC_DISPLAY_PRIMARY) return -EINVAL;
+    pthread_mutex_lock(&c->lock);
+    if (c->blanked != (blank != 0)) {
+        c->blanked = blank != 0;
+        if (c->blanked) c->vsync_off_ns = now_ns();
+        c->vsync_restart = 1;
+        pthread_cond_signal(&c->cond);
+    }
+    pthread_mutex_unlock(&c->lock);
+    return 0;
+}
 
 static int hwc_query(hwc_composer_device_1_t *dev, int what, int *value)
 {
@@ -789,7 +883,13 @@ static int hwc_query(hwc_composer_device_1_t *dev, int what, int *value)
     }
 }
 
-static void hwc_register_procs(hwc_composer_device_1_t *dev, hwc_procs_t const *procs) { ((struct ctx *)dev)->procs = procs; }
+static void hwc_register_procs(hwc_composer_device_1_t *dev, const hwc_procs_t *procs)
+{
+    struct ctx *c = (struct ctx *)dev;
+    pthread_mutex_lock(&c->lock);
+    c->procs = procs;
+    pthread_mutex_unlock(&c->lock);
+}
 
 static void hwc_dump(hwc_composer_device_1_t *dev, char *buf, int len)
 {
@@ -848,6 +948,26 @@ static int hwc_open(const struct hw_module_t *module, const char *name, struct h
     if (f) { if (fscanf(f, "%d", &hz) != 1) hz = 30; fclose(f); }
     if (hz < 10 || hz > 60) hz = 30;
     c->period_ns = 1000000000L / hz;
+    c->vsync_adapt = 1;
+    int scroll_hz = 15;
+    f = fopen(KFB_VSYNC_ADAPT, "r");
+    if (f) { int v = 1; if (fscanf(f, "%d", &v) == 1) c->vsync_adapt = (v != 0); fclose(f); }
+    f = fopen(KFB_VSYNC_SCROLL_HZ, "r");
+    if (f) { int v = 15; if (fscanf(f, "%d", &v) == 1) scroll_hz = v; fclose(f); }
+#ifdef __ANDROID__
+    {
+        char prop[PROP_VALUE_MAX];
+        if (__system_property_get("persist.vd.vsync.adapt", prop) > 0)
+            c->vsync_adapt = (prop[0] != '0');
+        if (__system_property_get("persist.vd.vsync.scroll_hz", prop) > 0) {
+            int v = atoi(prop);
+            if (v >= 8 && v <= 30) scroll_hz = v;
+        }
+    }
+#endif
+    if (scroll_hz < 8) scroll_hz = 8;
+    if (scroll_hz > 30) scroll_hz = 30;
+    c->scroll_period_ns = 1000000000L / scroll_hz;
     c->page_bytes = (size_t)c->w * c->h * 4;
     c->y8_bytes = (size_t)c->w * c->h;
     int fd = open(KFB_FILE, O_RDWR | O_CLOEXEC);
@@ -867,7 +987,11 @@ static int hwc_open(const struct hw_module_t *module, const char *name, struct h
     if (!c->rowbuf || !c->y8row) { free(c->rowbuf); free(c->y8row); munmap(c->fb, c->page_bytes * 2); free(c); return -ENOMEM; }
     if (c->y8_want && access(KFB_Y8OK, F_OK) == 0) c->y8_on = fby8_map(c);
     pthread_mutex_init(&c->lock, NULL);
-    pthread_cond_init(&c->cond, NULL);
+    pthread_condattr_t condattr;
+    pthread_condattr_init(&condattr);
+    pthread_condattr_setclock(&condattr, CLOCK_MONOTONIC);
+    pthread_cond_init(&c->cond, &condattr);
+    pthread_condattr_destroy(&condattr);
     c->dev.common.tag = HARDWARE_DEVICE_TAG;
     c->dev.common.version = HWC_DEVICE_API_VERSION_1_1;
     c->dev.common.module = (struct hw_module_t *)module;

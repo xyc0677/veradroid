@@ -3,6 +3,7 @@ package android.eink;
 import android.graphics.Rect;
 import android.os.SystemClock;
 import android.os.SystemProperties;
+import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.util.Log;
@@ -128,18 +129,40 @@ public final class EpdHint {
     /** refreshScreen: redraw what is on the panel now, flashing for full / GC modes. */
     public static void refresh(int mode) { send(letter(mode) == 'F' ? "FULL" : "REDRAW"); }
 
-    /** One line to the bridge; never blocks (no reader / full pipe: dropped). */
+    private static final Object sFdLock = new Object();
+    private static FileDescriptor sFd;
+
+    private static void closeQuietly(FileDescriptor fd) {
+        if (fd != null) try { Os.close(fd); } catch (Throwable ignored) { }
+    }
+
+    /** One line to the bridge; persistent non-blocking FIFO fd (1 write() syscall per hint). */
     public static void send(String line) {
         if (LOG) Log.i(TAG, line);
-        FileDescriptor fd = null;
-        try {
-            fd = Os.open(FIFO, OsConstants.O_WRONLY | OsConstants.O_NONBLOCK, 0);
-            byte[] b = (line + "\n").getBytes();
-            Os.write(fd, b, 0, b.length);
-        } catch (Throwable t) {
-            // bridge not running (ENXIO) or not a VeraDroid host: nothing to do
-        } finally {
-            if (fd != null) try { Os.close(fd); } catch (Throwable t) { }
+        byte[] b = (line + "\n").getBytes();
+        synchronized (sFdLock) {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                if (sFd == null) {
+                    try {
+                        sFd = Os.open(FIFO, OsConstants.O_WRONLY | OsConstants.O_NONBLOCK | OsConstants.O_CLOEXEC, 0);
+                    } catch (ErrnoException e) {
+                        return;
+                    }
+                }
+                try {
+                    Os.write(sFd, b, 0, b.length);
+                    return;
+                } catch (ErrnoException e) {
+                    if (e.errno == OsConstants.EAGAIN) return;
+                    closeQuietly(sFd);
+                    sFd = null;
+                    if (e.errno != OsConstants.EPIPE && e.errno != OsConstants.EBADF) return;
+                } catch (Exception e) {
+                    closeQuietly(sFd);
+                    sFd = null;
+                    return;
+                }
+            }
         }
     }
 }

@@ -45,27 +45,32 @@ public class StatusBarService extends Service {
     private WifiIconView wifiIcon;
     private BtIconView btIcon;
     private final Handler handler = new Handler();
+    private final java.io.File hostSleep = new java.io.File(HostLink.CTL + "sleep");
+    private long batterySampleHour = -1;
+    private int batterySamplePct = -1;
+    private boolean batterySampleCharging;
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             refreshNow();
-            handler.postDelayed(this, toNextMinute());
+            scheduleFallbackTick();
         }
     };
 
-    /** 系统的分钟广播 / 改时间 / 改时区：马上刷新（Kindle 睡醒后 uptime 计时的 tick 还要再等最多一分钟）。 */
+    /** 系统的分钟广播 / 改时间 / 改时区：与系统对齐唤醒；关屏时停止自建定时器。 */
     private final BroadcastReceiver timeReceiver = new BroadcastReceiver() {
-        @Override public void onReceive(Context c, Intent i) { handler.removeCallbacks(tick); tick.run(); }
+        @Override public void onReceive(Context c, Intent i) {
+            if (!Intent.ACTION_SCREEN_OFF.equals(i.getAction())) refreshNow();
+            scheduleFallbackTick();
+        }
     };
     private boolean timeReceiverOn;
     private final CtlWatch.Listener ctl = new CtlWatch.Listener() {
         @Override public void onCtl(String name) {
-            if ("status".equals(name) || "batt".equals(name)) {
+            if ("status".equals(name) || "batt".equals(name) || "sleep".equals(name)) {
                 handler.post(new Runnable() {
                     @Override public void run() {
                         refreshNow();
-                        // Re-anchor minute tick to wall clock after sleep/cgroup freeze (uptimeMillis pauses during freeze)
-                        handler.removeCallbacks(tick);
-                        handler.postDelayed(tick, toNextMinute());
+                        scheduleFallbackTick();
                     }
                 });
             }
@@ -157,13 +162,13 @@ public class StatusBarService extends Service {
         if (!on) { hide(); stopSelf(); return START_NOT_STICKY; }
         refreshNow();
         handler.removeCallbacks(tick);
-        handler.postDelayed(tick, toNextMinute());
         if (!timeReceiverOn) {
             IntentFilter tf = new IntentFilter(Intent.ACTION_TIME_TICK);
             tf.addAction(Intent.ACTION_TIME_CHANGED); tf.addAction(Intent.ACTION_TIMEZONE_CHANGED);
-            tf.addAction(Intent.ACTION_SCREEN_ON);
+            tf.addAction(Intent.ACTION_SCREEN_ON); tf.addAction(Intent.ACTION_SCREEN_OFF);
             try { registerReceiver(timeReceiver, tf); timeReceiverOn = true; } catch (Throwable ignored) { }
         }
+        scheduleFallbackTick();
         if (!ctlOn) { CtlWatch.add(ctl); ctlOn = true; }
         return START_STICKY;
     }
@@ -172,8 +177,19 @@ public class StatusBarService extends Service {
         return Store.prefs(this, "home").getBoolean("statusbar", false);
     }
 
+    private boolean screenActive() {
+        android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+        return !hostSleep.exists() && (pm == null || pm.isInteractive());
+    }
+
+    private void scheduleFallbackTick() {
+        handler.removeCallbacks(tick);
+        if (!timeReceiverOn && screenActive()) handler.postDelayed(tick, toNextMinute());
+    }
+
     private void refreshNow() {
         if (!enabled() || isSuppressed()) { hide(); return; }
+        if (!screenActive()) return;
         if (bar != null && builtBlocks != Blocks.on(this)) hide();   // 界面风格换了：按新风格重搭这一条
         show();
         // 主题：statusbar.json 可以关掉时间/电量、改时间格式、在左边加一段文字
@@ -241,7 +257,13 @@ public class StatusBarService extends Service {
             }
             String battText = p >= 0 ? p + "%" : "";
             if (!battText.equals(String.valueOf(batt.getText()))) batt.setText(battText);
-            Stats.sampleBattery(this, p, charging);
+            long hour = System.currentTimeMillis() / 3600000L;
+            if (p >= 0 && (hour != batterySampleHour || p != batterySamplePct || charging != batterySampleCharging)) {
+                Stats.sampleBattery(this, p, charging);
+                batterySampleHour = hour;
+                batterySamplePct = p;
+                batterySampleCharging = charging;
+            }
         }
     }
 

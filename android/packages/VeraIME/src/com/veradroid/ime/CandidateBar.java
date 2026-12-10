@@ -32,7 +32,7 @@ final class CandidateBar extends View {
 
     private final float density;
     private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG), hideText = new Paint(Paint.ANTI_ALIAS_FLAG),
-        box = new Paint(Paint.ANTI_ALIAS_FLAG), fill = new Paint(), arrow = new Paint(Paint.ANTI_ALIAS_FLAG);
+        box = new Paint(Paint.ANTI_ALIAS_FLAG), arrow = new Paint(Paint.ANTI_ALIAS_FLAG);
     private Source source;
     private Listener listener;
     private Runnable onHide;
@@ -40,6 +40,8 @@ final class CandidateBar extends View {
     private int page, first;
     private final List<String> items = new ArrayList<String>();
     private final List<RectF> rects = new ArrayList<RectF>();
+    private final RectF tmpRect = new RectF();
+    private final Paint.FontMetrics tmpFm = new Paint.FontMetrics();
     private boolean hasPrev, hasNext;
     private int pressed = NONE;
     /** uptime of the last onDraw (latency logging) */
@@ -57,7 +59,6 @@ final class CandidateBar extends View {
         box.setStyle(Paint.Style.STROKE);
         box.setStrokeWidth(dp(2));
         box.setColor(Color.BLACK);
-        fill.setColor(Color.BLACK);
         arrow.setStyle(Paint.Style.STROKE);
         arrow.setStrokeWidth(dp(3));
         arrow.setStrokeCap(Paint.Cap.ROUND);
@@ -147,21 +148,18 @@ final class CandidateBar extends View {
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 pressed = hit(e.getX(), e.getY());
-                if (pressed != NONE) invalidate();
                 return true;
             case MotionEvent.ACTION_MOVE:
                 if (pressed != NONE && hit(e.getX(), e.getY()) != pressed) {
                     pressed = NONE;
-                    invalidate();
                 }
                 return true;
             case MotionEvent.ACTION_UP: {
                 int p = pressed;
                 pressed = NONE;
                 if (p == NONE) return true;
-                if (p != hit(e.getX(), e.getY())) { invalidate(); return true; }
+                if (p != hit(e.getX(), e.getY())) return true;
                 if (p == HIDE) {
-                    invalidate();
                     if (onHide != null) onHide.run();
                 } else if (p == PREV) { page--; layoutPage(); invalidate(); }
                 else if (p == NEXT) {
@@ -170,13 +168,12 @@ final class CandidateBar extends View {
                     layoutPage();
                     invalidate();
                 } else {
-                    invalidate();               // the picked box goes white again in the same frame as the new list
                     if (listener != null) listener.onPick(first + p);
                 }
                 return true;
             }
             case MotionEvent.ACTION_CANCEL:
-                if (pressed != NONE) { pressed = NONE; invalidate(); }
+                pressed = NONE;
                 return true;
         }
         return true;
@@ -185,42 +182,34 @@ final class CandidateBar extends View {
     @Override protected void onDraw(Canvas c) {
         int h = getHeight();
         float cy = h / 2f;
-        Paint.FontMetrics fm = text.getFontMetrics();
-        float base = cy - (fm.ascent + fm.descent) / 2;
+        text.getFontMetrics(tmpFm);
+        float base = cy - (tmpFm.ascent + tmpFm.descent) / 2;
         for (int k = 0; k < items.size(); k++) {
             RectF r = rects.get(k);
-            boolean down = pressed == k;
-            if (down) c.drawRect(r, fill);
             c.drawRect(r, box);
-            text.setColor(down ? Color.WHITE : Color.BLACK);
             c.save();
             c.clipRect(r);
             c.drawText(items.get(k), r.centerX(), base, text);
             c.restore();
         }
-        text.setColor(Color.BLACK);
         int w = getWidth();
         if (hasPrev || hasNext) {
-            chevron(c, arrowW() / 2, cy, -1, hasPrev, pressed == PREV);
-            chevron(c, nextRight(w) - arrowW() / 2, cy, 1, hasNext, pressed == NEXT);
+            chevron(c, arrowW() / 2, cy, -1, hasPrev);
+            chevron(c, nextRight(w) - arrowW() / 2, cy, 1, hasNext);
         }
         // Always-visible one-tap hide keyboard button aligned with the rightmost key column
-        RectF hr = new RectF(hideLeft(w), dp(4), hideRight(w), h - dp(4));
-        boolean hdown = pressed == HIDE;
-        if (hdown) c.drawRect(hr, fill);
-        c.drawRect(hr, box);
-        hideText.setColor(hdown ? Color.WHITE : Color.BLACK);
-        Paint.FontMetrics hfm = hideText.getFontMetrics();
-        float hbase = cy - (hfm.ascent + hfm.descent) / 2;
-        c.drawText("收起", hr.centerX(), hbase, hideText);
+        tmpRect.set(hideLeft(w), dp(4), hideRight(w), h - dp(4));
+        c.drawRect(tmpRect, box);
+        hideText.getFontMetrics(tmpFm);
+        float hbase = cy - (tmpFm.ascent + tmpFm.descent) / 2;
+        c.drawText("收起", tmpRect.centerX(), hbase, hideText);
         drawnAt = android.os.SystemClock.uptimeMillis();
     }
 
     /** drawn, not a glyph: the system font has no ‹ › */
-    private void chevron(Canvas c, float x, float y, int dir, boolean on, boolean down) {
+    private void chevron(Canvas c, float x, float y, int dir, boolean on) {
         float s = dp(9);
-        if (down) c.drawRect(new RectF(x - arrowW() / 2 + dp(2), dp(2), x + arrowW() / 2 - dp(2), getHeight() - dp(2)), fill);
-        arrow.setColor(down ? Color.WHITE : on ? Color.BLACK : Color.rgb(200, 200, 200));
+        arrow.setColor(on ? Color.BLACK : Color.rgb(200, 200, 200));
         c.drawLine(x - dir * s / 2, y - s, x + dir * s / 2, y, arrow);
         c.drawLine(x + dir * s / 2, y, x - dir * s / 2, y + s, arrow);
     }

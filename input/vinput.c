@@ -370,10 +370,10 @@ static void emit(int fd, int type, int code, int value)
     if (write(fd, &e, sizeof(e)) < 0) { /* device gone */ }
 }
 
-static void touch_ts_bump(void);
+static void touch_ts_bump(int new_contact);
 static void key_tap(int code)
 {
-    touch_ts_bump();
+    touch_ts_bump(1);
     emit(kfd, EV_KEY, code, 1); emit(kfd, EV_SYN, SYN_REPORT, 0);
     emit(kfd, EV_KEY, code, 0); emit(kfd, EV_SYN, SYN_REPORT, 0);
 }
@@ -391,11 +391,15 @@ static void action(const char *name, const char *arg)
     /* children are reaped by SIGCHLD ignore */
 }
 
-/* back gesture: the key for Android, and "hint back" so the host shows its on-screen badge (action.sh, GESTURE_HINT) */
+static int epd_cmd_try(const char *line);
+/* back gesture: the key for Android, and "hint back" badge directly via epd.fifo (zero-fork; fallback to action.sh) */
 static void back_key(void)
 {
     key_tap(KEY_BACK);
-    if (G_HINT) action("hint", "back");
+    if (G_HINT) {
+        if (!epd_cmd_try("BADGE 800 b back BACK|\xe8\xbf\x94\xe5\x9b\x9e\n"))
+            action("hint", "back");
+    }
 }
 
 /* ---- touch state ---- */
@@ -666,23 +670,26 @@ static void flush_held(void)
    reopens transparently if the display bridge restarts (EPIPE / EBADF). */
 static const char *EPDF = "/dev/shm/veradroid/kfb/epd.fifo";   /* --epd-fifo */
 static int epd_fd = -1;
-static void epd_cmd(const char *line)
+static int epd_cmd_try(const char *line)
 {
     size_t len = strlen(line);
     if (epd_fd < 0) epd_fd = open(EPDF, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
-    if (epd_fd < 0) return;
-    if (write(epd_fd, line, len) < 0) {
-        if (errno != EAGAIN && errno != EWOULDBLOCK) {
-            close(epd_fd);
-            epd_fd = open(EPDF, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
-            if (epd_fd >= 0) {
-                if (write(epd_fd, line, len) < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-                    close(epd_fd);
-                    epd_fd = -1;
-                }
-            }
-        }
+    if (epd_fd < 0) return 0;
+    if (write(epd_fd, line, len) >= 0) return 1;
+    if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
+    close(epd_fd);
+    epd_fd = open(EPDF, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (epd_fd < 0) return 0;
+    if (write(epd_fd, line, len) >= 0) return 1;
+    if (errno != EAGAIN && errno != EWOULDBLOCK) {
+        close(epd_fd);
+        epd_fd = -1;
     }
+    return 0;
+}
+static void epd_cmd(const char *line)
+{
+    (void)epd_cmd_try(line);
 }
 /* 给显示桥一个方向提示（下一次大面积变化用哪边滑入），不强制动画 */
 static void epd_dir(int dir)
@@ -832,6 +839,8 @@ static void boost_end(void)
 
 /* ---- zero-syscall shared touch/key timestamp for vdmemd 600ms sprint pulse ---- */
 static const char *TOUCH_TS_PATH = "/dev/shm/veradroid/kfb/touch_ts";   /* --touch-ts */
+/* Keep the first 8 bytes compatible with vdmemd. HWC reads the aligned 32-bit contact timestamp. */
+#define TOUCH_TS_BYTES (sizeof(uint64_t) + sizeof(uint32_t))
 static volatile uint64_t *touch_ts_ptr = NULL;
 static long long touch_ts_retry_ms = -10000;
 static void touch_ts_init(void)
@@ -840,14 +849,16 @@ static void touch_ts_init(void)
     int fd = open(TOUCH_TS_PATH, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     if (fd < 0) return;
     struct stat st;
-    if (fstat(fd, &st) == 0 && st.st_size < (off_t)sizeof(uint64_t)) {
-        if (ftruncate(fd, (off_t)sizeof(uint64_t)) < 0) { close(fd); return; }
+    if (fstat(fd, &st) < 0 ||
+        (st.st_size < (off_t)TOUCH_TS_BYTES && ftruncate(fd, (off_t)TOUCH_TS_BYTES) < 0)) {
+        close(fd);
+        return;
     }
-    void *p = mmap(NULL, sizeof(uint64_t), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    void *p = mmap(NULL, TOUCH_TS_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     close(fd);
     if (p != MAP_FAILED) touch_ts_ptr = (volatile uint64_t *)p;
 }
-static void touch_ts_bump(void)
+static void touch_ts_bump(int new_contact)
 {
     long long t = now_ms();
     if (!touch_ts_ptr) {
@@ -856,7 +867,10 @@ static void touch_ts_bump(void)
         touch_ts_init();
         if (!touch_ts_ptr) return;
     }
-    if (t > 0) *touch_ts_ptr = (uint64_t)t;
+    if (t > 0) {
+        *touch_ts_ptr = (uint64_t)t;
+        if (new_contact) *(volatile uint32_t *)(touch_ts_ptr + 1) = (uint32_t)t;
+    }
 }
 
 /* ---- idle freeze: thaw on touch (see the header) ---- */
@@ -1131,7 +1145,6 @@ static int edge_hold_for(enum mode m, int dy)
 
 static void handle_frame(struct input_event *fr, int n)
 {
-    touch_ts_bump();
     /* update state from the frame's events */
     int down_edge = 0;
     for (int i = 0; i < n; i++) {
@@ -1147,6 +1160,7 @@ static void handle_frame(struct input_event *fr, int n)
         }
     }
     int active = count_active();
+    touch_ts_bump(active && !prev_any);
     int lifted_all = (!active && prev_any);
     (void)down_edge;
     if (active && !prev_any) {        /* first finger down: thaw + boost + prime epd before anything else */
@@ -1818,7 +1832,6 @@ static void tap_read(void)
                 continue;
             }
             logf_("bezel tap (key %d) -> key %d", ev.code, G_TAP_KEY);
-            touch_ts_bump();
             idle_thaw();
             boost_begin();
             if (boost_on) boost_until = now_ms() + BOOST_MS;
@@ -1903,7 +1916,6 @@ static void ptkeys_read(void)
             else if (PT_MAP == 2) out_code = dir_dn ? KEY_RIGHT : KEY_LEFT;
             else out_code = dir_dn ? KEY_VOLUMEDOWN : KEY_VOLUMEUP;
             logf_("ptkey %d -> %d (map=%d swap=%d rot=%d)", ev.code, out_code, PT_MAP, PT_SWAP, ROT);
-            touch_ts_bump();
             idle_thaw();
             boost_begin();
             if (boost_on) boost_until = now_ms() + BOOST_MS;
@@ -2214,7 +2226,7 @@ int main(int argc, char **argv)
         }
     }
     boost_end();
-    if (touch_ts_ptr) { munmap((void *)touch_ts_ptr, sizeof(uint64_t)); touch_ts_ptr = NULL; }
+    if (touch_ts_ptr) { munmap((void *)touch_ts_ptr, TOUCH_TS_BYTES); touch_ts_ptr = NULL; }
     ioctl(tfd, EVIOCGRAB, 0);
     if (tapfd >= 0) ioctl(tapfd, EVIOCGRAB, 0);
     if (ptfd >= 0) { ioctl(ptfd, EVIOCGRAB, 0); close(ptfd); ptfd = -1; }

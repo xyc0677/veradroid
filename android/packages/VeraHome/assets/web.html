@@ -513,9 +513,9 @@ function show(t){if(!$('s-'+t))t='ov';cur=t;var secs=document.querySelectorAll('
  var bs=document.querySelectorAll('.nav[data-go],#tabbar button[data-go]');for(i=0;i<bs.length;i++)bs[i].classList.toggle('on',bs[i].getAttribute('data-go')===t);
  $('moreTab')&&$('moreTab').classList.toggle('on',TABS.indexOf(t)<0);
  try{history.replaceState(null,'','#'+t)}catch(e){}
- stopTimers();every('tasks',3000,pollTasks);
+ stopTimers();pollTasks();
  ({ov:function(){loadOv();every('ov',8000,loadOv)},files:function(){fsOpen(FS.root,FS.path)},apps:function(){loadApps();loadCompile();every('comp',4000,loadCompile)},
-   run:function(){loadRun();every('run',5000,function(){if($('runAuto').checked)loadRun()})},log:function(){loadLog()},ssh:function(){loadSsh();loadAdb()},bt:loadBt,storage:loadStorage,sys:loadSys,theme:loadTheme,up:pollTasks}[t]||function(){})();
+   run:function(){loadRun();every('run',5000,function(){if($('runAuto').checked)loadRun()})},log:function(){loadLog()},ssh:function(){loadSsh();loadAdb()},bt:loadBt,storage:loadStorage,sys:loadSys,theme:loadTheme}[t]||function(){})();
  window.scrollTo(0,0)}
 function applyTheme(){var m=localStorage.getItem('vd-theme')||'';if(m)document.documentElement.setAttribute('data-theme',m);else document.documentElement.removeAttribute('data-theme');
  var dark=m==='dark'||(!m&&matchMedia('(prefers-color-scheme: dark)').matches);$('themeBtn').innerHTML=svg(dark?'sun':'moon')+'<span>'+(m?(dark?'深色（手动）':'浅色（手动）'):'跟随系统')+'</span>'}
@@ -580,7 +580,7 @@ function qStart(it){QACT++;it.state='run';it.xhr=null;it.t0=Date.now();it.lastT=
    else if(x.status==403&&j.csrf){refreshToken().then(function(){if(it.state==='run')it.state='wait';qRender();qPump()}).catch(function(){it.state='err';it.msg='会话过期，请重新登录';sessionExpired();qRender();qPump()});return}
    else if(j.ok&&!rErr){it.state='done';it.msg=r.msg||'完成';it.loaded=it.total}
    else{it.state='err';it.msg=r.error||r.msg||j.error||j.msg||('HTTP '+x.status)}
-   if(it.after)it.after(it);qRender();qPump()};
+   if(it.after)it.after(it);qRender();qPump();pollTasks()};
   x.onerror=function(){QACT--;it.state='err';it.msg='网络中断（空间不够或传输被关时也会这样）';qRender();qPump()};
   x.onabort=function(){QACT--;it.state='cancel';it.msg='已取消';qRender();qPump()};
   x.send(fd)};
@@ -616,10 +616,16 @@ bindDrop($('upDrop'),function(dt){sendSimple(dt.files,'/api/upload?to='+upTo)});
 function sendSimple(files,url,after){for(var i=0;i<files.length;i++)qAdd(files[i],url,null,after)}
 $('linkBtn').onclick=function(){var u=$('link').value.trim();if(!/^https?:\/\//i.test(u)){toast('请输入 http(s) 开头的链接','err');return}
  post('/api/link',{url:u,to:upTo}).then(function(j){if(j.ok){$('link').value='';toast('已开始下载','ok');pollTasks()}else toast(j.msg||'失败','err')})};
-function pollTasks(){api('/api/tasks').then(function(j){var t=(j.tasks||[]).slice().reverse(),h='',running=0;t.forEach(function(x){
+var tasksRunning=0,taskRequest=false,taskRefreshPending=false;
+function pollTasks(){if(!LOGGED||document.hidden)return;if(taskRequest){taskRefreshPending=true;return}taskRequest=true;
+ api('/api/tasks').then(function(j){var t=(j.tasks||[]).slice().reverse(),h='',running=0;t.forEach(function(x){
  var k=x.kind==='install'?'安装':x.kind==='download'?'下载':'接收';if(x.state==='running')running++;
  h+='<div class="item"><span class="badge '+(x.state==='error'?'err':x.state==='done'?'ok':'acc')+'">'+k+'</span><div class="grow"><div class="ell">'+esc(x.name)+'</div><div class="sub">'+(x.state==='running'&&x.total>0?Math.floor(x.done*100/x.total)+'% · ':'')+esc(x.msg)+'</div></div></div>'});
- setHTML('tlist',h?'<div class="list">'+h+'</div>':'还没有任务');var nb=$('nb-up');nb.hidden=!running;nb.textContent=running}).catch(function(){})}
+ setHTML('tlist',h?'<div class="list">'+h+'</div>':'还没有任务');var nb=$('nb-up');nb.hidden=!running;nb.textContent=running;
+ tasksRunning=running}).catch(function(){}).then(function(){taskRequest=false;
+ if(taskRefreshPending){taskRefreshPending=false;pollTasks();return}
+ if(tasksRunning&&LOGGED&&!document.hidden){if(!timers.tasks)every('tasks',3000,pollTasks)}
+ else if(timers.tasks){clearInterval(timers.tasks);delete timers.tasks}})}
 
 /* =================================================================== 文件 */
 var FS={root:'sdcard',path:'',items:[],shown:[],free:0,ro:null,sel:{},cur:-1,anchor:-1,sort:'name',asc:true,view:'list',filter:'',clip:null,tree:{},open:{'sdcard:':1,'kindle:':1}};
@@ -1216,7 +1222,8 @@ function stoApply(){var v=+stoMb,img=sN('image'),min=sN('min'),max=sN('max');
 
 /* =================================================================== start */
 fillIcons();buildNav();applyTheme();try{matchMedia('(prefers-color-scheme: dark)').addEventListener('change',applyTheme)}catch(e){}
-document.addEventListener('visibilitychange',function(){if(!document.hidden&&LOGGED&&cur==='ov')loadOv()});
+document.addEventListener('visibilitychange',function(){if(document.hidden){clearInterval(timers.tasks);delete timers.tasks;return}
+ if(LOGGED){pollTasks();if(cur==='ov')loadOv()}});
 fetch('/api/state',{credentials:'same-origin'}).then(function(r){if(r.status==401){sessionExpired();return}init()}).catch(function(){sessionExpired();$('lmsg').textContent='连不上 Kindle：传输是不是关了？'});
 </script>
 </body>

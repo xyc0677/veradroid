@@ -489,11 +489,27 @@ PATCHES = [
      "        }\n"
      "        return SCROLL_FRICTION;\n"
      "    }"),
-    # 墨水屏列表拉边光晕静音（文石/海信/大我标配）：列表滑到顶/底不再绘制半透明拉扯光晕，消除末尾 3-5 帧多余刷新与灰斑残影。
+    # 墨水屏列表拉边光晕静音（文石/海信/大我标配）：源头短路 onPull / onAbsorb / draw，缓存属性避免每帧查 SystemProperties，
+    # 彻底消除列表滑到顶/底时的无效 postInvalidateOnAnimation 空帧与灰斑残影。
     ("frameworks/base/core/java/android/widget/EdgeEffect.java",
-     "    public boolean draw(Canvas canvas) {\n        update();",
+     "    public void onPull(float deltaDistance, float displacement) {",
+     "    private static final boolean sVdNoEdgeGlow = android.os.SystemProperties.getBoolean(\"persist.vd.no_edge_glow\", true);\n\n"
+     "    public void onPull(float deltaDistance, float displacement) {\n"
+     "        if (sVdNoEdgeGlow) return; // VeraDroid e-ink"),
+    ("frameworks/base/core/java/android/widget/EdgeEffect.java",
+     "    public void onAbsorb(int velocity) {",
+     "    public void onAbsorb(int velocity) {\n"
+     "        if (sVdNoEdgeGlow) return; // VeraDroid e-ink"),
+    ("frameworks/base/core/java/android/widget/EdgeEffect.java",
+     ("    public boolean draw(Canvas canvas) {\n        update();",
+      "    public boolean draw(Canvas canvas) {\n"
+      "        if (android.os.SystemProperties.getBoolean(\"persist.vd.no_edge_glow\", true)) { // VeraDroid e-ink\n"
+      "            mState = STATE_IDLE;\n"
+      "            return false;\n"
+      "        }\n"
+      "        update();"),
      "    public boolean draw(Canvas canvas) {\n"
-     "        if (android.os.SystemProperties.getBoolean(\"persist.vd.no_edge_glow\", true)) { // VeraDroid e-ink\n"
+     "        if (sVdNoEdgeGlow) { // VeraDroid e-ink\n"
      "            mState = STATE_IDLE;\n"
      "            return false;\n"
      "        }\n"
@@ -547,9 +563,11 @@ for patch in PATCHES:
     s = open(p, encoding="utf-8").read()
     if new in s:
         print("already patched:", rel); continue
-    if old not in s and len(patch) > 3:
+    originals = (old,) if isinstance(old, str) else old
+    match = next((original for original in originals if original in s), None)
+    if match is None and len(patch) > 3:
         print("not needed:", rel); continue
-    if old not in s:
+    if match is None:
         print("ERROR: text not found in", rel); sys.exit(1)
-    open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
+    open(p, "w", encoding="utf-8").write(s.replace(match, new, 1))
     print("patched:", rel)

@@ -64,7 +64,7 @@ final class JustifiedText extends TextView {
             float left = l.getParagraphLeft(line);                 // 首行缩进（LeadingMarginSpan）已经算在里面
             float avail = l.getParagraphRight(line) - left;
             int base = l.getLineBaseline(line);
-            if (paraEnd || ve <= s || !drawJustified(canvas, text, s, ve, left, avail, base, p)) {
+            if (paraEnd || ve <= s || !drawJustified(canvas, text, s, left, base, p, justifiedLine(l, line, s, ve, avail))) {
                 if (ve > s) canvas.drawText(text, s, ve, Math.max(left, l.getLineLeft(line)), base, p);
             }
         }
@@ -73,21 +73,37 @@ final class JustifiedText extends TextView {
         if (links.length > 0) drawLinks(canvas, l);
     }
 
+    private final android.graphics.Paint hlPaint = new android.graphics.Paint();
+
+    /** Cache per-line justified run breaks & widths to avoid repeated measureText() in onDraw(). */
+    private static final class JLine {
+        final boolean ok;
+        final int[] ends;
+        final float[] widths;
+        final float per;
+        JLine(boolean ok, int[] ends, float[] widths, float per) {
+            this.ok = ok; this.ends = ends; this.widths = widths; this.per = per;
+        }
+    }
+    private static final JLine NO_JUSTIFY = new JLine(false, null, null, 0f);
+    private final android.util.LruCache<Integer, JLine> lineCache = new android.util.LruCache<Integer, JLine>(64);
+    private Layout cachedLayout;
+    private boolean cachedFakeBold;
+
     /** 墨水屏浅灰底色（不遮挡黑字，在单色墨水屏上清晰可读）。 */
     private void drawHighlightTints(Canvas canvas, Layout l) {
         CharSequence text = l.getText();
-        android.graphics.Paint hp = new android.graphics.Paint();
-        hp.setStyle(android.graphics.Paint.Style.FILL);
+        hlPaint.setStyle(android.graphics.Paint.Style.FILL);
         canvas.save();
         canvas.translate(getCompoundPaddingLeft(), getExtendedPaddingTop());
         for (int k = 0; k + 2 < highlights.length; k += 3) {
             int a = Math.max(0, highlights[k]), b = Math.min(text.length(), highlights[k + 1]), fl = highlights[k + 2];
             if (b <= a) continue;
-            hp.setColor((fl & HL_SEL) != 0 ? 0xFFD4D4D4 : 0xFFE8E8E8);
+            hlPaint.setColor((fl & HL_SEL) != 0 ? 0xFFD4D4D4 : 0xFFE8E8E8);
             for (int line = l.getLineForOffset(a); line < l.getLineCount() && l.getLineStart(line) < b; line++) {
                 float[] r = span(l, text, line, a, b);
                 if (r == null) continue;
-                canvas.drawRect(r[0], l.getLineTop(line), r[1], l.getLineBottom(line), hp);
+                canvas.drawRect(r[0], l.getLineTop(line), r[1], l.getLineBottom(line), hlPaint);
             }
         }
         canvas.restore();
@@ -96,8 +112,8 @@ final class JustifiedText extends TextView {
     /** 高亮下方的清晰黑实线（带笔记的高亮加粗并在末尾画小圆点标记）。 */
     private void drawHighlightLines(Canvas canvas, Layout l) {
         CharSequence text = l.getText();
-        android.graphics.Paint lp = new android.graphics.Paint();
-        lp.setColor(getCurrentTextColor());
+        hlPaint.setStyle(android.graphics.Paint.Style.FILL);
+        hlPaint.setColor(getCurrentTextColor());
         float th = Math.max(2f, getTextSize() / 13f);
         canvas.save();
         canvas.translate(getCompoundPaddingLeft(), getExtendedPaddingTop());
@@ -111,10 +127,10 @@ final class JustifiedText extends TextView {
                 float[] r = span(l, text, line, a, b);
                 if (r == null) continue;
                 float y = l.getLineBaseline(line) + th * 1.8f;
-                canvas.drawRect(r[0], y, r[1], y + lineTh, lp);
+                canvas.drawRect(r[0], y, r[1], y + lineTh, hlPaint);
                 lastX1 = r[1]; lastY = y + lineTh / 2f;
             }
-            if (hasNote && lastX1 >= 0) canvas.drawCircle(lastX1 + th * 1.2f, lastY, th * 1.1f, lp);
+            if (hasNote && lastX1 >= 0) canvas.drawCircle(lastX1 + th * 1.2f, lastY, th * 1.1f, hlPaint);
         }
         canvas.restore();
     }
@@ -181,47 +197,22 @@ final class JustifiedText extends TextView {
         while (ve > s && isTrailingSpace(text.charAt(ve - 1))) ve--;
         int x0 = Math.max(a, s), x1 = Math.min(b, ve);
         if (x1 <= x0) return null;
-        float per = justify ? perOf(l, text, line, s, e, ve) : -1;
-        return new float[] { xAt(l, text, line, s, ve, x0, per, false), xAt(l, text, line, s, ve, x1, per, true) };
-    }
-
-    /** 这一行两端对齐时每处拉开多少；这一行照常左对齐返回 -1（和 onDraw 的判断一样）。 */
-    private float perOf(Layout l, CharSequence text, int line, int s, int e, int ve) {
         boolean paraEnd = e > s && text.charAt(e - 1) == '\n' || line == l.getLineCount() - 1 && !continues;
-        if (paraEnd || ve <= s) return -1;
-        TextPaint p = getPaint();
-        int lead = s;
-        while (lead < ve && text.charAt(lead) == '\u3000') lead++;
-        int gaps = 0;
-        float natural = 0;
-        int runStart = s;
-        for (int i = s + 1; i <= ve; i++) {
-            if (i == ve || i > lead && breakBetween(text.charAt(i - 1), text.charAt(i))) {
-                natural += p.measureText(text, runStart, i);
-                if (i < ve) gaps++;
-                runStart = i;
-            }
-        }
-        float extra = l.getParagraphRight(line) - l.getParagraphLeft(line) - natural;
-        if (gaps == 0 || extra <= 0) return -1;
-        float per = extra / gaps;
-        return per > 2 * p.getTextSize() ? -1 : per;
+        float left = l.getParagraphLeft(line);
+        JLine info = justify && !paraEnd ? justifiedLine(l, line, s, ve, l.getParagraphRight(line) - left) : NO_JUSTIFY;
+        return new float[] { xAt(l, text, s, x0, left, info, false), xAt(l, text, s, x1, left, info, true) };
     }
 
-    private float xAt(Layout l, CharSequence text, int line, int s, int ve, int off, float per, boolean isEnd) {
-        if (per < 0) return l.getPrimaryHorizontal(off);
-        TextPaint p = getPaint();
-        int lead = s;
-        while (lead < ve && text.charAt(lead) == '\u3000') lead++;
-        float x = l.getParagraphLeft(line);
+    private float xAt(Layout l, CharSequence text, int s, int off, float x, JLine info, boolean isEnd) {
+        if (!info.ok) return l.getPrimaryHorizontal(off);
         int runStart = s;
-        for (int i = s + 1; i <= off; i++) {
-            boolean brk = i < ve && i > lead && breakBetween(text.charAt(i - 1), text.charAt(i));
-            if (i == off || brk) {
-                x += p.measureText(text, runStart, i);
-                if (brk && (i < off || !isEnd)) x += per;
-                runStart = i;
-            }
+        for (int k = 0; k < info.ends.length; k++) {
+            int end = s + info.ends[k];
+            if (off < end) return x + getPaint().measureText(text, runStart, off);
+            x += info.widths[k];
+            if (off == end) return isEnd || k == info.ends.length - 1 ? x : x + info.per;
+            x += info.per;
+            runStart = end;
         }
         return x;
     }
@@ -253,33 +244,56 @@ final class JustifiedText extends TextView {
         return best;
     }
 
-    /** 画一行两端对齐的字；不适合拉开就返回 false（调用的人照常画）。 */
-    private static boolean drawJustified(Canvas c, CharSequence t, int s, int e, float x, float avail, int y, TextPaint p) {
-        // 先数能拉开的地方，同时量出自然宽度（按“段”量：两个拉开点之间的字一起量，西文单词的字距不变）
-        // 段首用全角空格缩进的（中文 TXT 常见“　　”）：缩进那几个空格不拉开，各段首行缩进一样宽
-        int lead = s;
-        while (lead < e && t.charAt(lead) == '\u3000') lead++;
-        int gaps = 0;
-        float natural = 0;
-        int runStart = s;
-        for (int i = s + 1; i <= e; i++) {
-            if (i == e || i > lead && breakBetween(t.charAt(i - 1), t.charAt(i))) {
-                natural += p.measureText(t, runStart, i);
-                if (i < e) gaps++;
-                runStart = i;
-            }
+    private JLine justifiedLine(Layout layout, int line, int s, int e, float avail) {
+        TextPaint p = getPaint();
+        if (cachedLayout != layout || cachedFakeBold != p.isFakeBoldText()) {
+            lineCache.evictAll();
+            cachedLayout = layout;
+            cachedFakeBold = p.isFakeBoldText();
         }
-        float extra = avail - natural;
-        if (gaps == 0 || extra <= 0) return false;
-        float per = extra / gaps;
-        if (per > 2 * p.getTextSize()) return false;              // 每处要拉开两个字宽以上：这一行左对齐更好看
-        runStart = s;
-        for (int i = s + 1; i <= e; i++) {
-            if (i == e || i > lead && breakBetween(t.charAt(i - 1), t.charAt(i))) {
-                c.drawText(t, runStart, i, x, y, p);
-                x += p.measureText(t, runStart, i) + per;
-                runStart = i;
+        JLine jl = lineCache.get(line);
+        CharSequence t = layout.getText();
+        if (jl == null) {
+            int lead = s;
+            while (lead < e && t.charAt(lead) == '\u3000') lead++;
+            int maxRuns = e - s;
+            int[] tmpEnds = new int[maxRuns];
+            float[] tmpW = new float[maxRuns];
+            int nRuns = 0;
+            float natural = 0;
+            int runStart = s;
+            for (int i = s + 1; i <= e; i++) {
+                if (i == e || i > lead && breakBetween(t.charAt(i - 1), t.charAt(i))) {
+                    float w = p.measureText(t, runStart, i);
+                    tmpEnds[nRuns] = i - s;
+                    tmpW[nRuns] = w;
+                    nRuns++;
+                    natural += w;
+                    runStart = i;
+                }
             }
+            int gaps = nRuns - 1;
+            float extra = avail - natural;
+            if (gaps <= 0 || extra <= 0 || (extra / gaps) > 2 * p.getTextSize()) {
+                jl = NO_JUSTIFY;
+            } else {
+                jl = new JLine(true, java.util.Arrays.copyOf(tmpEnds, nRuns),
+                    java.util.Arrays.copyOf(tmpW, nRuns), extra / gaps);
+            }
+            lineCache.put(line, jl);
+        }
+        return jl;
+    }
+
+    /** 画一行两端对齐的字；不适合拉开就返回 false（调用的人照常画）。 */
+    private static boolean drawJustified(Canvas c, CharSequence t, int s, float x, int y, TextPaint p, JLine jl) {
+        if (!jl.ok) return false;
+        int runStart = s;
+        for (int k = 0; k < jl.ends.length; k++) {
+            int runEnd = s + jl.ends[k];
+            c.drawText(t, runStart, runEnd, x, y, p);
+            x += jl.widths[k] + jl.per;
+            runStart = runEnd;
         }
         return true;
     }

@@ -537,7 +537,7 @@ final class WebAdmin {
         InputStream in = new FileInputStream(f);
         try {
             byte[] b = new byte[65536]; int k; long left = len;
-            while (left > 0 && (k = in.read(b, 0, (int) Math.min(b.length, left))) > 0) { out.write(b, 0, k); left -= k; }
+            while (left > 0 && (k = in.read(b, 0, (int) Math.min(b.length, left))) > 0) { out.write(b, 0, k); left -= k; t.touchActivity(); }
         } finally { in.close(); }
     }
 
