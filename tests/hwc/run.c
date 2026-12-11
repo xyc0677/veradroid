@@ -5,6 +5,7 @@
  *   run <dir> nofb2  no fb2.ok (a bridge that does not know page 2): dialog frames are GLES frames, "P 2" never sent */
 #include "hwc_kindle.c"
 #include <assert.h>
+#include <poll.h>
 
 #define TW 64
 #define TH 48
@@ -65,6 +66,45 @@ static const char *frame(hwc_composer_device_1_t *dev, int dialog, int fbpage, i
     return said;
 }
 
+static int vsync_pipe[2];
+
+static void record_vsync(const hwc_procs_t *procs, int disp, int64_t stamp)
+{
+    (void)procs;
+    (void)disp;
+    (void)write(vsync_pipe[1], &stamp, sizeof(stamp));
+}
+
+static int64_t wait_vsync(int timeout_ms)
+{
+    struct pollfd p = { vsync_pipe[0], POLLIN, 0 };
+    int64_t stamp;
+    if (poll(&p, 1, timeout_ms) != 1 || read(p.fd, &stamp, sizeof(stamp)) != sizeof(stamp)) return 0;
+    return stamp;
+}
+
+static void test_vsync(hwc_composer_device_1_t *dev)
+{
+    static const hwc_procs_t procs = { .vsync = record_vsync };
+    assert(pipe(vsync_pipe) == 0);
+    dev->registerProcs(dev, &procs);
+    dev->blank(dev, HWC_DISPLAY_PRIMARY, 1);
+    dev->eventControl(dev, HWC_DISPLAY_PRIMARY, HWC_EVENT_VSYNC, 1);
+    CHECK(wait_vsync(120) == 0, "VSync fired while blanked");
+    dev->blank(dev, HWC_DISPLAY_PRIMARY, 0);
+    int64_t first = wait_vsync(200), second = wait_vsync(200), third = wait_vsync(200);
+    CHECK(first && second && third, "unblank did not restore the requested VSync stream");
+    if (first && second && third) {
+        CHECK(second - first >= 30000000LL && third - second >= 60000000LL,
+              "adaptive VSync did not pace the second and third callbacks");
+    }
+    dev->blank(dev, HWC_DISPLAY_PRIMARY, 1);
+    dev->eventControl(dev, HWC_DISPLAY_PRIMARY, HWC_EVENT_VSYNC, 0);
+    while (wait_vsync(0)) {}
+    dev->blank(dev, HWC_DISPLAY_PRIMARY, 0);
+    CHECK(wait_vsync(120) == 0, "unblank ignored eventControl(0) while blanked");
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argv[1]; int ok = !strcmp(argv[2], "ok");
@@ -106,6 +146,7 @@ int main(int argc, char **argv)
     for (int i = 0; i < TW; i++) app_px[i] = 0xff708090u;
     s = frame(dev, 0, 0, &ovl);
     CHECK(ovl && s[0] == 'P' && s[2] != '2', "next frame: said '%s' (want not page 2)", s);
+    test_vsync(dev);
     char d[1024]; dev->dump(dev, d, sizeof(d)); printf("%s", d);
     printf("%s: %s\n", ok ? "fb2.ok" : "no fb2.ok", fails ? "FAILED" : "ok");
     return fails != 0;

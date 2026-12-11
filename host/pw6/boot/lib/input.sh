@@ -100,7 +100,7 @@ input_touch_start() {
     : > $W/input.err   # 追加方式打开（同 epd.log：watchdog 的 log_cap 会截短它）
     _in_rt=${INPUT_RT:-20}
     [ "$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)" -lt 2 ] && _in_rt=0
-    $VD/bin/veradroid-input $REAL $W/input.log $VD/boot/action.sh --w ${viewWidth:-1272} --h ${viewHeight:-1696} --edge 120 --edge-top 150 --window ${G_WINDOW:-30} --edge-hold 260 --edge-swipe 60 --edge-back ${KFB_EDGE_BACK:-1} --corner-ms $cm --flag $W/nogestures --inject $W/inject --gconf $W/gestures --fg $X/fg ${TAPDEV:+--tapdev $TAPDEV} ${KFB_KEYS:+--ptkeys $KFB_KEYS --ptmap ${PAGE_KEYS_MAP:-volume} --ptswap ${PAGE_KEYS_SWAP:-0}} ${ACCELDEV:+--accel $ACCELDEV --accel-mode ${ACCEL_MODE:-modern}} --rt $_in_rt $(input_cpufreq_arg) $(type idle_vinput_args >/dev/null 2>&1 && idle_vinput_args) $(rot_args) >>$W/input.err 2>&1 &
+    $VD/bin/veradroid-input $REAL $W/input.log $VD/boot/action.sh --w ${viewWidth:-1272} --h ${viewHeight:-1696} --edge 120 --edge-top 150 --window ${G_WINDOW:-30} --edge-hold 260 --edge-swipe 60 --edge-back ${KFB_EDGE_BACK:-1} --corner-ms $cm --flag $W/nogestures --inject $W/inject --gconf $W/gestures --fg $X/fg --epd-fifo $X/epd.fifo ${TAPDEV:+--tapdev $TAPDEV} ${KFB_KEYS:+--ptkeys $KFB_KEYS --ptmap ${PAGE_KEYS_MAP:-volume} --ptswap ${PAGE_KEYS_SWAP:-0}} ${ACCELDEV:+--accel $ACCELDEV --accel-mode ${ACCEL_MODE:-modern}} --rt $_in_rt $(input_cpufreq_arg) $(if type idle_vinput_args >/dev/null 2>&1; then idle_vinput_args; else echo "--touch-stamp $X/lasttouch"; fi) $(rot_args) >>$W/input.err 2>&1 &
     echo $! > $W/input.pid
     # 每 50 毫秒看一次（以前 200 毫秒），最多仍是 4 秒
     i=0; while [ $i -lt 80 ]; do

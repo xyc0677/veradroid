@@ -788,14 +788,20 @@ public class StoreActivity extends Activity {
         final java.util.Set<String> slow = new java.util.HashSet<String>();   // sources that crawled: the next try skips them
         // 速度看最近十来秒（以前从开始算平均：换了快的源以后还一直显示很慢）；大小用 StoreNet.mb（以前 4 MB 的应用一直显示 0 / 4 MB）
         Dl.Progress p = new Dl.Progress() {
-            long wt = System.currentTimeMillis(), wd = -1, kbs = -1;
+            long wt = android.os.SystemClock.elapsedRealtime(), wd = -1, kbs = -1;
+            long lastUiMs = 0, lastUiPct = -100;
             @Override public void on(long done, long total, boolean mirror) {
-                long now = System.currentTimeMillis();
+                long now = android.os.SystemClock.elapsedRealtime();
                 if (wd < 0 || done < wd) { wd = done; wt = now; }
                 else if (now - wt >= 3000) { kbs = (done - wd) * 1000 / (now - wt) / 1024; if (now - wt >= 10000) { wd = done; wt = now; } }
                 long pct = total > 0 ? done * 100 / total : -1;
-                if (pct >= 0) say("正在下载 " + a.name + " … " + pct + "%（" + StoreNet.mb(done) + " / " + StoreNet.mb(total)
-                    + (kbs < 0 ? "" : "，" + (kbs >= 1024 ? String.format("%.1f MB/s", kbs / 1024.0) : kbs + " KB/s")) + (mirror ? "，镜像" : "") + "）");
+                // Throttle e-ink progress redraws (>=1000ms or >=5% step or completion)
+                if (pct >= 0 && ((pct >= 100 && lastUiPct < 100) || lastUiMs == 0 || now - lastUiMs >= 1000 || Math.abs(pct - lastUiPct) >= 5)) {
+                    lastUiMs = now;
+                    lastUiPct = pct;
+                    say("正在下载 " + a.name + " … " + pct + "%（" + StoreNet.mb(done) + " / " + StoreNet.mb(total)
+                        + (kbs < 0 ? "" : "，" + (kbs >= 1024 ? String.format("%.1f MB/s", kbs / 1024.0) : kbs + " KB/s")) + (mirror ? "，镜像" : "") + "）");
+                }
             }};
         while (fails < 8) {
             if (a.size > 0 && out.isFile() && out.length() == a.size && !new File(out.getPath() + ".seg").exists()) return;

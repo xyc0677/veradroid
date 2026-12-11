@@ -18,9 +18,9 @@ final class CtlWatch {
     static synchronized void add(Listener l) {
         if (!listeners.contains(l)) listeners.add(l);
         if (observer == null) {
-            observer = new FileObserver(HostLink.CTL, FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO) {
+            observer = new FileObserver(HostLink.CTL, FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO | FileObserver.DELETE) {
                 @Override public void onEvent(int event, String path) {
-                    if (path == null) return;
+                    if (path == null || (event & FileObserver.DELETE) != 0 && !"sleep".equals(path)) return;
                     for (Listener x : listeners) {
                         try { x.onCtl(path); } catch (Throwable t) { android.util.Log.w("VeraHome", "ctl " + path + ": " + t); }
                     }

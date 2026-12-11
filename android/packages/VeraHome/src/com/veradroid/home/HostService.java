@@ -8,9 +8,9 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.hardware.input.InputManager;
-import android.os.FileObserver;
 import android.os.Handler;
 import android.os.IBinder;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.InputEvent;
 import android.view.KeyEvent;
@@ -27,7 +27,9 @@ import java.util.List;
  * act.switch, act.back, act.appopt). Uses inotify, so it costs nothing while idle (no polling).
  */
 public class HostService extends Service {
+    private static final long FG_POLL_MS = 30000;
     private final Handler handler = new Handler();
+    private final File hostSleep = new File(HostLink.CTL + "sleep");
     private CtlWatch.Listener observer;
 
     @Override public IBinder onBind(Intent i) { return null; }
@@ -87,6 +89,7 @@ public class HostService extends Service {
         try {
             android.content.IntentFilter f = new android.content.IntentFilter(Intent.ACTION_CLOSE_SYSTEM_DIALOGS);
             f.addAction(Intent.ACTION_SCREEN_OFF);
+            f.addAction(Intent.ACTION_SCREEN_ON);
             registerReceiver(panelCloser, f);
         } catch (Throwable t) { android.util.Log.w("VeraHome", "panel closer: " + t); }
     }
@@ -100,8 +103,14 @@ public class HostService extends Service {
     // HOME 键（系统发 CLOSE_SYSTEM_DIALOGS，reason=homekey / recentapps）和屏幕关掉：收起下拉面板
     private final android.content.BroadcastReceiver panelCloser = new android.content.BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
-            if (Intent.ACTION_SCREEN_OFF.equals(i.getAction())) Stats.flushForeground(HostService.this);
-            if (Panel.isOpen()) { android.util.Log.i("VeraHome", "panel: " + i.getAction() + " " + i.getStringExtra("reason") + " - closing"); Panel.close(); }
+            String act = i.getAction();
+            if (Intent.ACTION_SCREEN_OFF.equals(act)) {
+                Stats.flushForeground(HostService.this);
+                handler.removeCallbacks(fgPoll);
+            } else if (Intent.ACTION_SCREEN_ON.equals(act)) {
+                resumeForegroundChecks();
+            }
+            if (Panel.isOpen() && !Intent.ACTION_SCREEN_ON.equals(act)) { android.util.Log.i("VeraHome", "panel: " + act + " " + i.getStringExtra("reason") + " - closing"); Panel.close(); }
         }
     };
     private final Runnable fgCheck = new Runnable() { @Override public void run() { writeForeground(); } };
@@ -112,7 +121,24 @@ public class HostService extends Service {
     private final Runnable fgCheck15 = new Runnable() { @Override public void run() { writeForeground(); } };
     // 兜底：任务栈通知在模拟器上会漏（连开三个应用，有的那次一次通知都没收到，后台保留应用就没动作）。
     // 每 30 秒看一眼栈顶（一次 getRunningTasks(1)，没变就什么都不做），减少离线阅读时的跨进程唤醒。
-    private final Runnable fgPoll = new Runnable() { @Override public void run() { writeForeground(); handler.postDelayed(this, 30000); } };
+    private final Runnable fgPoll = new Runnable() {
+        @Override public void run() {
+            if (foregroundChecksPaused()) return;
+            writeForeground();
+            handler.postDelayed(this, FG_POLL_MS);
+        }
+    };
+
+    private boolean foregroundChecksPaused() {
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        return hostSleep.exists() || (pm != null && !pm.isInteractive());
+    }
+
+    private void resumeForegroundChecks() {
+        handler.removeCallbacks(fgPoll);
+        if (!foregroundChecksPaused()) handler.post(fgPoll);
+    }
+
     private static volatile HostService activeService;
     private static ITaskStackListener taskStackListener;
     private static boolean taskStackRegistered;
@@ -148,8 +174,7 @@ public class HostService extends Service {
                 }
             }
         } catch (Throwable t) { android.util.Log.w("VeraHome", "foreground listener: " + t); }
-        handler.post(fgCheck);
-        handler.postDelayed(fgPoll, 30000);
+        resumeForegroundChecks();
     }
     /** 现在真正在前台的 activity（包名/类名）；拿不到就是 null。fgAct 要等下一次前台检查才更新，可能还是上一个页面。 */
     static String topActivity(Context c) {
@@ -324,7 +349,15 @@ public class HostService extends Service {
     }
 
     private void handle(String name) {
-        if ("sleep".equals(name)) { Stats.flushForeground(this); return; }
+        if ("sleep".equals(name)) {
+            if (hostSleep.exists()) {
+                handler.removeCallbacks(fgPoll);
+                Stats.flushForeground(this);
+            } else {
+                resumeForegroundChecks();
+            }
+            return;
+        }
         // 微信读书预编译锁（宿主 compile.sh 的 COMPILE_LOCK）：文件到了就盖上，之后 CompileLock 自己每 5 秒看文件还在不在
         if ("compile.lockui".equals(name)) { if (isRootRegularFile(new File(HostLink.CTL + name))) CompileLock.sync(this); return; }
         boolean isHostCtl = name.equals("app") || name.equals("storage.notice")

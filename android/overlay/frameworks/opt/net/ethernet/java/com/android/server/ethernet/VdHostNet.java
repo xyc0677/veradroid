@@ -22,8 +22,12 @@ import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.NetworkUtils;
 import android.net.RouteInfo;
+import android.os.FileObserver;
 import android.os.SystemProperties;
 import android.util.Log;
+
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
 import java.io.BufferedReader;
 import java.io.FileReader;
@@ -88,15 +92,38 @@ final class VdHostNet {
      * in hostnet mode Android must never run DHCP or touch the Kindle's interface.
      */
     static LinkProperties waitForKindle(String iface) {
+        final Semaphore changed = new Semaphore(0);
+        FileObserver obs = null;
+        try {
+            obs = new FileObserver("/dev/kfb", FileObserver.CLOSE_WRITE | FileObserver.MOVED_TO) {
+                @Override public void onEvent(int event, String path) {
+                    if ("hostnet".equals(path)) changed.release();
+                }
+            };
+            obs.startWatching();
+        } catch (Throwable t) {
+            Log.w(TAG, "hostnet observer failed, using backoff polling: " + t);
+            obs = null;
+        }
+        final long[] backoffMs = { 3000L, 6000L, 15000L, 30000L, 60000L };
         int n = 0;
-        while (!Thread.currentThread().isInterrupted()) {
-            LinkProperties lp = linkProperties(iface);
-            if (lp != null) return lp;
-            if (n++ % 20 == 0) Log.i(TAG, "waiting for the Kindle to configure " + iface + " (no DHCP from Android)");
-            try {
-                Thread.sleep(3000);
-            } catch (InterruptedException e) {
-                return null;
+        try {
+            while (!Thread.currentThread().isInterrupted()) {
+                changed.drainPermits();
+                LinkProperties lp = linkProperties(iface);
+                if (lp != null) return lp;
+                if (n == 0 || n % 20 == 0) Log.i(TAG, "waiting for the Kindle to configure " + iface + " (no DHCP from Android)");
+                long waitMs = backoffMs[Math.min(n, backoffMs.length - 1)];
+                n++;
+                try {
+                    if (changed.tryAcquire(waitMs, TimeUnit.MILLISECONDS)) n = 0;
+                } catch (InterruptedException e) {
+                    return null;
+                }
+            }
+        } finally {
+            if (obs != null) {
+                try { obs.stopWatching(); } catch (Throwable ignored) {}
             }
         }
         return null;

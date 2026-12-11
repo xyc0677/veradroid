@@ -250,7 +250,6 @@ compile_kick() { # 没有在跑就起一个工作进程（看门狗和 install �
         rm -rf $W/compile.lock; mkdir $W/compile.lock 2>/dev/null || return 0
     fi
     compile_worker </dev/null >>$LOG 2>&1 &
-    echo $! > $W/compile.pid
 }
 
 # 安装 / 卸载应用让路：dex2oat 跑着的时候 PackageManager 一直拿着安装锁（mInstallLock），这期间的安装（传书网页、商店、apps 文件夹）
@@ -451,7 +450,9 @@ compile_babysit_stop() { # 原因 包 日志
 # 编译失败只是应用继续用解释执行，总比让 lowmemorykiller 杀前台应用或让机器换页卡死好。
 compile_light_run() { [ "${CBS_MODE:-}" = verify-at-runtime ]; }
 compile_babysit() { # cmd 的 pid [包]
-    killed=; cbs_miss=; cbs_run=0; cbs_seen=0; cbs_wait=0; cbs_prev=$(cut -d. -f1 /proc/uptime)
+    killed=; cbs_miss=; cbs_run=0; cbs_seen=0; cbs_wait=0; cbs_reniced=" "
+    cbs_prev=$(cut -d. -f1 /proc/uptime)
+    cbs_has_io=0; command -v ionice >/dev/null 2>&1 && cbs_has_io=1
     # 没有能用代码的应用（compile_nocode，开始编之前判断：-f 一开始就把旧 odex 删了）：到了前台 / 起了进程也不停
     nocode=; [ -n "$2" ] && [ -f $W/compile.nocode_now ] && nocode=1
     while kill -0 "$1" 2>/dev/null; do
@@ -528,8 +529,10 @@ compile_babysit() { # cmd 的 pid [包]
             compile_match_pid "$p" "$2" || continue
             for tk in /proc/$p/task/*; do
                 tid=${tk##*/}
+                case "$cbs_reniced" in *" $tid "*) continue ;; esac
                 renice -n 19 -p "$tid" >/dev/null 2>&1
-                command -v ionice >/dev/null 2>&1 && ionice -c 3 -p "$tid" >/dev/null 2>&1
+                [ "$cbs_has_io" = 1 ] && ionice -c 3 -p "$tid" >/dev/null 2>&1
+                cbs_reniced="${cbs_reniced}${tid} "
             done
             if [ "$(mem_avail_mb)" -lt "${COMPILE_ABORT_MB:-40}" ] && [ -z "$killed" ]; then
                 t "compile: memory critically low ($(mem_avail_mb) MB available), aborting dex2oat $p"
@@ -584,6 +587,7 @@ compile_keep_divert() { # dir ext
 # 看守进程（cmd package compile 跑着时在后台）：每 0.2 秒看一次，新建的挪走、原来的放回；已经挪走过而 base.odex 没了（installd 失败
 # 时按路径删的）也马上放回。cmd 结束后按结果收尾（compile_keep_end）。
 compile_keep_guard() { # cmd 的 pid  oat 目录  输出文件
+    ckg_fast=50
     while kill -0 "$1" 2>/dev/null; do
         # 容器冻结（屏保、空闲冻结或回到 Kindle）时 installd/dex2oat 也已暂停：低频休眠，避免 5Hz 空转阻止深睡
         if [ -f $W/frozen ] || [ -f $W/saver_frozen ] || [ -f $W/idlefz ]; then
@@ -592,7 +596,13 @@ compile_keep_guard() { # cmd 的 pid  oat 目录  输出文件
         fi
         compile_keep_divert "$2" odex; compile_keep_divert "$2" art
         [ -f "$2/.vd-new.odex" ] && [ ! -f "$2/base.odex" ] && compile_keep_put "$2" odex
-        usleep 200000 2>/dev/null || sleep 1
+        # 初始 50 轮以 200ms 探测，随后降频至 2s
+        if [ "$ckg_fast" -gt 0 ]; then
+            ckg_fast=$((ckg_fast - 1))
+            usleep 200000 2>/dev/null || sleep 1
+        else
+            sleep 2
+        fi
     done
     compile_keep_end "$2" "$3"
 }
@@ -802,11 +812,14 @@ compile_one() { # pkg mode force
 # 以前是一整个 sleep 300（老机型 COMPILE_CHARGING_ONLY=1，没充电时每次等 5 分钟）：stop.sh 杀掉工作进程后这个 sleep 还活着，
 # 继承着写 $LOG 的输出，占着系统盘，回到 Kindle 后系统盘卸不掉（rl-pw4 模拟器）。
 compile_nap() { # 秒
-    cn_i=0
-    while [ $cn_i -lt "$1" ]; do
-        alive $W/pid && [ ! -f $W/compile.quit ] || return 1
-        sleep 5; cn_i=$((cn_i + 5))
-    done
+    if [ ! -f "$W/compile.wake" ] && [ "$1" -gt 0 ] 2>/dev/null; then
+        sleep "$1" &
+        _cn_pid=$!
+        [ ! -f "$W/compile.wake" ] || kill "$_cn_pid" 2>/dev/null
+        wait "$_cn_pid" 2>/dev/null
+        _cn_pid=
+    fi
+    [ ! -f "$W/compile.wake" ] || rm -f "$W/compile.wake"
     return 0
 }
 # system_server 刚起来（开机、或者被看门狗 / 崩溃软重启后）的头两分钟不开编：这时 ActivityManager 收尾要调
@@ -900,7 +913,10 @@ compile_lock_end() { # [reopen]：撤锁（CompileLock 看到文件没了自己�
     CLK=; CLK_FG=
 }
 compile_worker() {
-    cw_pid=$$; read -r cw_pid _ < /proc/self/stat 2>/dev/null || cw_pid=$(sh -c 'echo $PPID' 2>/dev/null || echo $$)
+    _cn_pid=
+    trap '[ -z "$_cn_pid" ] || kill "$_cn_pid" 2>/dev/null || true' USR1
+    trap '[ -z "$_cn_pid" ] || kill "$_cn_pid" 2>/dev/null; exit 0' TERM
+    cw_pid=$$; read -r cw_pid _ 2>/dev/null < /proc/self/stat || cw_pid=$(exec sh -c 'echo $PPID' 2>/dev/null)
     echo "$cw_pid" > $W/compile.pid
     trap 'compile_props_restore; [ "$(cat $W/compile.pid 2>/dev/null)" = "'"$cw_pid"'" ] && { rm -f $W/compile.pid $X/ctl/compile.lockui; rm -rf $W/compile.lock; }' EXIT
     compile_keep_cleanup

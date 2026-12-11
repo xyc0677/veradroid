@@ -2501,9 +2501,9 @@ public class ReaderActivity extends Activity {
             prefs().edit().putInt("size", textSize).putString("font", fontPath).putString("fontName", fontName)
                 .putFloat("line", lineSpacing).putInt("margin", marginDp).putInt("vmargin", vmarginDp).putInt("align", align)
                 .putFloat("para", paraSpacing).putInt("indent", indent).putBoolean("minimal", minimal).putBoolean("bold", fontWeight == 2).putInt("fontWeight", fontWeight).putInt("tapmode", tapMode)
-                .putInt("bg", bgMode).putString("bgimg", bgImg).putInt("reader_bg_alpha", bgAlpha).commit();
+                .putInt("bg", bgMode).putString("bgimg", bgImg).putInt("reader_bg_alpha", bgAlpha).apply();
             Store.prefs(this, "home").edit().putString("reader_font_path", fontPath)
-                .putString("reader_font_name", fontName).commit();
+                .putString("reader_font_name", fontName).apply();
         } catch (Throwable ignored) { }
     }
 

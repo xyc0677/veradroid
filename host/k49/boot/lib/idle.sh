@@ -58,6 +58,7 @@ idle_freeze() {
         [ -f $W/net.offline ] || net_resume
         return 1
     fi
+    type ksm_pause >/dev/null 2>&1 && ksm_pause
     net_pause
     type wifi_ps_restore >/dev/null 2>&1 && wifi_ps_restore
     _in_c=0; read -r _in_c < $W/idle.n 2>/dev/null || true
@@ -66,11 +67,16 @@ idle_freeze() {
 }
 idle_unfreeze() {   # 看门狗自己解冻（定时唤醒 / 条件不满足了）
     rm -f $W/idlefz
-    echo THAWED > $FZ/freezer.state 2>/dev/null
+    echo THAWED > $FZ/freezer.state 2>/dev/null && { type ksm_resume >/dev/null 2>&1 && ksm_resume; }
     [ -f $W/net.offline ] || net_resume
 }
 idle_tick() {
     [ -f $X/ctl/sleep ] && { rm -f $W/idlefz; return 0; }
+    # 触摸路径直接由 veradroid-input 解冻，下一轮看门狗恢复 KSM。
+    if [ -f "$W/ksm.paused" ] && [ ! -f "$W/idlefz" ] && [ ! -f "$W/frozen" ] &&
+       [ ! -f "$W/saver_frozen" ] && [ "$(freezer_state)" = THAWED ]; then
+        type ksm_resume >/dev/null 2>&1 && ksm_resume
+    fi
     n=${IDLE_FREEZE:-0}; case "$n" in ''|*[!0-9]*) n=0 ;; esac
     [ "$n" -gt 0 ] || [ -f $W/idlefz ] || [ -d $FZ/wd ] || return 0
     now=$(date +%s)
