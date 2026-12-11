@@ -985,6 +985,7 @@ public class HomeActivity extends Activity {
         stateViews[which] = Ui.text(this, "", 14, false);
         st.addView(stateViews[which]);
         box.addView(st);
+        statusRows[which] = st;
 
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
@@ -1116,6 +1117,17 @@ public class HomeActivity extends Activity {
         if (oneHand != null) homeRoot.addView(oneHand);
         homeRoot.addView(topChrome(TAB_HOME));
         homeRoot.addView(Ui.rule(this, 2, Color.BLACK));
+        // 刊头（日期 / 农历 / 每日一句 / 连续阅读印章）和今日小票：主页上半截不再只是空白里几个图标。prefs classic_deco=false 关掉
+        if (prefs.getBoolean("classic_deco", true) && oneHand == null) {
+            LinearLayout deco = new LinearLayout(this);
+            deco.setOrientation(LinearLayout.VERTICAL);
+            deco.setPadding(dp(14), dp(8), dp(14), 0);
+            deco.addView(new Deco.MastheadView(this), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tl.topMargin = dp(8);
+            deco.addView(new Deco.TodayStub(this), tl);
+            homeRoot.addView(deco);
+        }
 
         // 主页就是应用网格（原来上面的“继续阅读”去掉了：书都在“书库”里，点书直接接着读）
         PagedBox grid = new PagedBox(this);
@@ -1169,6 +1181,7 @@ public class HomeActivity extends Activity {
         if (b.builtin()) { items.add("打开"); acts.add(new Runnable() { @Override public void run() { Lib.openBuiltin(HomeActivity.this, b); } }); }
         items.add("用 KOReader 打开"); acts.add(new Runnable() { @Override public void run() { Lib.openKoreader(HomeActivity.this, b); } });
         items.add(b.percent >= 100 ? "标为未读完" : "标为已读"); acts.add(new Runnable() { @Override public void run() { Lib.markDone(HomeActivity.this, b, b.percent < 100); } });
+        items.add("加入 / 移出书单…"); acts.add(new Runnable() { @Override public void run() { shelfPicker(b); } });
         items.add("书籍信息"); acts.add(new Runnable() { @Override public void run() {
             new VeraDialog.Builder(HomeActivity.this).title(b.title)
                 .message((b.author != null && b.author.length() > 0 ? "作者：" + b.author + "\n" : "") + "格式：" + b.ext()
@@ -1192,6 +1205,39 @@ public class HomeActivity extends Activity {
         new VeraDialog.Builder(this).title(b.title).items(items.toArray(new String[0]), new VeraDialog.OnPick() {
             @Override public void onPick(int which) { acts.get(which).run(); }
         }).show();
+    }
+
+    /** 这本书在哪些书单里：点一个书单就加入 / 移出；最后一项新建书单（建好直接把这本书放进去）。 */
+    void shelfPicker(final Lib.Book b) {
+        final List<String> names = Lib.shelves(this);
+        String[] items = new String[names.size() + 1];
+        for (int i = 0; i < names.size(); i++) items[i] = (Lib.shelfBooks(this, names.get(i)).contains(b.path) ? "✓  " : "　  ") + names.get(i);
+        items[names.size()] = "＋ 新建书单";
+        new VeraDialog.Builder(this).title("《" + b.title + "》放进书单").items(items, new VeraDialog.OnPick() {
+            @Override public void onPick(int which) {
+                if (which < names.size()) {
+                    String n = names.get(which);
+                    boolean in = !Lib.shelfBooks(HomeActivity.this, n).contains(b.path);
+                    Lib.setInShelf(HomeActivity.this, n, b.path, in);
+                    VeraToast.show(HomeActivity.this, (in ? "已放进书单「" : "已移出书单「") + n + "」");
+                    return;
+                }
+                newShelfDialog(b);
+            }
+        }).negative("关闭", null).show();
+    }
+
+    void newShelfDialog(final Lib.Book b) {
+        final android.widget.EditText in = Ui.editText(this);
+        in.setSingleLine(true);
+        in.setHint("书单名，比如：想读、科幻、工作");
+        new VeraDialog.Builder(this).title("新建书单").view(in).negative("取消", null)
+            .positive("建立", new Runnable() { @Override public void run() {
+                String n = String.valueOf(in.getText()).trim();
+                if (!Lib.createShelf(HomeActivity.this, n)) { VeraToast.show(HomeActivity.this, n.length() == 0 ? "名字不能为空" : "已有同名书单或名字太长（最多 20 字）"); return; }
+                if (b != null) Lib.setInShelf(HomeActivity.this, n, b.path, true);
+                VeraToast.show(HomeActivity.this, b != null ? "已建立书单「" + n + "」并放进这本书" : "已建立书单「" + n + "」");
+            } }).show();
     }
 
     private void readerDefaultDialog() {
@@ -2170,10 +2216,11 @@ public class HomeActivity extends Activity {
     // ------------------------------------------------------------------ settings (Kindle 式：一页分类，每类一个子页面)
 
     /** 分类。tab = -1 是分类列表，0..N-1 是各个子页面。 */
-    private static final String[] CATS = { "Wi-Fi 与蓝牙", "显示与刷新", "手势", "应用与桌面", "手机管理", "设备与更新", "关于" };
-    private static final String[] CAT_HINT = { "联网、已保存的网络、蓝牙设备、DNS", "字体、屏保、刷新方式、翻页动画、残影", "边缘滑动、双指手势、四角长按、导航键",
-        "应用网格、壁纸、图标、面板、状态栏、输入法", "用手机或电脑浏览器传书、装应用、管文件和设置", "账号、系统更新、存储空间、日志、重启、卸载", "版本、内存、问题反馈" };
-    private static final Icons.Kind[] CAT_ICON = { Icons.Kind.WIFI, Icons.Kind.EYE, Icons.Kind.SWIPE, Icons.Kind.GRID, Icons.Kind.UPLOAD, Icons.Kind.SLIDERS, Icons.Kind.INFO };
+    // 设置分类：经典和方块两种风格用同一套名字（名字 + 一行“A · B · C”说明），见 BlocksHome 的设置首页
+    static final String[] CATS = { "网络与蓝牙", "显示与刷新", "手势与按键", "桌面与外观", "手机管理", "系统与更新", "关于" };
+    static final String[] CAT_HINT = { "Wi-Fi · 已保存的网络 · 蓝牙设备 · DNS", "刷新方式 · 字体 · 屏保 · 翻页动画 · 残影", "边缘滑动 · 双指手势 · 四角长按 · 导航键",
+        "应用网格 · 壁纸 · 图标 · 面板 · 状态栏 · 输入法", "手机 / 电脑浏览器传书 · 装应用 · 管文件", "账号 · 系统更新 · 存储空间 · 日志 · 重启 · 卸载", "版本 · 内存 · 问题反馈" };
+    static final Icons.Kind[] CAT_ICON = { Icons.Kind.WIFI, Icons.Kind.EYE, Icons.Kind.SWIPE, Icons.Kind.GRID, Icons.Kind.UPLOAD, Icons.Kind.SLIDERS, Icons.Kind.INFO };
     private static final int CAT_XFER = 4, CAT_ABOUT = 6;
 
     private void section(LinearLayout list, String title) {
@@ -2196,12 +2243,17 @@ public class HomeActivity extends Activity {
     }
 
     /** 主页 / 书库有自己的顶部信息，藏掉全局状态栏；设置各页（经典的设置、方块的设置页）在用户开着状态栏时照常显示（#151 #182）。 */
+    /**
+     * 状态栏统一（#205）：用户开着“状态栏”时，桌面所有页面（主页、书库、设置各页）都显示全局状态栏，桌面自己画的那一行
+     * 小字（经典的时间 / Wi-Fi / 电量，方块的名字 / 时间 / 电量）藏起来——到处都是同一条；关着时只有桌面自己那一行。
+     */
+    private final View[] statusRows = new View[2];
     void syncBar() {
-        boolean sub;
-        if (blocks != null && Blocks.on(this)) { int k = blocks.current(); sub = k >= 10 && k != BlocksHome.S_LIBRARY; }
-        else sub = inSettings;
-        StatusBarService.suppress(this, !sub || StatusBarService.hideOnSubPage(this));
+        boolean barOn = !StatusBarService.hideOnSubPage(this);
+        StatusBarService.suppress(this, !barOn);
         StatusBarService.refresh(this);
+        for (View r : statusRows) if (r != null) { int v = barOn ? View.GONE : View.VISIBLE; if (r.getVisibility() != v) r.setVisibility(v); }
+        if (blocks != null) blocks.ownStatus(!barOn);
     }
 
     private void showSettings() {

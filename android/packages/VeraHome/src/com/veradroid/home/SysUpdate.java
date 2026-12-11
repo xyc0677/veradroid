@@ -302,11 +302,12 @@ final class SysUpdate {
         } }, "sysupdate-check").start();
     }
 
-    /** 自动更新选了“只提醒”、宿主发现了新版本：回到桌面时弹一次（同一个版本点过“以后再说”就不再弹）。 */
+    /** 自动更新选了“只提醒”（或开着自动更新却一直没机会装）、宿主发现了新版本：回到桌面时弹一次（同一个版本点过“以后再说”就不再弹）。 */
     static void maybeNotify(final Activity a) {
         HostLink.init(a);
         final String v = st("update_available"), cur = current();
-        if (v.length() == 0 || cur == null || !newer(v, cur) || !"notify".equals(st("autoupdate"))) return;
+        // 自动更新开着时宿主也会写 update_available：用户一直待在 Android 里，新版本等了 24 小时还没机会装（#189）
+        if (v.length() == 0 || cur == null || !newer(v, cur) || "0".equals(st("autoupdate"))) return;
         final SharedPreferences p = Store.prefs(a, "home");
         if (v.equals(p.getString("sysupdate_later", ""))) return;
         if (!BUSY.compareAndSet(false, true)) return;

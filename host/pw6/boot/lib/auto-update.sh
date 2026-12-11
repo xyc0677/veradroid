@@ -257,6 +257,17 @@ while :; do
     # 不打断正在用的人：Android 在前台运行（没冻结）时，过半小时再看。冻结（回到 Kindle）或没在运行时才更新。
     P=$(cat /dev/shm/veradroid/pid 2>/dev/null)
     if [ -n "$P" ] && kill -0 "$P" 2>/dev/null && [ ! -f /dev/shm/veradroid/frozen ]; then
+        # 一直待在 Android 里（只息屏、从不回 Kindle）的人永远等不到这个时机（#189：KT6 从 12-07 起卡在旧版，每半小时查一次）。
+        # 同一个新版本等了 24 小时还没装上：改成和“只提醒”一样记下，桌面回到前台时弹出更新内容，让用户自己点“更新”
+        _aw_v=; _aw_t=; read -r _aw_v _aw_t < "$VD/update.wait" 2>/dev/null
+        _aw_now=$(date +%s)
+        if [ "$_aw_v" != "$new" ]; then
+            echo "$new $_aw_now" > "$VD/update.wait"
+        elif [ -n "$_aw_t" ] && [ $((_aw_now - _aw_t)) -ge 86400 ] 2>/dev/null && \
+             [ "$(sed -n 's/^version=//p' "$VD/update.available" 2>/dev/null)" != "$new" ]; then
+            printf 'version=%s\ncurrent=%s\ntime=%s\n' "$new" "$cur" "$_aw_now" > "$VD/update.available.tmp" && chmod 644 "$VD/update.available.tmp" && mv -f "$VD/update.available.tmp" "$VD/update.available"
+            echo "$(date) auto update: $cur -> $new waited 24h with Android in front: asking on the desktop" >> "$LOG"
+        fi
         sleep 1800
         continue
     fi

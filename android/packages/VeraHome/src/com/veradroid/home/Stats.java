@@ -366,7 +366,16 @@ final class Stats {
             }
         }
         e.apply();
+        if (cleanMs > 0) {
+            try {
+                Journal.addTime(c, cleanMs);
+                Journal.refreshSaver(c, false);   // 屏保用今日日票：读了一段就更新（最多 20 分钟一次）
+                long now = System.currentTimeMillis();
+                if (now - lastBadgeCheck > 5 * 60_000L) { lastBadgeCheck = now; Journal.check(c.getApplicationContext()); }
+            } catch (Throwable ignored) { }
+        }
     }
+    private static long lastBadgeCheck;
 
     private static String sanitizePkg(String pkg) {
         if (pkg == null) return "";
@@ -394,6 +403,7 @@ final class Stats {
     static void setSyncEnabled(Context c, boolean on) {
         p(c).edit().putBoolean("sync.enabled", on).apply();
         READ_MEMO.clear();
+        if (!on) Journal.clearOthers(c);   // 只看本机：别的设备的成就 / 读书票 / 日历不再算进来
     }
 
     static String syncStatusLine(Context c) {
@@ -779,6 +789,11 @@ final class Stats {
         e.putLong("sync.last_ok", System.currentTimeMillis());
         e.apply();
         READ_MEMO.clear();
+        // 阅读档案（成就、读书票、阅读日历）一起互通；它失败不影响统计这边的结果
+        if (!resetCloud) {
+            String je = Journal.syncBlocking(c, token, did);
+            if (je != null) Log.w(TAG, "journal sync: " + je);
+        }
         return null;
     }
 
@@ -804,7 +819,7 @@ final class Stats {
     }
 
     // ------------------------------------------------------------------ pruning
-    private static final String READER_PFX[] = { "p:", "t:", "s:", "c:", "o:", "e:", "ch:", "st:", "fl:", "r:", "bm:", "d:" };
+    private static final String READER_PFX[] = { "p:", "t:", "s:", "c:", "o:", "e:", "ch:", "st:", "fl:", "r:", "hr:", "bm:", "d:" };
 
     static void pruneAsync(final Context c) {
         final Context a = c.getApplicationContext() != null ? c.getApplicationContext() : c;

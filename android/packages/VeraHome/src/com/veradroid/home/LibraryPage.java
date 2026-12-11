@@ -209,7 +209,9 @@ final class LibraryPage {
 
     void render() {
         boolean list = view == 1 || searching;
-        List<Lib.Book> shown = Lib.sorted(sort, searching ? Lib.FILTER_ALL : filter, searching ? query : null);
+        String shelf = searching ? "" : Lib.activeShelf(a);
+        List<Lib.Book> shown = Lib.sorted(sort, searching ? Lib.FILTER_ALL : filter, searching ? query : null,
+            shelf.length() > 0 ? Lib.shelfBooks(a, shelf) : null);
         List<ResolveInfo> apps = searching && query.length() > 0 ? a.appsMatching(query) : new ArrayList<ResolveInfo>();
         int total = shown.size() + apps.size();
         int per = perPage(list);
@@ -219,7 +221,8 @@ final class LibraryPage {
         renderedSig = sig();
         renderedVersion = Lib.version();
 
-        filterBtn.setText("筛选：" + FILTERS[filter]);
+        String shelfNow = Lib.activeShelf(a);
+        filterBtn.setText(shelfNow.length() > 0 ? "书单：" + shelfNow : "筛选：" + FILTERS[filter]);
         sortBtn.setText("排序：" + SORTS[sort]);
         viewIcon.setKind(view == 0 ? Icons.Kind.LIST : Icons.Kind.GRID);
         String count = searching ? (query.length() == 0 ? "输入书名、作者或应用名" : "找到 " + total + " 项") : "共 " + shown.size() + " 本";
@@ -350,15 +353,48 @@ final class LibraryPage {
 
     // ------------------------------------------------------------------ menus
 
+    /** 筛选：全部 / 在读 / 未读 / 已读完，下面接着列出各个书单，最后是“新建书单 / 删除书单”。 */
     private void filterMenu() {
-        new VeraDialog.Builder(a).title("筛选").items(FILTERS, new VeraDialog.OnPick() {
+        final List<String> shelves = Lib.shelves(a);
+        final String cur = Lib.activeShelf(a);
+        List<String> items = new java.util.ArrayList<String>();
+        for (String f : FILTERS) items.add(f);
+        for (String s : shelves) items.add("书单：" + s + "（" + Lib.shelfBooks(a, s).size() + "）");
+        items.add("＋ 新建书单");
+        if (!shelves.isEmpty()) items.add("删除书单…");
+        int sel = cur.length() > 0 ? FILTERS.length + shelves.indexOf(cur) : filter;
+        new VeraDialog.Builder(a).title("筛选 / 书单").items(items.toArray(new String[0]), new VeraDialog.OnPick() {
             @Override public void onPick(int which) {
-                if (which == filter) return;
-                filter = which; page = 0;
-                prefs.edit().putInt("lib_filter", filter).apply();
+                if (which < FILTERS.length) {
+                    filter = which; page = 0;
+                    prefs.edit().putInt("lib_filter", filter).apply();
+                    Lib.setActiveShelf(a, "");
+                } else if (which < FILTERS.length + shelves.size()) {
+                    filter = Lib.FILTER_ALL; page = 0;
+                    prefs.edit().putInt("lib_filter", filter).apply();
+                    Lib.setActiveShelf(a, shelves.get(which - FILTERS.length));
+                } else if (which == FILTERS.length + shelves.size()) {
+                    a.newShelfDialog(null);
+                    return;
+                } else {
+                    deleteShelfMenu(shelves);
+                    return;
+                }
                 render();
             }
-        }).selected(filter).show();
+        }).selected(sel).show();
+    }
+
+    private void deleteShelfMenu(final List<String> shelves) {
+        new VeraDialog.Builder(a).title("删除哪个书单").items(shelves.toArray(new String[0]), new VeraDialog.OnPick() {
+            @Override public void onPick(final int which) {
+                final String n = shelves.get(which);
+                new VeraDialog.Builder(a).title("删除书单「" + n + "」？").message("只删书单，书本身不动。")
+                    .negative("取消", null).positive("删除", new Runnable() { @Override public void run() {
+                        Lib.deleteShelf(a, n); page = 0; render();
+                    } }).show();
+            }
+        }).negative("取消", null).show();
     }
 
     private void sortMenu() {

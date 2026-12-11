@@ -36,14 +36,21 @@ final class BlocksCards {
     private BlocksCards() { }
 
     static final String KEY = "blk_cards";
-    static final String DEFAULT = "continue,stats,recent";
-    static final String[] IDS = { "continue", "stats", "recent", "clock", "calendar", "weather", "poem", "apps" };
-    static final String[] NAMES = { "继续阅读", "阅读统计", "最近阅读", "时钟与日期", "日历", "天气", "每日诗词", "快捷应用" };
-    static final String[] EN = { "Continue", "Reading stats", "Recent", "Clock", "Calendar", "Weather", "Daily poem", "Quick apps" };
+    static final String DEFAULT = "masthead,continue,recent,today";
+    static final String[] IDS = { "masthead", "continue", "today", "stats", "recent", "clock", "calendar", "weather", "poem", "apps" };
+    static final String[] NAMES = { "刊头（日期 / 农历 / 每日一句）", "继续阅读", "今日小票", "阅读统计", "最近阅读", "时钟与日期", "日历", "天气", "每日诗词", "快捷应用" };
+    static final String[] EN = { "Masthead", "Continue", "Today", "Reading stats", "Recent", "Clock", "Calendar", "Weather", "Daily poem", "Quick apps" };
 
     static List<String> order(Context c) {
+        android.content.SharedPreferences sp = Store.prefs(c, "home");
         List<String> out = new ArrayList<String>();
-        for (String s : Store.prefs(c, "home").getString(KEY, DEFAULT).split(",")) if (s.trim().length() > 0 && !out.contains(s.trim())) out.add(s.trim());
+        for (String s : sp.getString(KEY, DEFAULT).split(",")) if (s.trim().length() > 0 && !out.contains(s.trim())) out.add(s.trim());
+        // 2.0.88 新加的刊头和今日小票：自己排过卡片的用户也补一次（刊头放最上，今日小票放最后）；之后删了就不再补
+        if (sp.contains(KEY) && !sp.getBoolean("deco_v1", false)) {
+            if (!out.contains("masthead")) out.add(0, "masthead");
+            if (!out.contains("today")) out.add("today");   // 放最后：前面几张一屏放得下时不把“最近阅读”挤到第二页
+            sp.edit().putString(KEY, TextUtils.join(",", out)).putBoolean("deco_v1", true).apply();
+        }
         return out;
     }
 

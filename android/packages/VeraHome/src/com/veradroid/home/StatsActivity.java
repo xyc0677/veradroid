@@ -87,6 +87,16 @@ public class StatsActivity extends Activity {
         section("阅读总览（含第三方阅读应用）", Stats.readingLines(this));
         section("按应用统计", Stats.appLines(this));
 
+        list.addView(Blocks.sectionTitle(this, "阅读档案", 22));
+        TextView jt = Ui.text(this, "连续阅读 " + Journal.streak(this) + " 天 · 读书票 " + Journal.finishedCount(this) + " 张 · 成就 "
+            + Journal.unlockedCount(this) + "/" + Journal.badgeTotal() + "　›", 16, false);
+        jt.setPadding(0, dp(8), 0, dp(8));
+        jt.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+            startActivity(new android.content.Intent(StatsActivity.this, JournalActivity.class));
+        } });
+        list.addView(jt);
+        list.addView(Blocks.sep(this));
+
         list.addView(Blocks.sectionTitle(this, "多设备互通与管理", 22));
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);

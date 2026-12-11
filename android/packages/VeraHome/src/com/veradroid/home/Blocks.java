@@ -124,38 +124,50 @@ final class Blocks {
 
     /** 外框线宽：屏幕越密越粗一点（PW6 上 3 像素）。 */
     static int stroke(Context c) { return Math.max(2, Math.round(c.getResources().getDisplayMetrics().density * 1.5f)); }
-    /** 硬投影的宽度：框的右边和下边多一条实心黑边，看起来是“压”在纸上的方块。 */
-    static int shade(Context c) { return Math.max(3, dp(c, 3)); }
+    /**
+     * 投影宽度。2.0.89 起方块风格改成“现代简约”：圆角细框，不再画右下方的实心黑投影，所以是 0
+     * （以前给投影留位置的布局都是“+ shade”，归零以后自然收回去）。
+     */
+    static int shade(Context c) { return 0; }
+    /** 卡片圆角半径。 */
+    static int radius(Context c) { return dp(c, 10); }
 
     /**
      * 方块风格的主框：直角黑框 + 右下方实心投影（不是灰色渐变，墨水屏上是纯黑），可选一圈内框（双线）。
      * 框画在 [0, w-投影) × [0, h-投影)，投影在右边和下边；放内容的控件要在右边和下边多留出投影的宽度（见 {@link #framePad}）。
      */
     static final class Frame extends android.graphics.drawable.Drawable {
-        private final Paint p = new Paint();
-        private final int st, sh, inner;
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int st, sh, inner, rad;
         private final boolean filled;
+        private final android.graphics.RectF rf = new android.graphics.RectF();
+        private final android.graphics.Path clip = new android.graphics.Path();
         Frame(Context c, boolean shadow, boolean dbl, boolean filled) {
-            st = stroke(c); sh = shadow ? shade(c) : 0; inner = dbl ? dp(c, 4) : 0; this.filled = filled;
-            p.setAntiAlias(false);
+            st = stroke(c); sh = 0; inner = dbl ? dp(c, 4) : 0; this.filled = filled;
+            rad = radius(c);
         }
         @Override public void draw(Canvas c) {
             android.graphics.Rect b = getBounds();
-            int l = b.left, t = b.top, r = b.right - sh, bt = b.bottom - sh;
-            p.setColor(Color.BLACK);
-            p.setStyle(Paint.Style.FILL);
-            if (sh > 0) { c.drawRect(l + sh, bt, b.right, b.bottom, p); c.drawRect(r, t + sh, b.right, bt, p); }
-            if (filled) c.drawRect(l, t, r, bt, p);
-            else {
-                fillWhite(c, l, t, r, bt, p); p.setColor(Color.BLACK);
-                c.drawRect(l, t, r, t + st, p); c.drawRect(l, bt - st, r, bt, p);
-                c.drawRect(l, t, l + st, bt, p); c.drawRect(r - st, t, r, bt, p);
-                if (inner > 0) {
-                    int i = inner, w1 = Math.max(1, st / 2);
-                    c.drawRect(l + i, t + i, r - i, t + i + w1, p); c.drawRect(l + i, bt - i - w1, r - i, bt - i, p);
-                    c.drawRect(l + i, t + i, l + i + w1, bt - i, p); c.drawRect(r - i - w1, t + i, r - i, bt - i, p);
-                }
+            float half = st / 2f;
+            rf.set(b.left + half, b.top + half, b.right - half, b.bottom - half);
+            if (filled) {
+                p.setStyle(Paint.Style.FILL); p.setColor(Color.BLACK);
+                c.drawRoundRect(rf, rad, rad, p);
+                return;
             }
+            // 白底（有壁纸时按“卡片遮盖”画纱窗）裁成圆角
+            clip.reset(); clip.addRoundRect(rf, rad, rad, android.graphics.Path.Direction.CW);
+            c.save(); c.clipPath(clip);
+            fillWhite(c, b.left, b.top, b.right, b.bottom, p);
+            c.restore();
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(st); p.setColor(Color.BLACK);
+            c.drawRoundRect(rf, rad, rad, p);
+            if (inner > 0) {   // “双线框”：里面一圈浅灰细线，只是一点层次
+                p.setStrokeWidth(Math.max(1, st / 2)); p.setColor(Color.rgb(170, 170, 170));
+                android.graphics.RectF in = new android.graphics.RectF(rf.left + inner, rf.top + inner, rf.right - inner, rf.bottom - inner);
+                c.drawRoundRect(in, Math.max(2, rad - inner), Math.max(2, rad - inner), p);
+            }
+            p.setStyle(Paint.Style.FILL);
         }
         /**
          * 分页把这个框切成两半时补的那条边（PageScrollView）：y 是切口（画布坐标），l / r 是框的左右（r 含投影）。
@@ -246,7 +258,7 @@ final class Blocks {
     static TextView cap(Context c, String en) {
         TextView t = Ui.text(c, en == null ? "" : en.toUpperCase(Locale.US), 10, true);
         t.setTag(CAP_TAG);
-        t.setLetterSpacing(0.08f);
+        t.setLetterSpacing(0.12f);   // 现代简约：英文小字无衬线、字距略开
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
         if (en == null || !caps(c)) t.setVisibility(View.GONE);
@@ -266,32 +278,46 @@ final class Blocks {
     }
 
     /** 黑底白字的分组标题条。 */
+    /**
+     * 分组标题（现代简约）：左对齐粗体字，下面一道细黑线，不再是整条黑底反白。
+     * 用一个带底线的背景画（BottomRule），所以还是一个 TextView，调用方的布局参数不用改。
+     */
     static TextView header(Context c, String zh) {
         TextView t = Ui.text(c, zh, 15, true);
-        t.setTextColor(Color.WHITE);
-        t.setBackgroundColor(Color.BLACK);
-        t.setGravity(Gravity.CENTER);
-        t.setPadding(0, dp(c, 5), 0, dp(c, 5));
+        t.setTextColor(Color.BLACK);
+        t.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+        t.setLetterSpacing(0.04f);
+        t.setPadding(dp(c, 2), dp(c, 8), 0, dp(c, 7));
+        t.setBackground(new BottomRule(Math.max(2, stroke(c))));
         return t;
     }
-
     static View header(Context c, Icons.Kind icon, String zh) {
         if (icon == null) return header(c, zh);
         LinearLayout bar = new LinearLayout(c);
         bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER);
-        bar.setBackgroundColor(Color.BLACK);
-        bar.setPadding(dp(c, 10), dp(c, 6), dp(c, 10), dp(c, 6));
+        bar.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+        bar.setBackground(new BottomRule(Math.max(2, stroke(c))));
+        bar.setPadding(dp(c, 2), dp(c, 8), dp(c, 2), dp(c, 7));
         Icons.IconView iv = new Icons.IconView(c, icon);
-        iv.setInverted(true);
-        LinearLayout.LayoutParams ilp = lp(dp(c, 16), dp(c, 16));
-        ilp.rightMargin = dp(c, 6);
+        LinearLayout.LayoutParams ilp = lp(dp(c, 18), dp(c, 18));
+        ilp.rightMargin = dp(c, 8);
         bar.addView(iv, ilp);
         TextView t = Ui.text(c, zh, 15, true);
-        t.setTextColor(Color.WHITE);
-        t.setGravity(Gravity.CENTER);
+        t.setTextColor(Color.BLACK);
+        t.setLetterSpacing(0.04f);
         bar.addView(t);
         return bar;
+    }
+
+    /** 只在底边画一道线的背景（分组标题用）。 */
+    static final class BottomRule extends android.graphics.drawable.Drawable {
+        private final Paint p = new Paint();
+        private final int w;
+        BottomRule(int w) { this.w = w; p.setColor(Color.BLACK); }
+        @Override public void draw(Canvas c) { android.graphics.Rect r = getBounds(); c.drawRect(r.left, r.bottom - w, r.right, r.bottom, p); }
+        @Override public void setAlpha(int a) { }
+        @Override public void setColorFilter(android.graphics.ColorFilter f) { }
+        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
     }
 
     /** 竖排的卡片：2 像素直角黑框。 */

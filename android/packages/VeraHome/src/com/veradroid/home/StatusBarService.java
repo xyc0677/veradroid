@@ -80,6 +80,8 @@ public class StatusBarService extends Service {
     public static void stop(Context c) { c.stopService(new Intent(c, StatusBarService.class)); }
     public static synchronized void setSuppressed(boolean v) { legacySuppressed = v; }
     /** 按页面持有者抑止状态栏：避免半屏/透明弹窗或页面切换时互相冲掉抑止态。 */
+    /** 下拉面板（经典 / 方块）打开期间的抑止持有者。 */
+    static final Object PANEL_OWNER_TOKEN = new Object();
     public static synchronized void suppress(Object owner, boolean v) {
         if (owner == null) { legacySuppressed = v; return; }
         if (v) suppressors.add(owner);

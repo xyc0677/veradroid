@@ -59,7 +59,7 @@ final class Lib {
         long recent() { return Math.max(lastRead, mtime); }
         boolean builtin() {
             String n = path.toLowerCase(Locale.US);
-            return n.endsWith(".txt") || n.endsWith(".epub") || n.endsWith(".pdf") || Mobi.isMobi(n);
+            return n.endsWith(".txt") || n.endsWith(".epub") || n.endsWith(".pdf") || Mobi.isMobi(n) || Docs.isDoc(n);
         }
     }
 
@@ -151,6 +151,11 @@ final class Lib {
         }
         e.apply();
         b.done = done;
+        // 阅读档案：标为已读 = 读完了（第一次发读书票）；取消已读只去掉读完日，票留着
+        try {
+            if (done) { if (Journal.finish(c, b.path, b.title, b.author, "") > 0) Journal.check(c.getApplicationContext()); }
+            else Journal.unfinish(c, b.path, b.title, b.author);
+        } catch (Throwable ignored) { }
         if (done) b.percent = 100; else refreshProgress(c);
         changed(true);
     }
@@ -200,9 +205,11 @@ final class Lib {
         File parent = f.getParentFile();
         if (parent == null) return false;
         String p = parent.getAbsolutePath();
-        return p.equals(Transfer.BOOKS) || p.equals("/data/media/0/Download")
-            || p.equals("/data/media/0/KindleBooks")
-            || p.equals(Transfer.KINDLE) || p.equals(Transfer.KINDLE + "/Downloads");
+        for (String root : new String[] { Transfer.BOOKS, "/data/media/0/Download", "/data/media/0/KindleBooks", Transfer.KINDLE }) {
+            if (p.equals(root)) return true;
+            if (p.startsWith(root + "/") && p.substring(root.length() + 1).split("/").length < SCAN_DEPTH) return true;   // 子文件夹（扫描同样深）
+        }
+        return false;
     }
 
     // ------------------------------------------------------------------ scan (background)
@@ -218,6 +225,22 @@ final class Lib {
             return;
         }
         scanOnMain(app, minAgeMs);
+    }
+
+    /** 书库目录里的文件，往下最多 SCAN_DEPTH 层。跳过隐藏目录、KOReader 的 .sdr、词典和系统目录。 */
+    static final int SCAN_DEPTH = 3;
+    private static void walk(File dir, int depth, List<File> out, int[] budget) {
+        File[] fs = dir.listFiles();
+        if (fs == null) return;
+        for (File f : fs) {
+            if (budget[0] <= 0) return;
+            String n = f.getName();
+            if (f.isDirectory()) {
+                if (depth + 1 >= SCAN_DEPTH || n.startsWith(".") || n.endsWith(".sdr") || n.equalsIgnoreCase("dictionaries")
+                    || n.equals("Android") || n.equals("LOST.DIR") || n.equalsIgnoreCase("fonts")) continue;
+                walk(f, depth + 1, out, budget);
+            } else if (isBook(n)) { out.add(f); budget[0]--; }
+        }
     }
 
     private static void scanOnMain(final Context app, long minAgeMs) {
@@ -242,7 +265,9 @@ final class Lib {
                                         new File("/data/media/0/KindleBooks"),
                                         new File(Transfer.KINDLE), new File(Transfer.KINDLE + "/Downloads") };
                         List<File[]> lists = new ArrayList<File[]>();
-                        for (File dir : dirs) lists.add(dir.listFiles());
+                        // 子文件夹也扫（最多 3 层、5000 个文件）：按作者 / 系列放进文件夹的书以前进不了书库
+                        int[] budget = { 5000 };
+                        for (File dir : dirs) { List<File> acc = new ArrayList<File>(); walk(dir, 0, acc, budget); lists.add(acc.toArray(new File[0])); }
                         lists.add(history(app));   // 在“文件”里从别的文件夹打开读过的书也算书库里的书（不然“最近阅读”永远没有它）
                         for (File[] fs : lists) {
                             if (fs == null) continue;
@@ -365,6 +390,76 @@ final class Lib {
     }
 
     // ------------------------------------------------------------------ views of the list
+
+    // ------------------------------------------------------------------ 书单（用户自己把书分组，像收藏夹）
+
+    /** prefs "shelf"：names = 书单名（换行分隔，按建立顺序）；s.<名字> = 这个书单里的书路径（换行分隔）。 */
+    static List<String> shelves(Context c) {
+        List<String> out = new ArrayList<String>();
+        for (String n : Store.prefs(c, "shelf").getString("names", "").split("\n")) if (n.trim().length() > 0) out.add(n);
+        return out;
+    }
+    static java.util.Set<String> shelfBooks(Context c, String name) {
+        java.util.Set<String> out = new java.util.LinkedHashSet<String>();
+        if (name == null || name.length() == 0) return out;
+        for (String p : Store.prefs(c, "shelf").getString("s." + name, "").split("\n")) if (p.length() > 0) out.add(p);
+        return out;
+    }
+    static boolean createShelf(Context c, String name) {
+        name = name == null ? "" : name.replace('\n', ' ').trim();
+        if (name.length() == 0 || name.length() > 20) return false;
+        List<String> all = shelves(c);
+        if (all.contains(name)) return false;
+        all.add(name);
+        Store.prefs(c, "shelf").edit().putString("names", join(all)).apply();
+        version++;
+        return true;
+    }
+    static void deleteShelf(Context c, String name) {
+        List<String> all = shelves(c);
+        all.remove(name);
+        Store.prefs(c, "shelf").edit().putString("names", join(all)).remove("s." + name).apply();
+        if (name.equals(activeShelf(c))) setActiveShelf(c, "");
+        version++;
+        changed(true);
+    }
+    static void setInShelf(Context c, String name, String path, boolean in) {
+        java.util.Set<String> s = shelfBooks(c, name);
+        if (in) s.add(path); else s.remove(path);
+        Store.prefs(c, "shelf").edit().putString("s." + name, join(new ArrayList<String>(s))).apply();
+        version++;
+        changed(true);
+    }
+    /** 书改名 / 挪了位置：书单里的路径跟着换。 */
+    static void moveInShelves(Context c, String from, String to) {
+        for (String n : shelves(c)) {
+            java.util.Set<String> s = shelfBooks(c, n);
+            if (s.remove(from)) { s.add(to); Store.prefs(c, "shelf").edit().putString("s." + n, join(new ArrayList<String>(s))).apply(); }
+        }
+    }
+    /** 书库当前只看哪个书单（空 = 不限）。经典书库的“筛选”和方块书库的书单栏共用。 */
+    static String activeShelf(Context c) {
+        String n = Store.prefs(c, "shelf").getString("active", "");
+        return n.length() > 0 && shelves(c).contains(n) ? n : "";
+    }
+    static void setActiveShelf(Context c, String name) {
+        Store.prefs(c, "shelf").edit().putString("active", name == null ? "" : name).apply();
+        version++;
+    }
+    private static String join(List<String> l) {
+        StringBuilder b = new StringBuilder();
+        for (String s : l) { if (b.length() > 0) b.append('\n'); b.append(s); }
+        return b.toString();
+    }
+
+    /** 按书单筛（only = null 不限）。 */
+    static List<Book> sorted(final int sort, int filter, String query, java.util.Set<String> only) {
+        List<Book> all = sorted(sort, filter, query);
+        if (only == null) return all;
+        List<Book> out = new ArrayList<Book>();
+        for (Book b : all) if (only.contains(b.path)) out.add(b);
+        return out;
+    }
 
     static List<Book> sorted(final int sort, int filter, String query) {
         List<Book> out = new ArrayList<Book>();
@@ -626,6 +721,7 @@ final class Lib {
     static boolean delete(Context c, Book b) {
         if (!b.file.delete()) return false;
         purgeReaderState(c, b.path);
+        BookNotes.purge(c, b.path);
         books.remove(b);
         known.remove(b.path);
         covers.remove(b.path);
@@ -644,7 +740,8 @@ final class Lib {
         if (s.contains("_crash_") || s.startsWith("kppmainapp")) return false;
         return s.endsWith(".epub") || s.endsWith(".pdf") || s.endsWith(".txt")
             || s.endsWith(".mobi") || s.endsWith(".azw3") || s.endsWith(".azw")
-            || s.endsWith(".kfx") || s.endsWith(".prc");
+            || s.endsWith(".kfx") || s.endsWith(".prc")
+            || s.endsWith(".fb2") || s.endsWith(".md") || s.endsWith(".markdown");   // HTML 不进书库（下载目录里常有存下来的网页），在“文件”里点开仍用内置阅读器
     }
 
     static String base(String n) {

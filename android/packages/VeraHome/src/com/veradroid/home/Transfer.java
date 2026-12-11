@@ -621,6 +621,7 @@ final class Transfer {
             String origPath = new File(dir, name).getAbsolutePath();
             String canonPath = f.getAbsolutePath();
             Lib.purgeReaderState(ctx, origPath);
+            BookNotes.purge(ctx, origPath);
             if (!canonPath.equals(origPath)) Lib.purgeReaderState(ctx, canonPath);
             Lib.scan(ctx, 0);
         }

@@ -456,7 +456,7 @@ public class ReaderActivity extends Activity {
                     } else {
                         Chapter c = new Chapter();
                         c.title = f.getName();
-                        c.text = readText(f).replace(Epub.IMG, ' ');   // 同长度替换：存下的位置不变；IMG 只表示 EPUB 插图
+                        c.text = Docs.convert(f.getName(), readText(f)).replace(Epub.IMG, ' ');   // HTML / Markdown / FB2 先转成纯文字；IMG 只表示 EPUB 插图
                         if (c.text.trim().length() == 0) throw new Exception("这是一个空文件");
                         all = new ArrayList<Chapter>();
                         all.add(c);
@@ -561,11 +561,19 @@ public class ReaderActivity extends Activity {
         return progress.length() == 0 ? st : progress + "  ·  " + st;
     }
 
+    // 电量：翻页时 60 秒内复用上次读到的（以前每翻一页都 registerReceiver 一次，跨进程调用）
+    private Intent batCache;
+    private long batAt;
     private String footStatus() {
         int pct = -1;
         boolean charging = false;
         try {
-            Intent bi = registerReceiver(null, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            long nowUp = SystemClock.uptimeMillis();
+            if (batCache == null || nowUp - batAt > 60_000L) {
+                batCache = registerReceiver(null, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                batAt = nowUp;
+            }
+            Intent bi = batCache;
             if (bi != null) {
                 int lv = bi.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1);
                 int sc = bi.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100);
@@ -671,6 +679,7 @@ public class ReaderActivity extends Activity {
         }
         if (readPendingMs >= 60_000L || readPendingPages >= 5) {
             Stats.addReading(this, readPendingMs, readPendingPages, Stats.BUILTIN_PKG);
+            Journal.addBook(this, path, bookTitle, "", readPendingMs, readPendingPages);
             readPendingMs = 0;
             readPendingPages = 0;
         }
@@ -1116,6 +1125,8 @@ public class ReaderActivity extends Activity {
         final List<String> bms = bookmarks();
         if (!bms.isEmpty() && (!isPdf || total > 0)) { items.add("书签（" + bms.size() + " 个）"); acts.add(new Runnable() { @Override public void run() { bookmarkDialog(); } }); }
         if (!isPdf) {
+            items.add("在书中搜索…");
+            acts.add(new Runnable() { @Override public void run() { searchDialog(); } });
             items.add("笔记 / 高亮（" + bookNotes.size() + " 条）");
             acts.add(new Runnable() { @Override public void run() { notesDialog(); } });
             items.add(highlightMode ? "关闭划词高亮模式" : "开启划词高亮模式（点按即高亮）");
@@ -1373,6 +1384,72 @@ public class ReaderActivity extends Activity {
     }
 
     /** 跳到书里另一处，记下现在这一页：左下角出一个“返回”，点了回来。 */
+    // ------------------------------------------------------------------ 书内搜索
+
+    private String lastQuery = "";
+
+    /** 书内全文搜索：输入关键词，在整本书的文字里找（最多 200 处），列出“第几页 · 前后文”，点一条跳过去（可“返回”）。 */
+    private void searchDialog() {
+        if (isPdf) { VeraToast.show(this, "PDF 暂不支持搜索"); return; }
+        if (chapters.isEmpty()) { VeraToast.show(this, "还在读这本书，稍等一下再搜"); return; }
+        final android.widget.EditText in = Ui.editText(this);
+        in.setSingleLine(true);
+        in.setHint("要找的字词");
+        in.setText(lastQuery);
+        in.setSelection(lastQuery.length());
+        new VeraDialog.Builder(this).title("在书中搜索").view(in)
+            .negative("取消", null)
+            .positive("搜索", new Runnable() { @Override public void run() {
+                String q = String.valueOf(in.getText()).trim();
+                if (q.length() == 0) return;
+                lastQuery = q;
+                runSearch(q);
+            } }).show();
+    }
+
+    private void runSearch(final String q) {
+        final List<Chapter> snap = new ArrayList<Chapter>(chapters);
+        VeraToast.show(this, "正在搜索…");
+        new Thread(new Runnable() { @Override public void run() {
+            final List<int[]> hits = new ArrayList<int[]>();
+            final List<String> labels = new ArrayList<String>();
+            String ql = q.toLowerCase(Locale.ROOT);
+            outer:
+            for (int ci = 0; ci < snap.size(); ci++) {
+                String t = snap.get(ci).text;
+                if (t == null) continue;
+                String tl = t.toLowerCase(Locale.ROOT);
+                int from = 0;
+                while (true) {
+                    int at = tl.indexOf(ql, from);
+                    if (at < 0) break;
+                    hits.add(new int[] { ci, at });
+                    int a = Math.max(0, at - 12), b = Math.min(t.length(), at + q.length() + 18);
+                    String snip = (a > 0 ? "…" : "") + t.substring(a, b).replace('\n', ' ').trim() + (b < t.length() ? "…" : "");
+                    labels.add(snip);
+                    if (hits.size() >= 200) break outer;
+                    from = at + Math.max(1, q.length());
+                }
+            }
+            ui.post(new Runnable() { @Override public void run() {
+                if (isFinishing() || destroyed) return;
+                if (hits.isEmpty()) { VeraToast.show(ReaderActivity.this, "书里没有找到“" + q + "”"); return; }
+                String[] names = new String[hits.size()];
+                for (int i = 0; i < names.length; i++) {
+                    int[] h = hits.get(i);
+                    String where = pages.isEmpty() ? "" : "第 " + (pageAt(h[0], h[1]) + 1) + " 页 · ";
+                    names[i] = where + labels.get(i);
+                }
+                new VeraDialog.Builder(ReaderActivity.this).title("“" + q + "”  共 " + hits.size() + (hits.size() >= 200 ? "+" : "") + " 处")
+                    .items(names, new VeraDialog.OnPick() { @Override public void onPick(int which) {
+                        int[] h = hits.get(which);
+                        jumpTo(h[0], h[1]);
+                    } })
+                    .negative("关闭", null).show();
+            } });
+        } }, "reader-search").start();
+    }
+
     private void jumpTo(int ci, int off) {
         if (ci < 0) return;
         if (pages.isEmpty()) { VeraToast.show(this, "还在分页，稍等一下再点"); return; }
@@ -1712,6 +1789,39 @@ public class ReaderActivity extends Activity {
         refreshPageHighlights();
     }
 
+    /**
+     * 读到最后一页：第一次读完这本书时发一张读书票（Journal.finish）。只翻到末尾看一眼的不算：这本书在内置阅读器里
+     * 至少读过 10 分钟（加上这一次还没记账的时间）。
+     */
+    private boolean finishChecked = false;
+    private void maybeFinished() {
+        if (finishChecked || path == null) return;
+        long ms = Journal.bookMs(this, path, bookTitle, "") + readPendingMs;
+        if (ms < 10 * 60_000L) return;
+        finishChecked = true;
+        if (readPendingMs > 0 || readPendingPages > 0) {   // 先把这一段记上，票上的时长才是全的
+            Stats.addReading(this, readPendingMs, readPendingPages, Stats.BUILTIN_PKG);
+            Journal.addBook(this, path, bookTitle, "", readPendingMs, readPendingPages);
+            readPendingMs = 0; readPendingPages = 0;
+        }
+        String quote = bookNotes.isEmpty() ? "" : bookNotes.get(0).text;
+        final int no = Journal.finish(this, path, bookTitle, "", quote);
+        if (no <= 0) return;
+        prefs().edit().putBoolean("d:" + path, true).apply();
+        Journal.check(getApplicationContext());
+        ui.postDelayed(new Runnable() { @Override public void run() {
+            if (isFinishing() || destroyed) return;
+            new VeraDialog.Builder(ReaderActivity.this)
+                .title("读完了")
+                .message("《" + (bookTitle.length() > 0 ? bookTitle : new File(path).getName()) + "》读完了，这是你的第 " + no + " 张读书票。")
+                .negative("好", null)
+                .positive("看看读书票", new Runnable() { @Override public void run() {
+                    startActivity(new android.content.Intent(ReaderActivity.this, JournalActivity.class).putExtra("ticket", no));
+                } })
+                .show();
+        } }, 600);
+    }
+
     private void deleteHighlight(BookNotes.Entry e) {
         bookNotes.remove(e);
         persistBookNotes(false);
@@ -1720,6 +1830,7 @@ public class ReaderActivity extends Activity {
 
     private void persistBookNotes(boolean toastExport) {
         BookNotes.save(this, path, bookNotes);
+        Journal.setNotes(this, path, bookTitle, "", bookNotes.size());
         File md = BookNotes.exportMarkdown(bookTitle.length() > 0 ? bookTitle : new File(path).getName(), bookNotes);
         if (toastExport) {
             if (md != null) VeraToast.show(this, "已导出：" + md.getAbsolutePath());
@@ -2266,6 +2377,8 @@ public class ReaderActivity extends Activity {
                 }
                 return;
             }
+            if (page >= total - 1 && total > 1) maybeFinished();
+            Journal.notePage(this, path, bookTitle, page + 1, total);   // 周票：这一天读到第几页
             SharedPreferences.Editor e = prefs().edit().putInt("p:" + path, page).putInt("t:" + path, total)
                  .putInt("s:" + path, textSize);       // p: / t: 还给图书馆算百分比
             e.putLong("r:" + path, System.currentTimeMillis()).remove("hr:" + path);   // 上次阅读时间：书库“最近”排序用
@@ -2315,6 +2428,7 @@ public class ReaderActivity extends Activity {
         }
         if (readPendingMs > 0 || readPendingPages > 0) {
             Stats.addReading(this, readPendingMs, readPendingPages, Stats.BUILTIN_PKG);
+            Journal.addBook(this, path, bookTitle, "", readPendingMs, readPendingPages);
         }
         readAnchorUp = 0;
         readAnchorWall = 0;
@@ -3126,11 +3240,15 @@ public class ReaderActivity extends Activity {
         if (hasToc) { segLabels.add("目录（" + toc.size() + "）"); segKinds.add(0); }
         segLabels.add("书签（" + bms.size() + "）"); segKinds.add(1);
         if (hasNotesTab) { segLabels.add("笔记（" + bookNotes.size() + "）"); segKinds.add(2); }
+        if (!isPdf) { segLabels.add("搜索"); segKinds.add(3); }
         int segIdx = segKinds.indexOf(tocSeg);
         if (segIdx < 0) { segIdx = 0; tocSeg = segKinds.get(0); }
         if (segLabels.size() > 1) {
             sheetBox.addView(new Blocks.SegBar(this, segLabels.toArray(new String[0]), segIdx,
-                new Blocks.SegBar.Listener() { @Override public void onPick(int k) { tocSeg = segKinds.get(k); sheetToc(-1); } }), Blocks.match());
+                new Blocks.SegBar.Listener() { @Override public void onPick(int k) {
+                    if (segKinds.get(k) == 3) { searchDialog(); return; }   // 搜索：弹输入框，不换分栏
+                    tocSeg = segKinds.get(k); sheetToc(-1);
+                } }), Blocks.match());
         }
         final List<String> names = new ArrayList<String>();
         final List<Integer> targets = new ArrayList<Integer>();

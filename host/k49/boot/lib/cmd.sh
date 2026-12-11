@@ -588,7 +588,7 @@ cmd_listen() {
         hostsvc_kick)
             case "$a" in
                 act.panel|act.home|act.switch|act.appopt|act.back)
-                    ( vd_timeout 8 adb_sh 'am startservice com.veradroid.home/.HostService' >/dev/null 2>&1 || true
+                    ( adb_sh_t 8 'am startservice com.veradroid.home/.HostService' >/dev/null 2>&1 || true
                       usleep 250000 2>/dev/null || sleep 1
                       [ -e "$X/ctl/$a" ] && : > "$X/ctl/.$a.rk.$$" && mv -f "$X/ctl/.$a.rk.$$" "$X/ctl/$a" 2>/dev/null || true ) </dev/null >/dev/null 2>&1 3>&- & ;;
             esac ;;

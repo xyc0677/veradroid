@@ -569,7 +569,8 @@ Kindle 休眠时，VeraDroid 显示这里的图片。在 Android 的 设置 → 
 # 包里自带的文件名记在 state/bundled.<文件夹>（整包安装时写）：带过去时跳过旧包自带的（新包有自己的那份；新包去掉的也不复活）。
 # 目标里已有同名文件的不动（包里有的以包为准）。这一段在 bootstrap*.sh 和各机型 boot/lib/tidy.sh 里是同一份
 # （tests/user-files-test.sh 核对）。set -eu 下不能失败。
-VD_USER_DIRS="fonts screensaver apps kindle-crash webview-alt"   # webview-alt：用户打开“新网页内核”时下载的包（container.sh webview_dl），升级时带过去不用重下
+VD_USER_DIRS="fonts screensaver apps kindle-crash webview-alt covers"   # covers：书库入口的自定义封面（#166；漏了它，2.0.87 / 2.10.83 升级把用户的封面丢了，#203 #204）
+#   # webview-alt：用户打开“新网页内核”时下载的包（container.sh webview_dl），升级时带过去不用重下
 # vd_user_carry 从 到 "文件夹…" [mv]：$1/<d>/ 下（含子文件夹）用户的文件拷进 $2/<d>/；mv=mv 时挪过去（同一个盘，卸载留下的那份）。
 # 同一个文件系统上先试硬链接（不多占地方，host.bak 里的那份照样能回退），不行再拷。输出带过去的文件数。
 vd_user_carry() {
@@ -3428,6 +3429,13 @@ if [ ! -f "$VD_STATE/user-carry.v1" ]; then
     uc_old=$(ls -dt "$SYS"/host.bak.* 2>/dev/null | head -n 1) || uc_old=
     if [ -n "$uc_old" ] && [ -d "$uc_old" ] && [ -d "$VD" ]; then vlog "user files rescued from $uc_old: $(vd_user_carry "$uc_old" "$VD" "fonts screensaver")"; fi
     mkdir -p "$VD_STATE" 2>/dev/null && : > "$VD_STATE/user-carry.v1" 2>/dev/null || true
+fi
+# #203 #204：2.0.87 / 2.10.83 / 0.9.91 及以前升级时不带 covers/（书库入口自定义封面），用户的图片留在最近一份 host.bak 里。
+# 删旧备份之前一次性（state/user-carry.covers）把那里的 covers/ 放回程序目录，下面整包安装再带进新程序目录。
+if [ ! -f "$VD_STATE/user-carry.covers" ]; then
+    uc_old=$(ls -dt "$SYS"/host.bak.* 2>/dev/null | head -n 1) || uc_old=
+    if [ -n "$uc_old" ] && [ -d "$uc_old/covers" ] && [ -d "$VD" ]; then vlog "covers rescued from $uc_old: $(vd_user_carry "$uc_old" "$VD" "covers")"; fi
+    mkdir -p "$VD_STATE" 2>/dev/null && : > "$VD_STATE/user-carry.covers" 2>/dev/null || true
 fi
 # 只保留最近一份旧系统 / 程序目录备份（不是用户数据）。删之前查挂载。
 for pat in rootfs.bak host.bak rootfs.failed host.failed; do

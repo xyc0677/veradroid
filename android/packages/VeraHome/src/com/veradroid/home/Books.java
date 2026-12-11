@@ -48,6 +48,18 @@ final class Books {
         i.title = dot > 0 ? n.substring(0, dot) : n;
         String ext = dot > 0 ? n.substring(dot + 1).toLowerCase(Locale.US) : "";
         if (Mobi.isMobi(n)) { String t = Mobi.title(f); if (t != null && t.trim().length() > 0) i.title = t.trim(); return i; }
+        if ("fb2".equals(ext)) {   // FB2：书名 / 作者在开头的 <description> 里
+            try {
+                byte[] b = new byte[(int) Math.min(65536, f.length())];
+                java.io.FileInputStream in = new java.io.FileInputStream(f);
+                int got = 0;
+                try { while (got < b.length) { int r = in.read(b, got, b.length - got); if (r < 0) break; got += r; } } finally { in.close(); }
+                String[] ta = Docs.fb2Info(Epub.decodeText(b, got));
+                if (ta[0].length() > 0) i.title = ta[0];
+                i.author = ta[1];
+            } catch (Throwable ignored) { }
+            return i;
+        }
         if (!"epub".equals(ext)) return i;
         ZipFile z = null;
         try {

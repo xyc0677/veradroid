@@ -633,7 +633,7 @@ final class WebAdmin {
             if (fs != null) for (File c : fs) if (!deleteTree(ctx, c, depth + 1)) return false;
         }
         if (!f.delete()) return false;
-        if (!wasDir && ctx != null) Lib.purgeReaderState(ctx, f.getAbsolutePath());
+        if (!wasDir && ctx != null) { Lib.purgeReaderState(ctx, f.getAbsolutePath()); BookNotes.purge(ctx, f.getAbsolutePath()); }
         return true;
     }
 

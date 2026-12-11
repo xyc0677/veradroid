@@ -76,7 +76,9 @@ final class BlocksHome {
         stRight = Ui.text(a, "", 12, false);
         st.addView(stRight);
         root.addView(st);
-        root.addView(Ui.rule(a, 1, Color.BLACK));
+        stRow = st;
+        stRule = Ui.rule(a, 1, Color.BLACK);
+        root.addView(stRule);
         body = new FrameLayout(a);
         root.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         nav = new Blocks.Nav(a, new String[] { "首页", "文件", "应用", "我的" },
@@ -241,6 +243,13 @@ final class BlocksHome {
 
     static final String TOPNAME_KEY = "topname";
 
+    /** 自己的状态行（名字 / 时间 / 电量）。开着全局状态栏时藏起来，整个桌面只用全局那一条（#205）。 */
+    View stRow, stRule;
+    void ownStatus(boolean show) {
+        int v = show ? View.VISIBLE : View.GONE;
+        if (stRow != null && stRow.getVisibility() != v) { stRow.setVisibility(v); stRule.setVisibility(v); }
+    }
+
     void refreshStatus(String clock, String state) {
         // 左上角小字单独一项（“顶栏文字”，#827）：以前用的是“桌面标题”，改了标题以后首页大标题和这里同一句话出现两遍
         String name = prefs.getString(TOPNAME_KEY, "VeraDroid");
@@ -281,6 +290,9 @@ final class BlocksHome {
         int day = Calendar.getInstance().get(Calendar.DAY_OF_YEAR);
         if ("continue".equals(id)) return Lib.version() + "|" + prefs.getString("la_pkg", "") + "|" + prefs.getLong("la_time", 0) + "|" + prefs.getString("blk_readers", "") + "|" + a.appsVersion();
         if ("stats".equals(id)) return Stats.weekMs(a) / 60000 + "|" + Stats.bookmarkCount(a);
+        // 今日小票：今天读的分钟数 / 页数、连续天数、在读的书进度变了就重画；刊头：每天 + 连续天数
+        if ("today".equals(id)) return Journal.minutes(a, Journal.today()) + "|" + Journal.dayPages(a, Journal.today()) + "|" + Journal.streak(a) + "|" + Lib.version() + "|" + day;
+        if ("masthead".equals(id)) return day + "|" + Journal.streak(a);
         if ("recent".equals(id)) return String.valueOf(Lib.version());
         if ("weather".equals(id)) return prefs.getLong("wx_at", 0) + prefs.getString("wx_city", "") + "|" + day;
         if ("apps".equals(id)) return prefs.getString("blk_quick", "") + "|" + a.appsVersion();
@@ -496,6 +508,8 @@ final class BlocksHome {
 
     private View card0(String id) {
         try {
+            if ("masthead".equals(id)) return new Deco.MastheadView(a);
+            if ("today".equals(id)) return new Deco.TodayStub(a);
             if ("continue".equals(id)) return continueCard();
             if ("stats".equals(id)) return statsCard();
             if ("recent".equals(id)) return recentCard();
@@ -957,6 +971,20 @@ final class BlocksHome {
         box.setPadding(dp(16), 0, dp(16), dp(6));
         box.addView(new Blocks.SegBar(a, new String[] { "最近", "书名", "作者", "最近添加" }, libSort, new Blocks.SegBar.Listener() {
             @Override public void onPick(int i) { libSort = i; libPage = 0; renderLibrary(); a.changed(); } }), Blocks.match());
+        // 书单（长按书 → 加入书单）：有书单时多一排，最多显示前 4 个
+        final List<String> shelves = Lib.shelves(a);
+        if (!shelves.isEmpty()) {
+            final List<String> show = new ArrayList<String>(shelves.subList(0, Math.min(4, shelves.size())));
+            String cur = Lib.activeShelf(a);
+            if (cur.length() > 0 && !show.contains(cur)) show.set(show.size() - 1, cur);
+            String[] labels = new String[show.size() + 1];
+            labels[0] = "全部";
+            for (int i = 0; i < show.size(); i++) labels[i + 1] = show.get(i);
+            LinearLayout.LayoutParams sp = Blocks.match();
+            sp.topMargin = dp(6);
+            box.addView(new Blocks.SegBar(a, labels, cur.length() > 0 ? 1 + show.indexOf(cur) : 0, new Blocks.SegBar.Listener() {
+                @Override public void onPick(int i) { Lib.setActiveShelf(a, i == 0 ? "" : show.get(i - 1)); libPage = 0; renderLibrary(); a.changed(); } }), sp);
+        }
         PagedBox grid = new PagedBox(a);
         grid.setOrientation(LinearLayout.VERTICAL);
         grid.setListener(new PagedBox.Listener() { @Override public void onPage(int dir) { turnLibrary(dir); } });
@@ -996,7 +1024,8 @@ final class BlocksHome {
     private void renderLibrary() {
         if (libGrid == null || libPer <= 0) return;
         libGrid.removeAllViews();
-        List<Lib.Book> all = Lib.sorted(libSort, Lib.FILTER_ALL, null);
+        String shelf = Lib.activeShelf(a);
+        List<Lib.Book> all = Lib.sorted(libSort, Lib.FILTER_ALL, null, shelf.length() > 0 ? Lib.shelfBooks(a, shelf) : null);
         int pages = Math.max(1, (all.size() + libPer - 1) / libPer);
         if (libPage >= pages) libPage = pages - 1;
         List<Lib.Book> missing = new ArrayList<Lib.Book>();
@@ -1272,12 +1301,19 @@ final class BlocksHome {
         if (a.libOn()) for (Lib.Book b : Lib.all()) if (b.percent >= 100) done++;
         LinearLayout r2 = new LinearLayout(a);
         r2.addView(Blocks.stat(a, Stats.shortDuration(Stats.monthMs(a)), "本月阅读", "This month"), cell(0));
-        r2.addView(Blocks.stat(a, String.valueOf(done), "已读完", "Finished"), cell(1));
-        r2.addView(Blocks.stat(a, String.valueOf(Stats.bookmarkCount(a)), "书签", "Bookmarks"), cell(2));
+        r2.addView(Blocks.stat(a, String.valueOf(Journal.streak(a)) + " 天", "连续阅读", "Streak"), cell(1));
+        r2.addView(Blocks.stat(a, String.valueOf(Math.max(done, Journal.finishedCount(a))), "读书票", "Tickets"), cell(2));
         for (int i = 0; i < r2.getChildCount(); i++) {
             View v = r2.getChildAt(i);
             v.setClickable(true);
-            v.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View x) { a.startActivity(new Intent(a, StatsActivity.class)); a.overridePendingTransition(0, 0); } });
+            // 本月阅读 → 使用统计；连续阅读 / 读书票 → 阅读档案（日历、成就、票夹）
+            final Class<?> target = i == 0 ? StatsActivity.class : JournalActivity.class;
+            final int tabTicket = i == 2 ? -1 : 0;
+            v.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View x) {
+                Intent it = new Intent(a, target);
+                if (tabTicket != 0) it.putExtra("tab", 3);
+                a.startActivity(it); a.overridePendingTransition(0, 0);
+            } });
             Blocks.fast(v);
         }
         content.addView(r2, Blocks.gap(a, 8));
@@ -1335,40 +1371,31 @@ final class BlocksHome {
         Blocks.wholeRow(simpleBox, simpleSw);   // 点整块都能切换（#138）
         content.addView(simpleBox, Blocks.gap(a, 8));
 
-        // 设置分类（按当前模式清晰分层，绝无重复项、绝不套娃，一屏全展示）
-        LinearLayout sh = new LinearLayout(a);
-        sh.setGravity(Gravity.BOTTOM);
-        sh.addView(Ui.text(a, expert ? "系统设置（资深）" : "常用设置（小白）", 15, true), Blocks.weight(1));
-        sh.addView(Blocks.cap(a, expert ? "Expert settings" : "Simple settings"));
-        sh.setTag("grouphead");   // 翻页时组名跟着下面的列表走（PageScrollView.nextTop）
-        content.addView(sh, Blocks.gap(a, 8));
+        // 设置（2.0.89 规范化）：经典、方块两种风格同一套分类——“全部设置”的 7 类和经典风格一模一样（名字、图标、说明、顺序，
+        // HomeActivity.CATS / CAT_ICON / CAT_HINT）；方块另有两个常用的精选页放在上面。小白 / 资深只决定页里内容的多少。
+        content.addView(Blocks.header(a, "常用"), Blocks.gap(a, 10));
+        LinearLayout quick = new LinearLayout(a);
+        quick.setOrientation(LinearLayout.VERTICAL);
+        quick.setBackground(Blocks.frame(a));
+        int qp = dp(3) + Blocks.stroke(a);
+        quick.setPadding(qp, qp, qp, qp);
+        quick.addView(Blocks.navRow(a, Icons.Kind.SUN_L, "显示与刷新", "刷新方式 · 亮度 · 文字加黑 · 旋转 · 单应用优化",
+            new View.OnClickListener() { @Override public void onClick(View v) { backTo = ME; go(S_DISPLAY); } }));
+        quick.addView(Blocks.hair(a));
+        quick.addView(Blocks.navRow(a, Icons.Kind.LAYOUT, "首页卡片与外观", "首页卡片 · 界面风格 · 字号 / 字重 · 壁纸",
+            new View.OnClickListener() { @Override public void onClick(View v) { backTo = ME; go(S_CARDS); } }));
+        content.addView(quick, Blocks.gap(a, 6));
+        content.addView(Blocks.header(a, "全部设置"), Blocks.gap(a, 12));
         LinearLayout list = new LinearLayout(a);
         list.setOrientation(LinearLayout.VERTICAL);
-        list.setBackground(Blocks.frameDouble(a));
+        list.setBackground(Blocks.frame(a));
         int lp4 = dp(3) + Blocks.stroke(a);
-        list.setPadding(lp4, lp4, lp4 + Blocks.shade(a), lp4 + Blocks.shade(a));
-        String[][] rows = expert
-            ? new String[][] {
-                { "显示与刷新（电子墨水中心）", "一键选场景（高清/均衡/极速）· 亮度 · 文字加黑 · 旋转 · 单应用优化" },
-                { "网络与手机管理", "Wi-Fi · 蓝牙翻页器 · 手机管理（传书）· 存储空间" },
-                { "电源与交互", "自动休眠 · 开机直启 · 回 Kindle · 手势 · 输入法 · 时间" },
-                { "桌面与外观", "首页卡片 · 界面风格 · 界面字号/字重 · 简洁模式 · 壁纸" },
-                { "系统与维护", "设备信息 · 性能与内存 · 系统更新 · 反馈 · 恢复" } }
-            : new String[][] {
-                { "显示与刷新（电子墨水中心）", "一键选场景（高清/均衡/极速）· 亮度 · 文字加黑 · 单应用优化" },
-                { "网络与手机管理", "Wi-Fi 联网 · 蓝牙翻页器 · 手机管理（传书）· 存储空间" },
-                { "电源与系统", "自动休眠 · 开机直启 · 回 Kindle · 输入法 · 检查更新" },
-                { "桌面与外观", "首页卡片 · 界面风格 · 界面字号/字重 · 简洁模式" } };
-        final Icons.Kind[] icons = expert
-            ? new Icons.Kind[] { Icons.Kind.SUN_L, Icons.Kind.WIFI, Icons.Kind.POWER, Icons.Kind.LAYOUT, Icons.Kind.GEAR }
-            : new Icons.Kind[] { Icons.Kind.SUN_L, Icons.Kind.WIFI, Icons.Kind.POWER, Icons.Kind.LAYOUT };
-        final int[] keys = expert
-            ? new int[] { S_DISPLAY, S_STORAGE, S_POWER, S_CARDS, S_ABOUT }
-            : new int[] { S_DISPLAY, S_STORAGE, S_POWER, S_CARDS };
-        for (int i = 0; i < rows.length; i++) {
-            final int k = keys[i];
+        list.setPadding(lp4, lp4, lp4, lp4);
+        for (int i = 0; i < HomeActivity.CATS.length; i++) {
+            final int t = i;
             if (i > 0) list.addView(Blocks.hair(a));
-            list.addView(Blocks.navRow(a, icons[i], rows[i][0], rows[i][1], new View.OnClickListener() { @Override public void onClick(View v) { backTo = ME; go(k); } }));
+            list.addView(Blocks.navRow(a, HomeActivity.CAT_ICON[i], HomeActivity.catName(i), HomeActivity.CAT_HINT[i],
+                new View.OnClickListener() { @Override public void onClick(View v) { openCat(t); } }));
         }
         content.addView(list, Blocks.gap(a, 4));
         pg.addView(paged(content), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));

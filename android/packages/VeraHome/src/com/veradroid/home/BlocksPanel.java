@@ -260,6 +260,9 @@ final class BlocksPanel {
             });
             if ("wifi".equals(id)) t.setOnLongClickListener(new View.OnLongClickListener() { @Override public boolean onLongClick(View v) { finish(); WifiActivity.open(ctx); return true; } });
             if ("bt".equals(id)) t.setOnLongClickListener(new View.OnLongClickListener() { @Override public boolean onLongClick(View v) { finish(); BluetoothActivity.open(ctx); return true; } });
+            // #206：长按“手机管理”打开手机管理页
+            if ("xfer".equals(id)) t.setOnLongClickListener(new View.OnLongClickListener() { @Override public boolean onLongClick(View v) {
+                finish(); ctx.startActivity(new android.content.Intent(ctx, TransferActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); return true; } });
             tiles.put(id, t);
             LinearLayout.LayoutParams lp = Blocks.weight(1);
             if (row.getChildCount() > 0) lp.leftMargin = dp(8);
@@ -700,6 +703,8 @@ final class BlocksPanel {
         if (showing) return;
         showing = true;
         if (scroll != null) scroll.scrollTo(0, 0);
+        // #200：面板打开时让开全局状态栏（面板顶上自己有时间和电量）；以前状态栏盖在面板的时钟那一行上
+        StatusBarService.suppress(StatusBarService.PANEL_OWNER_TOKEN, true); StatusBarService.refresh(ctx);
         HostLink.epdHint(Panel.PANEL_HINT_MS, Panel.PANEL_HINT_PCT);
         set(clock, Ui.clock(ctx));
         readStatus();
@@ -734,6 +739,7 @@ final class BlocksPanel {
         handler.removeCallbacks(statusReqLate);
         HostLink.epdHint(Panel.PANEL_HINT_MS, Panel.PANEL_HINT_PCT);
         root.setVisibility(View.GONE);
+        StatusBarService.suppress(StatusBarService.PANEL_OWNER_TOKEN, false); StatusBarService.refresh(ctx);
         // 下次打开面板时不再带着上次的结果
         if (!optRunning && optCard != null) { optCard.setVisibility(View.GONE); optCard.removeAllViews(); set(optHint, "清后台 · 提速 · 省电"); }
     }

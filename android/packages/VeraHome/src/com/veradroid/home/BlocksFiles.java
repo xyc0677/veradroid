@@ -614,6 +614,7 @@ final class BlocksFiles {
             if (deletedFiles != null) {
                 deletedFiles.add(p);
                 Lib.purgeReaderState(a, p);
+                BookNotes.purge(a, p);
             }
             return true;
         }
@@ -650,6 +651,8 @@ final class BlocksFiles {
     /** 书籍改名或移动后，把 reader 偏好里以旧路径为后缀的进度与书签迁到新路径。 */
     static void migrateReaderPrefs(android.content.Context c, String oldPath, String newPath) {
         if (oldPath == null || newPath == null || oldPath.equals(newPath)) return;
+        BookNotes.move(c, oldPath, newPath);   // 划线 / 笔记也跟着走（以前只迁进度，改名以后笔记就找不到了）
+        Lib.moveInShelves(c, oldPath, newPath);
         try {
             android.content.SharedPreferences p = Store.prefs(c, "reader");
             Map<String, ?> all = p.getAll();
@@ -807,7 +810,7 @@ final class BlocksFiles {
 
     private Item fileItem(final File f) {
         final String ext = Lib.ext(f.getName());
-        final boolean book = Lib.isBook(f.getName());
+        final boolean book = Lib.isBook(f.getName()) || Docs.isDoc(f.getName());   // 网页 / Markdown：不进书库，但能用内置阅读器打开
         final boolean img = isImage(f.getName());
         return new Item() {
             public String name() { return f.getName(); }

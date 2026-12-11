@@ -50,30 +50,11 @@ class CoverView extends View {
             else { int ch = (int) ((long) bw * h / w); src = new Rect(0, (bh - ch) / 2, bw, (bh + ch) / 2); }
             c.drawBitmap(bitmap, src, new Rect(0, 0, w, h), paint);
         } else {
-            c.drawColor(Color.WHITE);
-            float ts = Math.max(14f, w / 8.5f);
-            // 这支画笔后面还要画格式名和角标，每次画书名前都设回来（排版对象引用的是同一支画笔）
+            // 没有封面图：画成一本书（Deco.cover：按书名挑四种版式之一）
+            Deco.cover(c, paint, text, book, w, h);
+            paint.setPathEffect(null);
+            text.setTypeface(Fonts.typeface(getContext()));
             text.setColor(Color.BLACK);
-            text.setFakeBoldText(true);
-            text.setTextSize(ts);
-            if (titleLayout == null || titleFor != w) {
-                int pad = Math.max(6, w / 12);
-                CharSequence t = book.title == null ? "" : book.title;
-                titleLayout = new StaticLayout(t, 0, t.length(), text, Math.max(10, w - 2 * pad), Layout.Alignment.ALIGN_CENTER,
-                    1.15f, 0f, false, TextUtils.TruncateAt.END, Math.max(10, w - 2 * pad));
-                titleFor = w;
-            }
-            int lines = Math.min(titleLayout.getLineCount(), h > w ? 4 : 2);
-            int th = titleLayout.getLineBottom(lines - 1);
-            c.save();
-            c.translate(Math.max(6, w / 12), Math.max(4, (h - th) / 2 - h / 14));
-            c.clipRect(0, 0, titleLayout.getWidth(), th);
-            titleLayout.draw(c);
-            c.restore();
-            text.setFakeBoldText(false);
-            text.setTextSize(ts * 0.62f);
-            text.setTextAlign(Paint.Align.CENTER);
-            c.drawText(book.ext(), w / 2f, h - ts * 0.7f, text);
             text.setTextAlign(Paint.Align.LEFT);
         }
         paint.setStyle(Paint.Style.STROKE);

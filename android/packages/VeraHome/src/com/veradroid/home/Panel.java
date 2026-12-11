@@ -271,6 +271,8 @@ final class Panel {
         if (showing) return;
         showing = true;
         HostLink.epdHint(PANEL_HINT_MS, PANEL_HINT_PCT);
+        // #200：面板打开时让开全局状态栏（面板顶上自己有时间和电量）；以前状态栏盖在面板的时钟那一行上
+        StatusBarService.suppress(StatusBarService.PANEL_OWNER_TOKEN, true); StatusBarService.refresh(ctx);
         if (attached) Perf.measure(root, "panel (reused)");
         if (pageScrolls[current] != null) pageScrolls[current].scrollTo(0, 0);
         paintClock();
@@ -304,6 +306,7 @@ final class Panel {
         frame.setVisibility(View.GONE);
         if (current != P_MAIN) show(P_MAIN);
         else if (pageScrolls[P_MAIN] != null) pageScrolls[P_MAIN].scrollTo(0, 0);
+        StatusBarService.suppress(StatusBarService.PANEL_OWNER_TOKEN, false); StatusBarService.refresh(ctx);
     }
 
     private void destroy() {
@@ -554,6 +557,14 @@ final class Panel {
                 @Override public boolean onLongClick(View v) {
                     finish();
                     startActivity(new Intent(ctx, BluetoothActivity.class));
+                    return true;
+                }
+            });
+            // #206：长按“手机管理”打开手机管理页（地址、二维码、PIN），点一下还是开 / 关
+            if ("xfer".equals(id)) t.setOnLongClickListener(new View.OnLongClickListener() {
+                @Override public boolean onLongClick(View v) {
+                    finish();
+                    startActivity(new Intent(ctx, TransferActivity.class));
                     return true;
                 }
             });

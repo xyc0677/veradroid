@@ -70,6 +70,8 @@ public class StoreActivity extends Activity {
         String name, pkg, versionName, description, sha, download;
         String uploader = "", source = "", iconUrl = "", tag = "";
         boolean user;                               // 用户上传的（已审核）
+        /** 同一个包的所有在架版本（服务器 vsel=1 时给，新的在前；只有一个版本时为空）：详情里“其他版本”选着下载。 */
+        List<App> versions = new ArrayList<App>();
         android.graphics.drawable.Drawable icon;   // 已经装了的应用的图标（后台取好）；没装的画首字
     }
 
@@ -296,7 +298,7 @@ public class StoreActivity extends Activity {
                 try {
                     String tagParam = (myCat == 0 && myTag > 0 && myTag < TAGS.length) ? "&tag=" + enc(TAGS[myTag]) : "";
                     JSONObject j = get(StoreNet.base() + "/api/store/apps?category=" + CATS[myCat] + "&page=" + myBatch + "&per=50&q=" + enc(q)
-                        + tagParam + "&device_id=" + enc(Update.deviceId(StoreActivity.this)) + "&token=" + enc(t));
+                        + tagParam + "&vsel=1&device_id=" + enc(Update.deviceId(StoreActivity.this)) + "&token=" + enc(t));
                     JSONArray cs = j.optJSONArray("categories");
                     if (cs != null) for (int i = 0; i < cs.length(); i++) {
                         JSONObject c = cs.getJSONObject(i);
@@ -329,6 +331,18 @@ public class StoreActivity extends Activity {
                         if (!a.user && rawTag.length() == 0) rawTag = inferTag(a.pkg, a.name, a.description);
                         a.tag = rawTag;
                         a.uploader = o.optString("uploader"); a.source = o.optString("source"); a.iconUrl = o.optString("icon");
+                        JSONArray vs = o.optJSONArray("versions");
+                        if (vs != null) for (int k = 0; k < vs.length(); k++) {
+                            JSONObject v = vs.optJSONObject(k);
+                            if (v == null) continue;
+                            App x = new App();
+                            x.id = v.optInt("id"); x.name = v.optString("name", a.name); x.pkg = a.pkg;
+                            x.versionCode = v.optInt("version_code"); x.versionName = v.optString("version_name");
+                            x.description = v.optString("description"); x.size = v.optLong("size"); x.sha = v.optString("sha256");
+                            x.download = v.optString("download"); x.user = a.user; x.tag = a.tag; x.uploader = a.uploader;
+                            x.source = a.source; x.iconUrl = a.iconUrl;
+                            a.versions.add(x);
+                        }
                         try { a.icon = getPackageManager().getApplicationIcon(a.pkg); } catch (Throwable ignored) { }
                         got.add(a);
                     }
@@ -411,8 +425,35 @@ public class StoreActivity extends Activity {
         if (a.sha.length() >= 16) sb.append("\n\nSHA-256 ").append(a.sha.substring(0, 16)).append("…");
         if (a.user) sb.append("\n\n用户上传的应用由上传者提供。有问题（侵权、不安全、打不开）请到 veradroid.wenjin.jp/store/apps 点它旁边的“举报 / 下架”。");
         int inst = installed(a.pkg);
-        new VeraDialog.Builder(this).title(a.name).message(sb.toString()).negative("关闭", null)
-            .positive(inst <= 0 ? "安装" : (inst < a.versionCode ? "更新" : "重新安装"), new Runnable() { @Override public void run() { confirmOrInstall(a); } }).show();
+        if (a.versions.size() > 1) sb.append("\n\n有 ").append(a.versions.size()).append(" 个版本可以选，点“其他版本”。");
+        VeraDialog.Builder bd = new VeraDialog.Builder(this).title(a.name).message(sb.toString());
+        if (a.versions.size() > 1) bd.negative("其他版本", new Runnable() { @Override public void run() { versionPicker(a); } });
+        else bd.negative("关闭", null);
+        bd.positive(inst <= 0 ? "安装" : (inst < a.versionCode ? "更新" : "重新安装"), new Runnable() { @Override public void run() { confirmOrInstall(a); } }).show();
+    }
+
+    /** 同一个包的各个版本：列出版本号、大小、哪个是装着的；选一个看它的说明并安装（旧版也能装：宿主 pm install -r -d，保留数据）。 */
+    private void versionPicker(final App a) {
+        final int inst = installed(a.pkg);
+        String[] items = new String[a.versions.size()];
+        for (int i = 0; i < items.length; i++) {
+            App v = a.versions.get(i);
+            items[i] = v.versionName + (i == 0 ? "（最新）" : "") + " · " + StoreNet.mb(v.size) + (inst > 0 && inst == v.versionCode ? " · 已安装" : "");
+        }
+        new VeraDialog.Builder(this).title(a.name + " · 选择版本").items(items, new VeraDialog.OnPick() {
+            @Override public void onPick(int which) {
+                final App v = a.versions.get(which);
+                StringBuilder sb = new StringBuilder();
+                sb.append("版本 ").append(v.versionName).append(" · ").append(StoreNet.mb(v.size));
+                if (v.description.length() > 0) sb.append("\n\n").append(v.description);
+                if (inst > v.versionCode) sb.append("\n\n现在装的是更新的版本，装这个会退回旧版本，已有的数据保留。退回后打开闪退的话，卸载以后再装这个版本。");
+                new VeraDialog.Builder(StoreActivity.this).title(v.name + " " + v.versionName).message(sb.toString())
+                    .negative("返回", new Runnable() { @Override public void run() { versionPicker(a); } })
+                    .positive(inst <= 0 ? "安装这个版本" : inst > v.versionCode ? "退回这个版本" : inst < v.versionCode ? "更新到这个版本" : "重新安装", new Runnable() {
+                        @Override public void run() { if (inst == v.versionCode) confirmOrInstall(v); else install(v); }
+                    }).show();
+            }
+        }).negative("关闭", null).show();
     }
 
     private void confirmOrInstall(final App a) {
@@ -496,7 +537,7 @@ public class StoreActivity extends Activity {
             String label = isActive ? (jobInstalling ? "安装中" : "下载中")
                 : (installed <= 0 ? "安装" : (installed < a.versionCode ? "更新" : "打开"));
             String tagPrefix = (!a.user && a.tag.length() > 0) ? "[" + a.tag + "] · " : "";
-            TextView meta = Ui.text(this, tagPrefix + a.versionName + " · " + StoreNet.mb(a.size) + (installed > 0 ? " · 已装" : "")
+            TextView meta = Ui.text(this, tagPrefix + a.versionName + (a.versions.size() > 1 ? "（" + a.versions.size() + " 个版本）" : "") + " · " + StoreNet.mb(a.size) + (installed > 0 ? " · 已装" : "")
                 + (a.user ? " · 用户上传 · " + a.uploader + " · 已审核" : " · " + a.pkg), 12, false);
             meta.setTextColor(Blocks.on(this) ? Color.BLACK : Color.DKGRAY);
             meta.setSingleLine(true);

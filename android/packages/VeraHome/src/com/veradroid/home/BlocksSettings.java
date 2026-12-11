@@ -586,7 +586,7 @@ final class BlocksSettings {
         }
         if (advPow != null) addCollapsibleAdvanced(c, "进阶设置", advPow);
         // 页标题和设置首页上的入口同名（入口叫“电源与系统”，点进来以前标题是“系统与更新”）
-        return shell(expert ? "Power / interaction" : "Power / system", expert ? "电源与交互" : "电源与系统", c);
+        return shell("Power / system", "电源与系统", c);   // 两种模式、两种风格同一个名字
     }
 
     // ------------------------------------------------------------------ 网络与传书
@@ -793,7 +793,7 @@ final class BlocksSettings {
             } }));
         }
         backupRows(m, BlocksHome.S_ABOUT);
-        return shell("System / maintenance", "系统与维护", c);
+        return shell("About / maintenance", "关于与维护", c);
     }
 
     // ------------------------------------------------------------------ 桌面与外观

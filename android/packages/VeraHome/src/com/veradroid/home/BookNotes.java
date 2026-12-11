@@ -74,6 +74,19 @@ final class BookNotes {
         }
     }
 
+    /** 书改名 / 挪了位置：笔记文件跟着换名（笔记按路径的哈希存）。 */
+    static void move(Context ctx, String from, String to) {
+        try {
+            File a = storeFile(ctx, from), b = storeFile(ctx, to);
+            if (a.isFile() && !b.exists()) a.renameTo(b);
+        } catch (Throwable ignored) { }
+    }
+
+    /** 书的文件删掉了：笔记一起删（导出的 Markdown 留在 VeraDroid/notes 里）。 */
+    static void purge(Context ctx, String bookPath) {
+        try { File a = storeFile(ctx, bookPath); if (a.isFile()) a.delete(); } catch (Throwable ignored) { }
+    }
+
     private static File storeFile(Context ctx, String bookPath) {
         File dir = new File(ctx.getFilesDir(), "book_notes");
         if (!dir.exists()) dir.mkdirs();

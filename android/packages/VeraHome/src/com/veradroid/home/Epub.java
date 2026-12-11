@@ -680,6 +680,8 @@ final class Epub {
             s = new String(b, 2, n - 2, Charset.forName("UTF-16BE"));
         } else if (n >= 3 && (b[0] & 0xff) == 0xEF && (b[1] & 0xff) == 0xBB && (b[2] & 0xff) == 0xBF) {
             s = new String(b, 3, n - 3, Charset.forName("UTF-8"));
+        } else if (utf16NoBom(b, n) != null) {
+            s = new String(b, 0, n, Charset.forName(utf16NoBom(b, n)));
         } else {
             s = null;
             String declared = sniffXmlEncoding(b, n);
@@ -713,6 +715,7 @@ final class Epub {
                                 .decode(java.nio.ByteBuffer.wrap(b, 0, n)).toString();
                         } catch (java.nio.charset.CharacterCodingException ignored) { }
                     }
+                    if (s == null) s = gbOrBig5(b, n);
                     if (s == null) for (String cs : new String[] { "GB18030", "GBK" }) {
                         try { s = new String(b, 0, n, Charset.forName(cs)); break; } catch (Throwable ignored) { }
                     }
@@ -722,6 +725,53 @@ final class Epub {
         }
         if (s.length() > 0 && s.charAt(0) == '\uFEFF') s = s.substring(1);
         return s;
+    }
+
+    /**
+     * 没有 BOM 的 UTF-16（Windows 记事本“Unicode”存的一些 TXT）：前 8 KB 里 0 字节很多，而且几乎都落在同一种奇偶位置上。
+     * 返回 "UTF-16LE" / "UTF-16BE"，不像就返回 null。
+     */
+    static String utf16NoBom(byte[] b, int n) {
+        int m = Math.min(n, 8192) & ~1;
+        if (m < 64) return null;
+        int even = 0, odd = 0;
+        for (int i = 0; i < m; i++) if (b[i] == 0) { if ((i & 1) == 0) even++; else odd++; }
+        int z = even + odd;
+        if (z * 10 < m) return null;                       // 0 字节不到 10%：不是
+        if (odd * 10 >= z * 9) return "UTF-16LE";          // 低字节在前：ASCII 的 0 在奇数位
+        if (even * 10 >= z * 9) return "UTF-16BE";
+        return null;
+    }
+
+    /** 中文 TXT 不是 UTF-8 时：GBK（GB18030）还是繁体的 Big5。两种都解一遍前 64 KB，哪个常用字多就用哪个。 */
+    private static final String COMMON = "的一是不了人我在有他这中大来上个们到说为子和你地出道也时年得就那要下以生会自着去之过家学对可她里后小么心多天而能好都然没日于起还发成事只作当想看文无开手十用主行方又如前所本见经头面"
+        + "這來個們說為時會著過學對裡後麼沒於還發當無開見經頭麵";
+    static String gbOrBig5(byte[] b, int n) {
+        int m = Math.min(n, 65536);
+        try {
+            String gb = new String(b, 0, m, Charset.forName("GB18030"));
+            if (!Charset.isSupported("Big5")) return null;
+            java.nio.charset.CharsetDecoder dec = Charset.forName("Big5").newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT);
+            String big5;
+            try { big5 = dec.decode(java.nio.ByteBuffer.wrap(b, 0, m)).toString(); }
+            catch (java.nio.charset.CharacterCodingException e) {
+                // 截在半个字上也会失败：去掉最后一个字节再试一次；还不行就不是 Big5
+                try { big5 = Charset.forName("Big5").newDecoder()
+                        .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                        .decode(java.nio.ByteBuffer.wrap(b, 0, Math.max(0, m - 1))).toString(); }
+                catch (java.nio.charset.CharacterCodingException e2) { return null; }
+            }
+            if (hits(big5) > hits(gb) * 2) return new String(b, 0, n, Charset.forName("Big5"));
+        } catch (Throwable ignored) { }
+        return null;
+    }
+    private static int hits(String t) {
+        int h = 0;
+        for (int i = 0; i < t.length(); i++) if (COMMON.indexOf(t.charAt(i)) >= 0) h++;
+        return h;
     }
 
     /**

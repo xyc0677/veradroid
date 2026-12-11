@@ -386,11 +386,19 @@ sleep_apply_body() { # saver | active
         ( usleep 800000 2>/dev/null || sleep 1; [ ! -f "$X/ctl/sleep" ] && [ "$(cat "$W/sleep.cur" 2>/dev/null)" = active ] && epd_send FULL ) </dev/null >/dev/null 2>&1 3>&- &
         t "screensaver off, android thawed"
         date +%s > "$W/wake.t" 2>/dev/null || true
+        # 醒来后让应用马上按真实时间刷新时钟（群 #536：KV 0.9.88，微信读书左下角的时间越走越慢）。老机型镜像的 AlarmManager
+        # 拿不到 CAP_WAKE_ALARM、闹钟修补又对不上字节（container.sh alarmfix）时，TIME_TICK 按开机时长排、休眠不算，醒来以后
+        # 迟迟不发，应用里的时钟就停在睡前。发一次 TIME_SET（root 可以发受保护的广播）：时钟控件都会立刻重读时间。
+        # 修补已生效（$W/alarmfix/lib.so）就不用；TIME_NUDGE=0 关掉。
+        if [ "${TIME_NUDGE:-1}" != 0 ] && [ ! -s $W/alarmfix/lib.so ]; then
+            ( sleep 3; [ ! -f $W/saver_frozen ] && [ ! -f $W/frozen ] &&
+              adb_sh_t 10 "am broadcast -a android.intent.action.TIME_SET" >/dev/null 2>&1 && t "wake: TIME_SET sent (clocks refresh)" ) </dev/null >/dev/null 2>&1 3>&- &
+        fi
         sleep_plog "wake active (thawed, display restored)"
         # 休眠期间充电/耗电后 Android（healthd）刚解冻，不等 watchdog（最长 120s 轮询）：立即触发电池 uevent 并更新 ctl/status
         ( sleep 1; [ ! -f $W/saver_frozen ] && [ ! -f $W/frozen ] && { type status_write >/dev/null 2>&1 && status_write || { type status_bat_poke >/dev/null 2>&1 && status_bat_poke; }; } ) </dev/null >/dev/null 2>&1 3>&- &
         # 唤醒后确保 cmd_listen 与 VeraHome HostService 存活，避免长休眠后顶部下拉面板无响应
-        ( sleep 2; [ ! -f $W/saver_frozen ] && [ ! -f $W/frozen ] && vd_timeout 8 adb_sh 'am startservice com.veradroid.home/.HostService' >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 3>&- &
+        ( sleep 2; [ ! -f $W/saver_frozen ] && [ ! -f $W/frozen ] && adb_sh_t 8 'am startservice com.veradroid.home/.HostService' >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 3>&- &
         # 休眠期间 Wi-Fi 断过、重连（可能换了地址 / DNS）：等 Kindle 连上后从 Android 里查一次，不通就修（network.sh）
         if [ -r /proc/uptime ]; then read -r _sw_wu _ < /proc/uptime 2>/dev/null; echo "${_sw_wu%%.*}" > $W/sleep.wake_up; fi
         sleep_wifi_restore
