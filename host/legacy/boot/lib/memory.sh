@@ -54,19 +54,50 @@ lmk_kernel_restore() {
     return 0
 }
 
+# Apply the heap/JIT/HWUI overrides in one pass. Compare on tmpfs so an
+# unchanged boot does not replace build.prop or dirty the system image.
+heap_props_apply() (
+    hp_file=$1
+    hp_out=$(mktemp "${W:-/tmp}/heap-props.XXXXXX") || exit 1
+    hp_new=
+    trap 'rm -f "$hp_out"; [ -z "$hp_new" ] || rm -f "$hp_new"' 0
+    printf '%s' "$2" | awk '
+        FILENAME == "-" {
+            key = substr($0, 1, index($0, "=") - 1)
+            if (!(key in value)) order[++count] = key
+            value[key] = $0
+            next
+        }
+        {
+            eq = index($0, "=")
+            key = substr($0, 1, eq - 1)
+            if (eq && key in value) {
+                print value[key]
+                found[key] = 1
+            } else print
+        }
+        END {
+            if (!count) exit 1
+            for (i = 1; i <= count; i++)
+                if (!(order[i] in found)) print value[order[i]]
+        }
+    ' - "$hp_file" > "$hp_out" || exit 1
+    cmp -s "$hp_out" "$hp_file" && exit 0
+    # Keep mode and ownership, and publish only a complete file on the same FS.
+    hp_new=$(mktemp "$hp_file.XXXXXX") || exit 1
+    cp -p "$hp_file" "$hp_new" && cat "$hp_out" > "$hp_new" && mv -f "$hp_new" "$hp_file"
+)
+
 # heap + low_ram props. Must run before the container starts (build.prop is read by zygote).
 # Do NOT raise 512 MB devices to 256m/512m (that was a PW6-oriented fix and causes LMK kills).
 heap_fix() {
     f=$R/system/build.prop
     [ -f "$f" ] || return 0
     mt=$(awk '/^MemTotal:/{print $2}' /proc/meminfo)
+    _hf_props=
     _prop() {
-        k=$1; v=$2
-        if grep -q "^$k=" "$f"; then
-            sed -i "s|^$k=.*|$k=$v|" "$f"
-        else
-            echo "$k=$v" >> "$f"
-        fi
+        _hf_props="${_hf_props}$1=$2
+"
     }
     if [ -n "$mt" ] && [ "$mt" -lt 700000 ]; then
         set -- $(heap_values); hg=$1; hs=$2
@@ -142,6 +173,20 @@ heap_fix() {
         _prop ro.hwui.gradient_cache_size 1
         _prop ro.hwui.drop_shadow_cache_size 2
     fi
+    if ! heap_props_apply "$f" "$_hf_props"; then
+        # Fall back to the original update path if staging is unavailable.
+        while IFS='=' read -r k v; do
+            [ -n "$k" ] || continue
+            if grep -q "^$k=" "$f"; then
+                sed -i "s|^$k=.*|$k=$v|" "$f"
+            else
+                echo "$k=$v" >> "$f"
+            fi
+        done <<EOF
+$_hf_props
+EOF
+    fi
+    unset _hf_props
     model_prop_fix "$f"
 }
 
