@@ -1,5 +1,7 @@
 # VeraDroid
 
+[![Sponsor](https://img.shields.io/badge/Sponsor-%E8%B5%9E%E5%8A%A9%E6%94%AF%E6%8C%81-1E3A5F?style=flat-square&logo=stripe&logoColor=white)](https://donate.stripe.com/4gM28t88D9zY4pRgTy3ZK09?prefilled_email=pay%40wenjin.jp)
+
 **简体中文** · [English](README.en.md) · [日本語](README.ja.md)
 
 在越狱的 Kindle 上运行精简版 Android 7.1 的独立开源项目：Android 和 Kindle 共用同一个 Linux 内核，跑在独立的 rootfs 和容器里，不替换、不改写 Kindle 的系统分区，随时一键回到原来的 Kindle。
@@ -63,3 +65,12 @@
 ## 许可证
 
 VeraDroid 自己的代码以 GNU GPL v3 或更新版本发布，见 `LICENSE`；第三方组件及其许可证见 `NOTICE` 和 `THIRD_PARTY.md`。本仓库只含源代码，不含预编译程序、APK、字体和系统镜像。
+
+---
+
+## 赞助支持 / Sponsor
+
+如果这个项目对你有帮助，欢迎请作者喝杯咖啡，支持后续维护与新功能开发：
+
+- **Stripe 全球聚合赞助**（支持微信支付 / 支付宝 / Apple Pay / 信用卡，自定义金额）：[点击赞助](https://donate.stripe.com/4gM28t88D9zY4pRgTy3ZK09?prefilled_email=pay%40wenjin.jp)
+- **官网赞助与鸣谢墙**：[veradroid.wenjin.jp/sponsor](https://veradroid.wenjin.jp/sponsor)
