@@ -13,6 +13,8 @@
  *   VT_MTSTATE=<f>  EVIOCGMTSLOTS(ABS_MT_TRACKING_ID) works (otherwise ENOTTY, as on drivers without kernel slot state):
  *                   the tracking ids come from the events read so far, unless <f> exists: then only the slots listed
  *                   in it (whitespace separated) hold a finger -- "the kernel lost / never sent the lift" in a test.
+ *   VT_PT=<path>    the Voyage PagePress device (--ptkeys, a FIFO): named fsr_keypad so the FSR-specific filters run.
+ *                   Every EVIOCGRAB on it succeeds, as on the real device.
  *   VT_PEN=<path>   the pen "device" (--pen, a FIFO): a wacom-like digitizer (BTN_TOOL_PEN / RUBBER, BTN_TOUCH,
  *                   BTN_STYLUS / STYLUS2, ABS_X 0..VT_PMAXX (15725), ABS_Y 0..VT_PMAXY (20967), ABS_PRESSURE 0..4095).
  *                   Every EVIOCGRAB on it is appended to <VT_OUT>/pen.grab ("1" / "0").
@@ -32,7 +34,7 @@
 #include <time.h>
 #include <unistd.h>
 
-static int srcfd = -1, penfd = -1, ufds[8], nufd = 0;
+static int srcfd = -1, penfd = -1, ptfd = -1, ufds[8], nufd = 0;
 static int mt_tid[64], mt_cur = 0, mt_init = 0;   /* slot state parsed from what vinput read (VT_MTSTATE) */
 static void mt_track(const void *buf, ssize_t n)
 {
@@ -66,6 +68,7 @@ static int do_open(const char *path, int flags, mode_t mode, int (*real)(const c
     }
     int fd = real(path, flags, mode);
     if (src && !strcmp(path, src)) srcfd = fd;
+    if (getenv("VT_PT") && !strcmp(path, getenv("VT_PT"))) ptfd = fd;
     if (getenv("VT_PEN") && !strcmp(path, getenv("VT_PEN"))) penfd = fd;
     return fd;
 }
@@ -115,6 +118,17 @@ int ioctl(int fd, unsigned long req, ...)
             FILE *f = fopen(p, "a"); if (f) { fprintf(f, "%ld\n", (long)arg); fclose(f); }
         }
         return 0;
+    }
+    if (fd == ptfd && ptfd >= 0) {
+        if (_IOC_TYPE(req) == 'E' && _IOC_NR(req) == 0x90) return 0;                 /* EVIOCGRAB */
+        if (_IOC_TYPE(req) == 'E' && _IOC_NR(req) == 0x06) {                        /* EVIOCGNAME */
+            const char name[] = "fsr_keypad";
+            int len = _IOC_SIZE(req) < (int)sizeof(name) ? _IOC_SIZE(req) : (int)sizeof(name);
+            memcpy(arg, name, len);
+            return len;
+        }
+        errno = ENOTTY;
+        return -1;
     }
     if (fd == penfd && penfd >= 0) {
         if (_IOC_TYPE(req) == 'E' && _IOC_NR(req) == 0x90) {                     /* EVIOCGRAB */

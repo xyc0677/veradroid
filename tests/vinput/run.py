@@ -26,6 +26,7 @@ BTN_TOUCH = 0x14a
 ABS_X, ABS_Y = 0, 1
 SLOT, MAJOR, PX, PY, TID, PRES = 0x2f, 0x30, 0x35, 0x36, 0x39, 0x3a
 KEY_BACK = 158
+KEY_PAGEDOWN, KEY_VOLUMEDOWN = 109, 114
 EVFMT = 'llHHi'
 EVSZ = struct.calcsize(EVFMT)
 UDEV_SZ = 80 + 8 + 4 + 64 * 4 * 4          # struct uinput_user_dev
@@ -235,38 +236,53 @@ class EncoderPT(Encoder):
         return ev
 
 
-def run(binary, shim, proto, name, env_extra=None, pres_send=None, inject=None, extra=None, gextra='', frames=None, enc=None):
+def run(binary, shim, proto, name, env_extra=None, pres_send=None, inject=None, extra=None, gextra='', frames=None, enc=None, pt_events=None):
     """frames: instead of scenario(name); a frame is a list of fingers, ('raw', [(type, code, value), ...]) sent as is,
-    or ('file', path, text) written at that time (VT_MTSTATE: what the kernel says)"""
+    or ('file', path, text) written at that time (VT_MTSTATE: what the kernel says). pt_events: (t_ms, key, value)."""
     d = tempfile.mkdtemp(prefix='vt-')
     fifo = os.path.join(d, 'touch'); os.mkfifo(fifo)
     log = os.path.join(d, 'log')
     gconf = os.path.join(d, 'gestures')
     two = 0 if name in PINCH else 1
     open(gconf, 'w').write('G_EDGE_BACK=1\nG_EDGE_PANEL=1\n' + ''.join('%s=%d\n' % (k, two) for k in ('G_TWO_TAP', 'G_TWO_LONG', 'G_TWO_BACK', 'G_TWO_SLIDE')) + gextra)
-    env = dict(os.environ, LD_PRELOAD=shim, VT_SRC=fifo, VT_CAPS=proto, VT_OUT=d, **(env_extra or {}))
     ifile = os.path.join(d, 'inject')
-    p = subprocess.Popen([binary, fifo, log, '', '--gconf', gconf] + ARGS + (['--inject', ifile] if inject else []) + (extra or []),
-                         env=env, stderr=subprocess.PIPE)
+    env = dict(os.environ, LD_PRELOAD=shim, VT_SRC=fifo, VT_CAPS=proto, VT_OUT=d, **(env_extra or {}))
+    args = [binary, fifo, log, '', '--gconf', gconf] + ARGS + (['--inject', ifile] if inject else []) + (extra or [])
+    pt = os.path.join(d, 'pagepress')
+    if pt_events is not None:
+        os.mkfifo(pt)
+        env['VT_PT'] = pt
+        args += ['--ptkeys', pt]
+    p = subprocess.Popen(args, env=env, stderr=subprocess.PIPE)
     w = open(fifo, 'wb', buffering=0)
     time.sleep(0.3)
+    pw = open(pt, 'wb', buffering=0) if pt_events is not None else None
     enc = enc or Encoder('ST' if proto == 'ST' else proto, pres_send)
     t0 = time.monotonic(); sent = []
     for line in inject or []:
         with open(ifile, 'w') as f: f.write(line + '\n')
         time.sleep(0.4)
-    for t, fingers in ([] if inject else frames if frames is not None else scenario(name)):
+    timeline = [(t, 0, fingers) for t, fingers in ([] if inject else frames if frames is not None else scenario(name))]
+    timeline += [(t, 1, event) for t, *event in pt_events or []]
+    for t, source, payload in sorted(timeline, key=lambda item: item[0]):
         dt = t0 + t / 1000 - time.monotonic()
         if dt > 0: time.sleep(dt)
         now = time.monotonic()
         sec, usec = int(now), int((now - int(now)) * 1e6)
+        if source:
+            code, value = payload
+            pw.write(struct.pack(EVFMT, sec, usec, EV_KEY, code, value))
+            continue
+        fingers = payload
         if fingers and fingers[0] == 'file':
             open(fingers[1], 'w').write(fingers[2]); continue
         evs = fingers[1] if fingers and fingers[0] == 'raw' else enc.frame(fingers)
         w.write(b''.join(struct.pack(EVFMT, sec, usec, a, b, c) for a, b, c in evs))
         sent.append((now, [] if fingers and fingers[0] == 'raw' else fingers))
     time.sleep(0.4)
-    w.close(); p.wait(timeout=5)
+    w.close()
+    if pw: pw.close()
+    p.wait(timeout=5)
     touch = read_events(os.path.join(d, 'uinput0'), True)
     keys = read_events(os.path.join(d, 'uinput1'), True)
     acts = [l.split('] action ', 1)[1].strip() for l in open(log) if '] action ' in l and 'poke' not in l]
@@ -450,6 +466,29 @@ def tap_train_cases(new):
                                      (150, 200, 4, '', '200 ms presses')]:
         good, f, acts = train(gap, hold, jit, gx)
         check(good and not [a for a in acts if not a.startswith('hint')], f'pt_mt tap train, {what}: each tap down + up in place {f} {acts}')
+
+
+def pagepress_cases(new):
+    """Voyage PagePress can make the bezel flex report a screen contact on either side of the key event."""
+    shim = sys.argv[2]
+    print('== Voyage PagePress touch ordering')
+    down = KEY_PAGEDOWN
+    cases = [
+        ('before', [(0, [(0, 1000, 700)]), (80, [(0, 1000, 700)]), (200, [(0, 1000, 700)]), (260, [])],
+         [(120, down, 1), (140, down, 0)], 'touch already down canceled'),
+        ('after', [(120, [(0, 1000, 700)]), (180, [])], [(0, down, 1), (20, down, 0)], 'after the key swallowed'),
+        ('key only', [(200, [])], [(0, down, 1), (20, down, 0)], None),
+    ]
+    for name, frames, pt_events, marker in cases:
+        r = run(new, shim, 'B', 'tap', frames=frames, pt_events=pt_events)
+        slots, btn = android_state(r['touch'])
+        check(r['keys'] == [KEY_VOLUMEDOWN], f'PagePress {name}: exactly one page-turn key {r["keys"]}')
+        check(not slots and not btn, f'PagePress {name}: no contact left down {slots} {btn}')
+        if marker:
+            check(marker in r['log'], f'PagePress {name}: parasitic contact was canceled ({marker})')
+        else:
+            check('pagepress:' not in r['log'], 'PagePress key only: no spurious touch cancellation')
+        if '-k' not in sys.argv: subprocess.call(['rm', '-rf', r['dir']])
 
 
 THIRDS = [   # (scenario, gconf extra, extra args, actions, keys, touch reaches Android)
@@ -764,6 +803,7 @@ def main():
     tap_train_cases(new)
     boost_scroll_cases(new)
     thirds_cases(new)
+    pagepress_cases(new)
     print('FAILED: %d' % fails if fails else 'all passed')
     sys.exit(1 if fails else 0)
 

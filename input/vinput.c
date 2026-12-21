@@ -2306,7 +2306,15 @@ static void ptkeys_read(void)
             else out_code = dir_dn ? KEY_VOLUMEDOWN : KEY_VOLUMEUP;
             logf_("ptkey %d -> %d (map=%d swap=%d rot=%d)%s", ev.code, out_code, PT_MAP, PT_SWAP, ROT,
                   pt_fsr && (count_active() || prev_any) ? " finger already down" : "");
-            if (pt_fsr) pt_fsr_ms = now;
+            if (pt_fsr) {
+                if (count_active() || prev_any) {
+                    n_fsr_swallow++;
+                    logf_("pagepress: touch already down canceled (%lu so far)", n_fsr_swallow);
+                    cancel_to_android();
+                    touch_reset("PagePress");
+                }
+                pt_fsr_ms = now;
+            }
             touch_ts_bump();
             idle_thaw();
             boost_begin();
