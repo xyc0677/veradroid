@@ -98,7 +98,7 @@
  *     veradroid-epd run  <shm> <fifo> <ctl> [--w 1272] [--h 1696] [--contrast 1.3] [--dither 3]
  *                        [--anim-mode 0..6] [--anim-dir 0..3] [--anim-steps 12] [--anim-min 60] [--swipe 0|1] [--rotate 0|90|180|270]
  *                        [--vw <visible width>] [--pwrdown <ms>] [--skip-cfa 0|1] [--pace 0|1] [--clean <ms>]
- *                        [--lightf 0..3] [--darken 0|1]
+ *                        [--lightf 0..3] [--darken 0|1] [--page-flash-wait <ms>]
  *
  * Waveforms (checked against Amazon's GPL kernel sources):
  *   MediaTek hwtcon (PW5/KT5/KT6/Scribe/PW6/Colorsoft, drivers/misc/mediatek/hwtcon_v2):
@@ -340,6 +340,13 @@ static long long last_big_ms = -100000;
    picture has been still for flash_quiet_ms (at most flash_max_ms after the flip began) and the settled picture flashes. */
 static int flash_quiet_ms = 180, flash_max_ms = 1200;
 static long long flash_t0 = 0;           /* when the flip that reached the count began */
+/* --page-flash-wait <ms> (0 = off): when the KFB_FLASH count is reached, draw the page with its normal waveform at once
+   and queue one full flash after <ms>. On a slow legacy panel the partial waveform of a page turn can take longer than
+   the 180 ms still window, so flashing then lands in the middle of the partial refresh (KPW4: measured ~600 ms). A
+   newer page arriving during the wait is drawn immediately and the flash moves onto it. With 0 the hold-and-flash
+   behaviour above is kept. */
+static int page_flash_wait_ms = 0;
+static int page_flash_due = 0;           /* this page reached the count and was drawn; queue a full flash after the wait */
 /* Adaptive settle (SETTLE2 <ms>, --settle-first): the settle merging used to wait settle_ms (KFB_SETTLE, 40..120) for
    every frame that followed a refresh within 350 ms, so the second change of a quick interaction (the checkbox after the
    ripple, a key after a key) waited 120 ms more. Now, when the frames of the batch name their rows (P n y0 y1, from
@@ -2704,7 +2711,7 @@ static int show_page_rows(const uint8_t *shm, int page, int mode, int force_full
     int from_launch = launch_just_ended;
     launch_just_ended = 0;
     int flipped = 0;
-    if (mode == M_FULL) { flip_count = 0; gc_count = 0; }
+    if (mode == M_FULL) { flip_count = 0; gc_count = 0; page_flash_due = 0; }
     else if (post_scroll || from_launch) { if (is_big) last_big_ms = t_now; }   /* scroll / app-open settle never triggers black flash */
     else if (flash_every > 0 && is_big &&
              (!flip_count_on || (flip_input_ms > 0 && t_now - last_input_ms >= flip_input_ms))) {
@@ -2722,7 +2729,11 @@ static int show_page_rows(const uint8_t *shm, int page, int mode, int force_full
         int newflip = flip_gap_ms <= 0 || t_now - last_big_ms >= flip_gap_ms;
         last_big_ms = t_now;
         flipped = 1;
-        if (newflip && ++flip_count >= flash_every) { flip_count = 0; gc_count = 0; g_burst = 0; return 3; }   /* the caller flashes the settled picture */
+        if (newflip && ++flip_count >= flash_every) {
+            flip_count = 0; gc_count = 0; g_burst = 0;
+            if (page_flash_wait_ms > 0) page_flash_due = 1;   /* drawn normally below; the caller queues the full flash */
+            else return 3;                                    /* the caller flashes the settled picture */
+        }
         if (g_tlog)
             fprintf(stderr, "[%lld] epd: flip %s %d/%d\n", t_now, newflip ? "new" : "same", flip_count, flash_every);
     }
@@ -3375,6 +3386,23 @@ static void stylus_poll(const char *sleepf)
     if (nseg > 0) stylus_flush_box(segs, nseg);
 }
 
+/* --page-flash-wait: the page was already sent with its normal waveform; queue one full flash after the wait. */
+static void arm_page_flash(int *held_page, int *held_mode, int *held_why,
+                           long long *flash_t0p, long long *held_until,
+                           int page, long long now)
+{
+    int wait_ms;
+    if (!page_flash_due) return;
+    page_flash_due = 0;
+    wait_ms = page_flash_wait_ms;
+    if (flash_max_ms > 0 && wait_ms > flash_max_ms) wait_ms = flash_max_ms;
+    *held_page = page;
+    *held_mode = M_FULL;
+    *held_why = 3;
+    *flash_t0p = now;
+    *held_until = now + wait_ms;
+}
+
 static int cmd_run(const char *shm, const char *fifo, const char *ctl)
 {
     int sfd = open(shm, O_RDWR | O_CREAT, 0660);
@@ -3548,6 +3576,7 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
                     if (show_page(fbmem, hp, hm, 0, 0, 0) == 0) {
                         last_draw_ms = nowt;
                         adapt_last_motion_ms = nowt;
+                        arm_page_flash(&held_page, &held_mode, &held_why, &flash_t0, &held_until, hp, nowt);
                     }
                     continue;
                 }
@@ -3575,8 +3604,12 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
                     if (g_tlog)
                         fprintf(stderr, "[%lld] epd: slide hold: drawing after %lld ms\n", nowt, nowt - anim_t0);
                     req_y0 = -1; pend_y0 = -1; g_lead = 0;
-                    if (show_page(fbmem, hp, hm, 0, 0, 0) == 3) {
+                    int pr = show_page(fbmem, hp, hm, 0, 0, 0);
+                    if (pr == 3) {
+                        page_flash_due = 0;
                         held_page = hp; held_mode = M_FULL; held_why = 3; flash_t0 = nowt; held_until = nowt + flash_quiet_ms;
+                    } else if (pr == 0) {
+                        arm_page_flash(&held_page, &held_mode, &held_why, &flash_t0, &held_until, hp, nowt);
                     }
                     continue;
                 }
@@ -3587,7 +3620,10 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
                 if (rc == 2) {
                     held_page = hp; held_mode = hm; held_why = 2;   /* keep the first deadline */
                 } else if (rc == 3) {
+                    page_flash_due = 0;
                     held_page = hp; held_mode = M_FULL; held_why = 3; flash_t0 = nowt; held_until = nowt + flash_quiet_ms;
+                } else if (rc == 0) {
+                    arm_page_flash(&held_page, &held_mode, &held_why, &flash_t0, &held_until, hp, nowt);
                 }
             } else if (scroll_dirty && !scroll_active(nowt) && !cl_valid) {
                 scroll_dirty = 0; scroll_frames = 0;       /* covered by a gray refresh since: nothing to clean */
@@ -4115,17 +4151,28 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
             if (!overdue && held_page >= 0 && max_defer_ms > 0 && (held_why == 1 || held_why == 2) && nowt2 - held_t0 >= max_defer_ms) overdue = 1;
             if (overdue && g_tlog) fprintf(stderr, "[%lld] epd: hold %d overdue after %lld ms: drawing\n", nowt2, held_why, nowt2 - held_t0);
             if (overdue && held_why == 3) {
-                held_page = -1; req_y0 = -1; pend_y0 = -1;
-                show_page(fbmem, page, M_FULL, 1, 0, 0);
-                last_draw_ms = tframe;
-                continue;
+                if (page_flash_wait_ms > 0) {
+                    /* the page was already drawn; a new page arrived when its flash was due: draw this one normally
+                       below and queue the flash after it (a FULL frame flashes by itself) */
+                    held_page = -1; req_y0 = -1; pend_y0 = -1;
+                    page_flash_due = (mode != M_FULL);
+                    overdue = 0;
+                } else {
+                    held_page = -1; req_y0 = -1; pend_y0 = -1;
+                    show_page(fbmem, page, M_FULL, 1, 0, 0);
+                    last_draw_ms = tframe;
+                    continue;
+                }
             }
             if (overdue) {
                 int m2 = mode_max(held_mode, mode);
                 held_page = -1; req_y0 = -1; pend_y0 = -1; need_full = 1; g_lead = 0;
-                if (show_page(fbmem, page, m2, m2 == M_FULL, 0, 0) == 3) {
+                int pr = show_page(fbmem, page, m2, m2 == M_FULL, 0, 0);
+                if (pr == 3) {
+                    page_flash_due = 0;
                     held_page = page; held_mode = M_FULL; held_why = 3; flash_t0 = nowt2; held_until = nowt2 + flash_quiet_ms;
                 } else {
+                    if (pr == 0) arm_page_flash(&held_page, &held_mode, &held_why, &flash_t0, &held_until, page, nowt2);
                     last_draw_ms = tframe;
                 }
                 continue;
@@ -4141,12 +4188,19 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
             if (held_why == 5) { if (held_page >= 0) mode = mode_max(mode, held_mode); held_page = -1; }   /* a FULL request ends the slide hold */
             int was_hold = held_page >= 0 && held_why == 1, was_paced = held_page >= 0 && held_why == 2;
             if (held_page >= 0 && held_why == 3 && mode != M_FULL) {
-                /* a page-count flash is waiting for the picture to settle: this newer picture replaces it, the wait
-                   starts again (up to flash_max_ms after the flip began); nothing is drawn in between */
-                held_page = page;
-                held_until = nowt2 + flash_quiet_ms;
-                if (held_until > flash_t0 + flash_max_ms) held_until = flash_t0 + flash_max_ms;
-                continue;
+                if (page_flash_wait_ms > 0) {
+                    /* the earlier page was already drawn and is on the panel: draw this newer page now and move the
+                       queued flash onto it (it is queued again below if the count still stands) */
+                    held_page = -1;
+                    page_flash_due = 1;
+                } else {
+                    /* a page-count flash is waiting for the picture to settle: this newer picture replaces it, the wait
+                       starts again (up to flash_max_ms after the flip began); nothing is drawn in between */
+                    held_page = page;
+                    held_until = nowt2 + flash_quiet_ms;
+                    if (held_until > flash_t0 + flash_max_ms) held_until = flash_t0 + flash_max_ms;
+                    continue;
+                }
             }
             if (held_page >= 0) mode = mode_max(mode, held_mode);
             held_page = -1;
@@ -4157,7 +4211,8 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
             if (r && !was_hold && !was_paced) held_t0 = nowt2;
             if (r == 4) { held_page = page; held_mode = mode; held_why = 5; anim_t0 = nowt2; held_until = nowt2 + slide_quiet_ms; }
             if (r == 1) { held_page = page; held_mode = mode; held_why = 1; held_until = nowt2 + hold_ms; }
-            if (r == 3) { held_page = page; held_mode = M_FULL; held_why = 3; flash_t0 = nowt2; held_until = nowt2 + flash_quiet_ms; }
+            if (r == 3) { page_flash_due = 0; held_page = page; held_mode = M_FULL; held_why = 3; flash_t0 = nowt2; held_until = nowt2 + flash_quiet_ms; }
+            if (r == 0) arm_page_flash(&held_page, &held_mode, &held_why, &flash_t0, &held_until, page, nowt2);
             if (r && g_tlog)
                 fprintf(stderr, "[%lld] epd: kept back (%s)\n", now_ms(), r == 1 ? "small change" : r == 3 ? "page-count flash, waiting for the picture to settle" : r == 4 ? "edge strip: page-slide hold" : "panel busy");
             if (r == 2) { held_page = page; held_mode = mode; held_why = 2; if (!was_paced) held_until = nowt2 + 700; }
@@ -4233,6 +4288,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--contrast") && i + 1 < argc) gamma = atof(argv[++i]);
         else if (!strcmp(argv[i], "--dither") && i + 1 < argc) dither = (uint8_t)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--flash") && i + 1 < argc) flash_every = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--page-flash-wait") && i + 1 < argc) { page_flash_wait_ms = atoi(argv[++i]); if (page_flash_wait_ms < 0) page_flash_wait_ms = 0; }
         else if (!strcmp(argv[i], "--mode") && i + 1 < argc) ui_mode = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--settle") && i + 1 < argc) settle_ms = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--hold") && i + 1 < argc) hold_ms = atoi(argv[++i]);
