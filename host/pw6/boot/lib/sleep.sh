@@ -283,7 +283,7 @@ sleep_apply_body() {
         if ! saver_trans_on; then
             screensaver_show; type saver_info_draw >/dev/null 2>&1 && saver_info_draw; sv=1
         fi
-        rm -f $W/idlefz
+        rm -f $W/idlefz $W/saver_fz_fail
         dl_busy=0
         if [ -f $W/dl.active ]; then
             dl_age=$(( $(date +%s) - $(stat -c %Y $W/dl.active 2>/dev/null || echo 0) ))
@@ -303,7 +303,7 @@ sleep_apply_body() {
             [ "$(sleep_state)" = active ] && sa_aborted=1
             if [ "$sa_aborted" = 1 ]; then
                 echo active > $W/sleep.cur
-                rm -f $W/saver_frozen $W/saver_nofreeze $X/ctl/sleep
+                rm -f $W/saver_frozen $W/saver_nofreeze $W/saver_fz_fail $X/ctl/sleep
                 [ "$(freezer_state)" != THAWED ] && android_thaw 2>/dev/null
                 epd_send FULL
                 t "screensaver: woke before freeze, aborted saver"
@@ -341,8 +341,10 @@ sleep_apply_body() {
         saver_exit_check
         if [ -f $W/saver_frozen ] || [ "$(freezer_state)" != THAWED ]; then
             android_thaw 2>/dev/null
+        elif type vinput_reset >/dev/null 2>&1; then
+            vinput_reset thaw
         fi
-        rm -f $W/saver_frozen $W/saver_nofreeze $W/idlefz
+        rm -f $W/saver_frozen $W/saver_nofreeze $W/saver_fz_fail $W/idlefz
         type lock_reset_check >/dev/null 2>&1 && { lock_reset_check; lock_request; }
         ( usleep 500000; trust_unlock ) </dev/null >/dev/null 2>&1 3>&- &
         if [ -f $W/splash.on ]; then
@@ -411,6 +413,53 @@ sleep_apply_body() {
             ) </dev/null >/dev/null 2>&1 3>&- &
         fi ;;
     esac
+}
+# 进屏保时因开机/安装/编译/传书/下载未冻结（saver_nofreeze），待忙碌结束后由看门狗补冻一次
+# 上限 3 次连续失败（$W/saver_fz_fail），避免不可冻场景反复尝试；全程受 $W/sleep.lock 保护，防止与唤醒竞态
+sleep_saver_catchup() {
+    [ -f "$W/saver_nofreeze" ] && [ ! -f "$W/saver_frozen" ] && [ ! -f "$W/frozen" ] && [ ! -f "$W/restarting" ] || return 0
+    [ "$(cat "$W/sleep.cur" 2>/dev/null)" = saver ] || return 0
+    [ -f "$W/splash.on" ] || [ -f "$W/fwd.id" ] && return 0
+    if type pkg_busy >/dev/null 2>&1 && pkg_busy; then return 0; fi
+    if [ -f "$W/dl.active" ]; then
+        _sc_dl=$(( $(date +%s) - $(stat -c %Y "$W/dl.active" 2>/dev/null || stat -f %m "$W/dl.active" 2>/dev/null || echo 0) ))
+        [ "$_sc_dl" -lt 35 ] && return 0
+    fi
+    _sc_fail=0
+    [ -r "$W/saver_fz_fail" ] && read -r _sc_fail < "$W/saver_fz_fail" 2>/dev/null || true
+    case "$_sc_fail" in ''|*[!0-9]*) _sc_fail=0 ;; esac
+    [ "$_sc_fail" -ge 3 ] && return 0
+    type sleep_state >/dev/null 2>&1 || return 0
+    [ "$(sleep_state)" = saver ] || return 0
+    mkdir "$W/sleep.lock" 2>/dev/null || return 0
+    _sc_woke=0
+    if [ -f "$W/saver_nofreeze" ] && [ ! -f "$W/saver_frozen" ] && [ ! -f "$W/frozen" ] && [ "$(cat "$W/sleep.cur" 2>/dev/null)" = saver ]; then
+        _sc_st=$(sleep_state)
+        if [ "$_sc_st" = active ]; then
+            _sc_woke=1
+        elif [ "$_sc_st" = saver ]; then
+            if android_freeze; then
+                rm -f "$W/saver_nofreeze" "$W/saver_fz_fail"
+                touch "$W/saver_frozen"
+                if [ "$(sleep_state)" = active ]; then
+                    _sc_woke=1
+                else
+                    type sleep_wifi_off >/dev/null 2>&1 && sleep_wifi_off
+                    t "screensaver: deferred freeze completed (busy task finished)"
+                    sleep_plog "saver catchup (frozen)"
+                fi
+            else
+                _sc_fail=$((_sc_fail + 1))
+                echo "$_sc_fail" > "$W/saver_fz_fail"
+                t "screensaver: deferred freeze failed ($_sc_fail/3)"
+            fi
+        fi
+    fi
+    rmdir "$W/sleep.lock" 2>/dev/null
+    if [ "$_sc_woke" = 1 ] || { [ -f "$W/saver_frozen" ] && [ "$(sleep_state)" = active ]; }; then
+        sleep_apply active
+    fi
+    return 0
 }
 sleep_raw_state() { # powerd 原始状态；超时 / 调用失败时输出 __TIMEOUT__
     srs_out=$(vd_timeout 8 lipc-get-prop -s com.lab126.powerd state 2>/dev/null)
