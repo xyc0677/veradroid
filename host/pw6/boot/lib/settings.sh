@@ -296,8 +296,17 @@ smooth_apply() {
         *) KFB_SMOOTH=0 ;;
     esac
 }
-epd_send_smooth() { epd_send PACE ${KFB_PACE:-0}; epd_send CLEAN ${KFB_CLEAN:-0}; epd_send REAGL ${KFB_REAGL_MIN:-35}; epd_send SETTLE2 ${KFB_SETTLE2:-40}; epd_send SCROLLDU ${KFB_SCROLLDU:-0}; epd_send IMG ${KFB_IMG:-0}
+epd_send_smooth() { epd_send PACE ${KFB_PACE:-0}; epd_send CLEAN ${KFB_CLEAN:-0}; epd_send REAGL ${KFB_REAGL_MIN:-35}; epd_send SETTLE2 ${KFB_SETTLE2:-40}; epd_send SCROLLDU ${KFB_SCROLLDU:-0}; epd_send IMG ${KFB_IMG:-0}; epd_send QPASS ${KFB_QPASS:-0}
     epd_send SCROLLDELAY ${KFB_SCROLLDELAY:-500}; epd_send SCROLLSTYLE ${KFB_SCROLLSTYLE:-1}; epd_send GCN ${KFB_GCN:-0}; epd_send MONO ${KFB_MONO:-0}; epd_send MAXDEFER ${KFB_MAXDEFER:-1200}; epd_send FLIPINPUT ${KFB_FLIPINPUT:-2000}; epd_send TURNHOLD ${KFB_TURNHOLD:-0}; epd_send SCROLLWFM ${KFB_SCROLLWFM:-0}; }
+epd_send_batch() {
+    [ -n "$1" ] || return 0
+    [ -p "$X/epd.fifo" ] && alive "$W/epd.pid" || return 1
+    if type vd_timeout >/dev/null 2>&1; then
+        vd_timeout 3 sh -c 'printf "%s\n" "$1" > "$2"' sh "$1" "$X/epd.fifo"
+    else
+        printf '%s\n' "$1" > "$X/epd.fifo"
+    fi
+}
 
 # 把当前设置写给桌面看（/dev/kfb/settings）
 settings_publish() {
@@ -421,20 +430,26 @@ settings_apply() {
     # ANIM 必须先于 SET：显示桥收到 SET 会立刻重绘，若 ANIM 在后面，这次重绘仍用旧步数，
     # 下一条 P/D 又可能先碰到旧缓冲，导致“设置里选了 6 步，日志还是 12”。
     [ "${KFB_ANIM_MODE:-0}" != 0 ] && [ "${KFB_SWIPE:-1}" = 0 ] && KFB_SWIPE=2
-    epd_send SWIPEOK ${KFB_SWIPE:-1}
-    if [ "$(cat $W/appprof.pkg 2>/dev/null)" = home ]; then
-        epd_send ANIM 0
-    else
-        epd_send ANIM $KFB_ANIM_MODE $KFB_ANIM_DIR $KFB_ANIM_STEPS $KFB_ANIM_MIN
-    fi
-    epd_send SET $KFB_CONTRAST $KFB_DITHER $KFB_FLASH $KFB_INVERT $KFB_MODE $KFB_SETTLE ${KFB_LIGHTF:-0} ${KFB_DARKEN:-0}
-    epd_send COLOR ${KFB_COLOR:-1}
-    epd_send STYLUS ${KFB_STYLUS_INK:-1}
-    epd_send HOLD ${KFB_HOLD:-70}
-    epd_send QPASS ${KFB_QPASS:-0}
-    epd_send_smooth
     # 面板掉电延时：数字 = 毫秒；off = 还给驱动原来的值；没设 = 不碰
-    case "$KFB_PWRDOWN" in off) epd_send PWRDOWN -1 ;; ''|*[!0-9]*) ;; *) epd_send PWRDOWN $KFB_PWRDOWN ;; esac
+    # 先在 $(...) 外解析 case，避开老版本 sh / bash 3.2 解析 $(case ... ;; esac) 的语法缺陷
+    _sa_pwr=
+    case "$KFB_PWRDOWN" in off) _sa_pwr=-1 ;; ''|*[!0-9]*) ;; *) _sa_pwr=$KFB_PWRDOWN ;; esac
+    _sa_epd=$(
+        epd_send() { printf '%s\n' "$*"; }
+        epd_send SWIPEOK ${KFB_SWIPE:-1}
+        if [ "$(cat $W/appprof.pkg 2>/dev/null)" = home ]; then
+            epd_send ANIM 0
+        else
+            epd_send ANIM $KFB_ANIM_MODE $KFB_ANIM_DIR $KFB_ANIM_STEPS $KFB_ANIM_MIN
+        fi
+        epd_send SET $KFB_CONTRAST $KFB_DITHER $KFB_FLASH $KFB_INVERT $KFB_MODE $KFB_SETTLE ${KFB_LIGHTF:-0} ${KFB_DARKEN:-0}
+        epd_send COLOR ${KFB_COLOR:-1}
+        epd_send STYLUS ${KFB_STYLUS_INK:-1}
+        epd_send HOLD ${KFB_HOLD:-70}
+        epd_send_smooth
+        [ -n "$_sa_pwr" ] && epd_send PWRDOWN "$_sa_pwr"
+    )
+    epd_send_batch "$_sa_epd"
     # 仅 DNS_MODE 改动时才进容器跑 ndc（避免每次改显示/手势都阻塞命令循环 1–3 秒）
     if [ "$sa_dns_ch" = 1 ] || [ "$DNS_MODE" != "$dns_before" ]; then dns_apply; fi
     # 新键（docs/host-settings.md）：立即生效的部分
