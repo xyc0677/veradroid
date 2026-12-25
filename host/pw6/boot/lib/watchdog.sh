@@ -498,6 +498,7 @@ watchdog() {
             if [ ! -f $W/splash.on ] && { [ -f $W/saver_frozen ] || [ -f $W/saver_nofreeze ] || [ -f $X/ctl/sleep ]; } && type sleep_state >/dev/null 2>&1 && [ "$(sleep_state)" = active ]; then
                 sleep_reconcile
             fi
+            [ -f $W/saver_nofreeze ] && [ ! -f $W/saver_frozen ] && type sleep_saver_catchup >/dev/null 2>&1 && sleep_saver_catchup
         fi
         # 空闲冻结（idle.sh，IDLE_FREEZE）：冻 / 定时唤醒 / 放回 watchdog 线程。屏保冻结、返回 Kindle 时不管
         [ -f $W/saver_frozen ] || [ -f $W/frozen ] || { type idle_tick >/dev/null 2>&1 && idle_tick; }

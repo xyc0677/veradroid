@@ -473,6 +473,7 @@ watchdog() {
             if [ ! -f $W/splash.on ] && { [ -f $W/saver_frozen ] || [ -f $W/saver_nofreeze ] || [ -f $X/ctl/sleep ]; } && type sleep_state >/dev/null 2>&1 && [ "$(sleep_state)" = active ]; then
                 sleep_reconcile
             fi
+            [ -f $W/saver_nofreeze ] && [ ! -f $W/saver_frozen ] && type sleep_saver_catchup >/dev/null 2>&1 && sleep_saver_catchup
         fi
         if [ ! -f $W/saver_frozen ] && [ ! -f $W/frozen ]; then
             type sleep_charge_idle_tick >/dev/null 2>&1 && sleep_charge_idle_tick
