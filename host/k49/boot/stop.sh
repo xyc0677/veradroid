@@ -180,7 +180,7 @@ kmsg "container mounts released"
 [ -f "$VD/boot/lib/appprof.sh" ] && . "$VD/boot/lib/appprof.sh" && appprof_density_scrub >> $LOG 2>&1
 # the Kindle's own /mnt/base-us loop back to buffered I/O also on a stale-state stop (a crashed run must not leave it in
 # direct mode: the next start would see dio=1 already, not record it, and never restore it)
-[ -n "$STALE" ] && { rm -f $W/wifi.idleoff; cpu_gov_tune_restore 2>/dev/null || true; loopdio_restore 2>/dev/null || true; lmk_kernel_restore 2>/dev/null || true; ksm_restore 2>/dev/null || true; ktch_boost_restore 2>/dev/null || true; swapfile_off 2>/dev/null || true; rm -rf $W/kfb; storage_umount; exit 0; }
+[ -n "$STALE" ] && { rm -f $W/wifi.idleoff $W/epd.restarts $W/input.restarts $W/epd.last_t $W/input.last_t $W/vdmemd.restarts; cpu_gov_tune_restore 2>/dev/null || true; loopdio_restore 2>/dev/null || true; lmk_kernel_restore 2>/dev/null || true; ksm_restore 2>/dev/null || true; ktch_boost_restore 2>/dev/null || true; swapfile_off 2>/dev/null || true; rm -rf $W/kfb; storage_umount; exit 0; }
 cpu_gov_tune_restore 2>/dev/null || true
 readahead_restore 2>/dev/null || true
 loopdio_restore 2>/dev/null || true
@@ -191,7 +191,7 @@ wifi_ps_restore
 # 完整退出后 Wi-Fi 交还 Kindle：用户在面板里关过 Wi-Fi 的标记不能留到下一次（$W 在 /dev/shm，一直留到重启，
 # 之后唤醒不恢复 Wi-Fi、回 Kindle 时也不清 disableInterfaces；2026-12-07 审计）
 [ -z "$RS" ] && rm -f "$W/wifi.useroff"
-rm -f $W/wifi.idleoff $W/cmdline $W/power.fifo
+rm -f $W/wifi.idleoff $W/cmdline $W/power.fifo $W/epd.restarts $W/input.restarts $W/epd.last_t $W/input.last_t $W/vdmemd.restarts
 if [ -z "$RS" ] && [ -f "$W/fb0.rotate.orig" ]; then
     _fbr=$(cat "$W/fb0.rotate.orig" 2>/dev/null)
     [ -n "$_fbr" ] && [ -w /sys/class/graphics/fb0/rotate ] && echo "$_fbr" > /sys/class/graphics/fb0/rotate 2>/dev/null || true
