@@ -245,21 +245,44 @@ var_guard() {
     t "var: /var was ${vu0}% full: removed $vn old Kindle metrics batches (/var/tmp/fm-out-*), now $(var_used)%"
 }
 
+# 滑动窗口重启预算：健康运行 >= 120s 自动清零计数；连续 3 次崩溃后进入 60s 冷却并单次试探，
+# 避免长期仅屏保休眠不回 Kindle 时偶发崩溃耗尽终生 3 次上限，同时防止损坏二进制持续崩溃风暴。
+_sup_budget_ok() {
+    _sb_name=$1; _sb_max=$2; _sb_win=$3; _sb_cd=$4
+    _sb_now=
+    [ -r "${SUP_UPTIME:-/proc/uptime}" ] && read -r _sb_now _ < "${SUP_UPTIME:-/proc/uptime}" 2>/dev/null
+    _sb_now=${_sb_now%%.*}
+    case "$_sb_now" in ''|*[!0-9]*) _sb_now=$(date +%s 2>/dev/null || echo 0) ;; esac
+    _sb_n=0; [ -r "$W/$_sb_name.restarts" ] && read -r _sb_n < "$W/$_sb_name.restarts" 2>/dev/null || true
+    _sb_last=0; [ -r "$W/$_sb_name.last_t" ] && read -r _sb_last < "$W/$_sb_name.last_t" 2>/dev/null || true
+    case "$_sb_n" in ''|*[!0-9]*) _sb_n=0 ;; esac
+    case "$_sb_last" in ''|*[!0-9]*) _sb_last=0 ;; esac
+    if [ "$_sb_n" -gt 0 ]; then
+        if [ "$_sb_last" -le 0 ] || [ "$_sb_now" -lt "$_sb_last" ]; then
+            _sb_n=0
+        elif [ $((_sb_now - _sb_last)) -ge "$_sb_win" ]; then
+            _sb_n=0
+        elif [ "$_sb_n" -ge "$_sb_max" ]; then
+            [ $((_sb_now - _sb_last)) -ge "$_sb_cd" ] || return 1
+            _sb_n=$((_sb_max - 1))
+        fi
+    fi
+    _sup_n=$((_sb_n + 1))
+    echo "$_sup_n" > "$W/$_sb_name.restarts"
+    echo "$_sb_now" > "$W/$_sb_name.last_t"
+    return 0
+}
 helpers_supervise() {
     if [ -x "$VD/bin/veradroid-epd" ] && [ -f $W/epd.pid ] && ! alive $W/epd.pid; then
-        n=$(cat $W/epd.restarts 2>/dev/null || echo 0)
-        if [ "$n" -lt 3 ]; then
-            echo $((n + 1)) > $W/epd.restarts
-            t "display bridge (pid $(cat $W/epd.pid)) gone, restarting it ($((n + 1))/3); last log: $(tail -n 2 $W/epd.log 2>/dev/null | tr '\n' ' ')"
+        if _sup_budget_ok epd 3 "${SUP_WINDOW_S:-120}" "${SUP_COOLDOWN_S:-60}"; then
+            t "display bridge (pid $(cat $W/epd.pid)) gone, restarting it ($_sup_n/3); last log: $(tail -n 2 $W/epd.log 2>/dev/null | tr '\n' ' ')"
             cp $W/epd.log $W/epd.log.crashed 2>/dev/null
             display_start; epd_send REDRAW
         fi
     fi
     if [ -f $W/input.pid ] && ! alive $W/input.pid && [ ! -f $W/frozen ]; then
-        n=$(cat $W/input.restarts 2>/dev/null || echo 0)
-        if [ "$n" -lt 3 ]; then
-            echo $((n + 1)) > $W/input.restarts
-            t "touch front end (pid $(cat $W/input.pid)) gone, restarting it ($((n + 1))/3); last log: $(tail -n 2 $W/input.log 2>/dev/null | tr '\n' ' ')"
+        if _sup_budget_ok input 3 "${SUP_WINDOW_S:-120}" "${SUP_COOLDOWN_S:-60}"; then
+            t "touch front end (pid $(cat $W/input.pid)) gone, restarting it ($_sup_n/3); last log: $(tail -n 2 $W/input.log 2>/dev/null | tr '\n' ' ')"
             cp $W/input.log $W/input.log.crashed 2>/dev/null
             if input_touch_start; then
                 # 容器里的 /dev/input/event0、event1 是开机时绑进去的；Android 的 EventHub 在旧设备挂断时把它们删了，
@@ -311,19 +334,22 @@ helpers_supervise() {
         fi
     fi
     # vdmemd 异常退出（如被 OOM 杀掉）：兜底向所有残留 T 态容器进程发 SIGCONT 防止永久卡死，并拉起 vdmemd
-    if [ "${VDMEMD:-1}" != 0 ] && [ -x "$VD/bin/vdmemd" ] && [ -f $W/vdmemd.pid ] && ! alive $W/vdmemd.pid && [ ! -f $W/frozen ] && [ ! -f $W/restarting ]; then
-        if [ ! -f $W/saver_frozen ] && [ ! -f $W/idlefz ]; then
-            for _vp in $(ns_pids 2>/dev/null); do
-                case "$(sed 's/.*) //' /proc/$_vp/stat 2>/dev/null)" in T*) kill -CONT "$_vp" 2>/dev/null ;; esac
-            done
-        fi
-        n=$(cat $W/vdmemd.restarts 2>/dev/null || echo 0)
+    if [ "${VDMEMD:-1}" != 0 ] && [ -x "$VD/bin/vdmemd" ] && [ -f $W/vdmemd.pid ] && ! alive $W/vdmemd.pid && [ ! -f $W/frozen ] && [ ! -f $W/restarting ] && [ ! -f $W/saver_frozen ] && [ ! -f $W/idlefz ]; then
+        for _vp in $(ns_pids 2>/dev/null); do
+            _vs=; [ -r "/proc/$_vp/stat" ] && read -r _vs < "/proc/$_vp/stat" 2>/dev/null || continue
+            case "${_vs#*) }" in T*) kill -CONT "$_vp" 2>/dev/null ;; esac
+        done
+        n=0; [ -r "$W/vdmemd.restarts" ] && read -r n < "$W/vdmemd.restarts" 2>/dev/null || true
+        case "$n" in ''|*[!0-9]*) n=0 ;; esac
         if [ "$n" -lt 5 ]; then
             echo $((n + 1)) > $W/vdmemd.restarts
             t "vdmemd (pid $(cat $W/vdmemd.pid)) gone, thawed stopped apps and restarting ($((n + 1))/5)"
             ( cd / && exec env VDMEMD_FREEZE="${VDMEMD_FREEZE:-1}" VDMEMD_PARASITE="${VDMEMD_PARASITE:-1}" VDMEMD_EXCLUDE="${VDMEMD_EXCLUDE:-}" IDLE_FREEZE_EXCLUDE="${IDLE_FREEZE_EXCLUDE:-}" "$VD/bin/vdmemd" -w "$W" -x "$X" ) </dev/null >>$W/vdmemd.log 2>&1 &
             echo $! > "$W/vdmemd.pid"
             host_oom_protect
+        else
+            t "vdmemd (pid $(cat $W/vdmemd.pid)) gave up after $n restarts, thawed stopped apps"
+            rm -f "$W/vdmemd.pid"
         fi
     fi
 }
