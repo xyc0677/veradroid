@@ -97,14 +97,20 @@ hostnet_write() {
     gw=$(ip route 2>/dev/null | awk '$1 == "default" { for (i = 1; i < NF; i++) if ($i == "via") { print $(i + 1); exit } }')
     [ -n "$dev" ] || dev=$(wifi_dev)
     addr=$(ip -4 addr show dev "$dev" 2>/dev/null | awk '$1 == "inet" { print $2; exit }')
-    {
+    _hn_p=$$; [ -r /proc/self/stat ] && read -r _hn_p _ < /proc/self/stat 2>/dev/null || true
+    _hn_t="$X/.hostnet.tmp.$_hn_p"
+    if {
         echo "iface=$dev"
         [ -n "$addr" ] && echo "addr=$addr"
         [ -n "$gw" ] && echo "gw=$gw"
         dns_upstream | sed 's/^/dns=/'
-    } > $X/hostnet
-    chmod 644 $X/hostnet
-    t "net: host network for android: $(tr '\n' ' ' < $X/hostnet)"
+    } > "$_hn_t" 2>/dev/null && chmod 644 "$_hn_t" 2>/dev/null && mv -f "$_hn_t" "$X/hostnet" 2>/dev/null; then
+        t "net: host network for android: $(tr '\n' ' ' < $X/hostnet)"
+    else
+        rm -f "$_hn_t" 2>/dev/null
+        t "net: failed to write $X/hostnet"
+        return 1
+    fi
 }
 
 # 0.79–0.81 在 chroot 模式下跑的是没打补丁的 netd：它清掉了 Kindle 的策略路由（连 32766 main 都删了），只留自己的规则，

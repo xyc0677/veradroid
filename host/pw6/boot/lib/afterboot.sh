@@ -408,23 +408,17 @@ after_boot() {
     AB_ONCE=
     [ -n "$ABV" ] && [ "$(cat $ABM 2>/dev/null)" = "$ABV" ] || AB_ONCE=1
     if [ -n "$AB_ONCE" ]; then
-        # AOSP crash dialogs (e.g. a transient media provider restart) cover the e-ink UI.
-        adb_sh 'settings put global hide_error_dialogs 1; settings put global show_first_crash_dialog 0; settings put global show_restart_in_crash_dialog 0' >/dev/null 2>&1
-        # 充电提示音（#352）：带无线充电的机型（PW5 / PW6 签名版、Colorsoft）一开始无线充电，Android 就去放“无线充电”的提示音，
-        # 放不出来（没有可用的音频输出）MediaPlayer 抛异常，system_server 当场崩掉 -> 整屏黑掉、要按电源键才回来。关掉充电提示音
-        adb_sh 'settings put global charging_sounds_enabled 0' >/dev/null 2>&1
-        # 系统里没有开机向导（Provision）：不标记“已完成设置”时 HOME 键被忽略（user setup is in progress）、快捷设置受限
-        adb_sh 'settings put global device_provisioned 1; settings put secure user_setup_complete 1' >/dev/null 2>&1
-        # 允许“未知来源”：系统里没有“设置”应用，这个开关用户打不开。关着时 Android 里的一切安装（应用自己的更新、浏览器
-        # 下载后点开、文件管理器点 APK）都被软件包安装程序拦下：“出于安全考虑，您的手机已设置为禁止安装来源不明的应用”，
-        # 点“设置”也没反应（用户说的“更新应用没权限”；一台 PW6 测试机上 0.94 实测，打开后同一个更新在安装程序里正常装上）。
-        adb_sh 'settings put secure install_non_market_apps 1' >/dev/null 2>&1
-        # 用不到的后台服务：通知排序助手常驻约 37 MB；并关闭云备份与后台扫描省电（参考文石 Go 6 Gen 2）
-        adb_sh 'pm disable-user --user 0 android.ext.services; settings put secure backup_enabled 0; settings put global wifi_scan_always_enabled 0' >/dev/null 2>&1
+        # 合并为单次 adb_sh 进入容器，减少开机完成瞬间的 nsenter + sh 进程创建开销：
+        #   - 禁用 AOSP 崩溃弹窗与充电提示音（#352 无线充电 MediaPlayer 崩溃）
+        #   - 标记 device_provisioned / user_setup_complete（无 Provision 向导时放行 HOME 键）
+        #   - 允许未知来源安装（install_non_market_apps=1）
+        #   - 停用通知排序助手（省 ~37 MB）并关闭云备份与 Wi-Fi 后台扫描
+        _ab_cmd='settings put global hide_error_dialogs 1; settings put global show_first_crash_dialog 0; settings put global show_restart_in_crash_dialog 0; settings put global charging_sounds_enabled 0; settings put global device_provisioned 1; settings put secure user_setup_complete 1; settings put secure install_non_market_apps 1; pm disable-user --user 0 android.ext.services; settings put secure backup_enabled 0; settings put global wifi_scan_always_enabled 0'
         if lowmem; then
-            adb_sh 'for p in com.android.printspooler com.android.managedprovisioning com.android.companiondevicesupport com.android.bookmarkprovider com.android.providers.calendar com.android.calendar com.android.sharedstoragebackup com.android.camera2 com.android.gallery3d; do pm disable-user --user 0 $p >/dev/null 2>&1; done; settings put global wifi_scan_always_enabled 0; setprop dalvik.vm.heapgrowthlimit 128m; setprop dalvik.vm.heapsize 192m' >/dev/null 2>&1 || true
-            t "low-ram: disabled extra pkgs"
+            _ab_cmd="$_ab_cmd; for p in com.android.printspooler com.android.managedprovisioning com.android.companiondevicesupport com.android.bookmarkprovider com.android.providers.calendar com.android.calendar com.android.sharedstoragebackup com.android.camera2 com.android.gallery3d; do pm disable-user --user 0 \$p >/dev/null 2>&1; done; setprop dalvik.vm.heapgrowthlimit 128m; setprop dalvik.vm.heapsize 192m"
         fi
+        adb_sh "$_ab_cmd" >/dev/null 2>&1 || true
+        lowmem && t "low-ram: disabled extra pkgs"
     fi
     # 低内存机型（< 700MB）首次开机归零系统动画，避免 60Hz 过渡动画白烧 CPU；仅首次执行且不覆盖用户手动覆写
     if lowmem_ram && [ ! -f "$SYS/data/.vd-anim-zero" ]; then
