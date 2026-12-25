@@ -287,6 +287,7 @@ after_boot() {
     binder_repair 2>/dev/null || true
     local i=0 w=2 n t0 el P0
     MEDIA_STOPPED=
+    _ab_nosec=0; grep -q '^Seccomp:' /proc/self/status 2>/dev/null || _ab_nosec=1
     t0=$(cut -d. -f1 /proc/uptime); P0=$(cat $W/pid 2>/dev/null)
     # First boot after an upgrade re-dexopts every app (the installer clears dalvik-cache): with a big app such as
     # WeRead that took 11 min on a 5.17 emulator. Giving up after 5 min skipped the whole after_boot for that session
@@ -299,12 +300,14 @@ after_boot() {
         # Android was restarted while we waited: the new start has its own after_boot.
         [ -z "$P0" ] || [ "$P" = "$P0" ] || return 0
         # Do not run settings before boot_completed: every adb_sh is an nsenter+Android shell.
-        [ "$(adb_sh 'getprop sys.boot_completed' 2>/dev/null | tr -d '\r\n')" = 1 ] && break
         # 内核没有 seccomp（3.0 / 4.1 的 Kindle 都没开）：mediacodec / mediaextractor 一进 minijail 就 abort，init 每几秒重启一次。
-        # 开机期间就要停：Oasis 3 模拟器上这两个循环吃满两个核，system_server 15 分钟都没开完机。它们在这些机器上本来就用不了。
-        if [ -z "$MEDIA_STOPPED" ] && ! grep -q '^Seccomp:' /proc/self/status 2>/dev/null &&
-           [ -n "$(adb_sh 'getprop init.svc.mediacodec' 2>/dev/null | tr -d '\r\n')" ]; then
-            adb_sh 'setprop ctl.stop mediacodec; setprop ctl.stop mediaextractor' >/dev/null 2>&1 && { MEDIA_STOPPED=1; t "no seccomp: stopped mediacodec / mediaextractor"; }
+        # 开机期间就要停：Oasis 3 模拟器上这两个循环吃满两个核，system_server 15 分钟都没开完机。合并进同一次 adb_sh 探测。
+        if [ "$_ab_nosec" = 1 ] && [ -z "$MEDIA_STOPPED" ]; then
+            _ab_out=$(adb_sh 'bc=$(getprop sys.boot_completed); mc=$(getprop init.svc.mediacodec); ms=0; [ -n "$mc" ] && { setprop ctl.stop mediacodec; setprop ctl.stop mediaextractor; ms=1; }; echo "$bc:$ms"' 2>/dev/null | tr -d '\r\n')
+            case "$_ab_out" in *:1) MEDIA_STOPPED=1; t "no seccomp: stopped mediacodec / mediaextractor" ;; esac
+            case "$_ab_out" in 1:*) break ;; esac
+        else
+            [ "$(adb_sh 'getprop sys.boot_completed' 2>/dev/null | tr -d '\r\n')" = 1 ] && break
         fi
         el=$(( $(cut -d. -f1 /proc/uptime) - t0 ))
         [ $el -ge 1800 ] && { t "after_boot: boot not completed after ${el}s"; return 0; }
@@ -372,20 +375,14 @@ after_boot() {
     AB_ONCE=
     [ -n "$ABV" ] && [ "$(cat $ABM 2>/dev/null)" = "$ABV" ] || AB_ONCE=1
     if [ -n "$AB_ONCE" ]; then
-        # AOSP crash dialogs (e.g. a transient media provider restart) cover the e-ink UI.
-        adb_sh 'settings put global hide_error_dialogs 1; settings put global show_first_crash_dialog 0; settings put global show_restart_in_crash_dialog 0' >/dev/null 2>&1
-        # 充电提示音（#352）：带无线充电的机型（PW5 / PW6 签名版、Colorsoft）一开始无线充电，Android 就去放“无线充电”的提示音，
-        # 放不出来（没有可用的音频输出）MediaPlayer 抛异常，system_server 当场崩掉 -> 整屏黑掉、要按电源键才回来。关掉充电提示音
-        adb_sh 'settings put global charging_sounds_enabled 0' >/dev/null 2>&1
-        # 系统里没有开机向导（Provision）：不标记“已完成设置”时 HOME 键被忽略（user setup is in progress）、快捷设置受限
-        adb_sh 'settings put global device_provisioned 1; settings put secure user_setup_complete 1' >/dev/null 2>&1
-        # 用不到的后台服务：通知排序助手常驻约 37 MB；并关闭云备份与后台扫描省电（参考文石 Go 6 Gen 2）
-        adb_sh 'pm disable-user --user 0 android.ext.services; settings put secure backup_enabled 0; settings put global wifi_scan_always_enabled 0' >/dev/null 2>&1
+        # 合并为单次 adb_sh 进入容器，减少开机完成瞬间的 nsenter + sh 进程创建开销
+        _ab_cmd='settings put global hide_error_dialogs 1; settings put global show_first_crash_dialog 0; settings put global show_restart_in_crash_dialog 0; settings put global charging_sounds_enabled 0; settings put global device_provisioned 1; settings put secure user_setup_complete 1; pm disable-user --user 0 android.ext.services; settings put secure backup_enabled 0; settings put global wifi_scan_always_enabled 0'
         if lowmem; then
             set -- $(heap_values); hg=$1; hs=$2   # 和 heap_fix 一致（memory.sh）
-            adb_sh 'for p in com.android.printspooler com.android.managedprovisioning com.android.companiondevicesupport com.android.bookmarkprovider com.android.providers.calendar com.android.calendar com.android.sharedstoragebackup com.android.camera2 com.android.gallery3d; do pm disable-user --user 0 $p >/dev/null 2>&1; done; settings put global wifi_scan_always_enabled 0; setprop dalvik.vm.heapgrowthlimit '"$hg"'; setprop dalvik.vm.heapsize '"$hs" >/dev/null 2>&1 || true
-            t "low-ram: disabled extra pkgs"
+            _ab_cmd="$_ab_cmd; for p in com.android.printspooler com.android.managedprovisioning com.android.companiondevicesupport com.android.bookmarkprovider com.android.providers.calendar com.android.calendar com.android.sharedstoragebackup com.android.camera2 com.android.gallery3d; do pm disable-user --user 0 \$p >/dev/null 2>&1; done; setprop dalvik.vm.heapgrowthlimit $hg; setprop dalvik.vm.heapsize $hs"
         fi
+        adb_sh "$_ab_cmd" >/dev/null 2>&1 || true
+        lowmem && t "low-ram: disabled extra pkgs"
     fi
     # 低内存机型（< 700MB）首次开机归零系统动画，避免 60Hz 过渡动画白烧 CPU；仅首次执行且不覆盖用户手动覆写
     if lowmem_ram && [ ! -f "$SYS/data/.vd-anim-zero" ]; then

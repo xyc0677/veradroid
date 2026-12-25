@@ -92,6 +92,11 @@ status_batt_write() {
     case "$1" in ''|*[!0-9]*) return 0 ;; esac
     [ "$1" -ge 0 ] && [ "$1" -le 100 ] 2>/dev/null || return 0
     _sb_chg=0; [ "$2" = 1 ] && _sb_chg=1
+    if [ -f "$X/ctl/batt" ] && [ ! -L "$X/ctl/batt" ]; then
+        _sb_l1=; _sb_l2=; _sb_l3=
+        { IFS= read -r _sb_l1; IFS= read -r _sb_l2; IFS= read -r _sb_l3; } < "$X/ctl/batt" 2>/dev/null || true
+        [ "$_sb_l1" = "battery=$1" ] && [ "$_sb_l2" = "charging=$_sb_chg" ] && [ -z "$_sb_l3" ] && return 0
+    fi
     _sb_p=$$; [ -r /proc/self/stat ] && read -r _sb_p _ < /proc/self/stat 2>/dev/null || true
     { echo "battery=$1"; echo "charging=$_sb_chg"; } > "$X/ctl/batt.tmp.$_sb_p" 2>/dev/null \
         && chmod 0644 "$X/ctl/batt.tmp.$_sb_p" 2>/dev/null \
