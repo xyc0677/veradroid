@@ -40,8 +40,30 @@ final class Token {
         return readFile(LEGACY_FILE);
     }
 
+    static boolean isBound(Context c) {
+        String t = get(c);
+        return t != null && t.length() > 0;
+    }
+
+    static String boundUser(Context c) {
+        String u = Store.prefs(c, "home").getString("device_bind_user", "");
+        return u != null ? u.trim() : "";
+    }
+
+    static void setBoundUser(Context c, String u) {
+        String v = u != null ? u.trim() : "";
+        Store.prefs(c, "home").edit().putString("device_bind_user", v).commit();
+    }
+
+    static long boundAt(Context c) {
+        return Store.prefs(c, "home").getLong("device_bind_at", 0L);
+    }
+
     static void put(Context c, String t) {
-        Store.prefs(c, "home").edit().putString("device_token", t).commit();
+        Store.prefs(c, "home").edit()
+            .putString("device_token", t)
+            .putLong("device_bind_at", System.currentTimeMillis())
+            .commit();
         try {
             File target = file(c);
             File dir = target.getParentFile();
@@ -73,7 +95,11 @@ final class Token {
     }
 
     static void clear(Context c) {
-        Store.prefs(c, "home").edit().remove("device_token").commit();
+        Store.prefs(c, "home").edit()
+            .remove("device_token")
+            .remove("device_bind_user")
+            .remove("device_bind_at")
+            .commit();
         try { file(c).delete(); } catch (Exception ignored) { }
         try { LEGACY_FILE.delete(); } catch (Exception ignored) { }
     }

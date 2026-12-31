@@ -14,13 +14,16 @@ grep -q 'pinyin.tsv' $M/src/com/veradroid/ime/*.java && fail "the old pinyin.tsv
 grep -q '"HINT 2500 5' $M/src/com/veradroid/ime/VeraImeService.java || fail "IME close HINT (0.96) lost"
 grep -q 'HorizontalScrollView' $M/src/com/veradroid/ime/*.java && fail "candidate bar must page, not scroll"
 grep -qE 'Animat|ValueAnimator' $M/src/com/veradroid/ime/*.java && fail "no animations in the IME"
-if [ -n "$DAT" ] && command -v javac >/dev/null 2>&1 && javac -version >/dev/null 2>&1; then
+JAVAC=javac; JAVA=java
+for d in /opt/homebrew/opt/openjdk/bin /usr/local/opt/openjdk/bin; do [ -x $d/javac ] && { JAVAC=$d/javac; JAVA=$d/java; }; done
+if command -v "$JAVAC" >/dev/null 2>&1 && "$JAVAC" -version >/dev/null 2>&1; then
     o=${TMPDIR:-/tmp}/vd-ime-jvm.$$; rm -rf $o; mkdir -p $o
-    javac -encoding UTF-8 -nowarn -d $o $M/src/com/veradroid/ime/PinyinDict.java $M/src/com/veradroid/ime/PinyinDecoder.java \
-        $M/src/com/veradroid/ime/UserDict.java $M/src/com/veradroid/ime/KeyGrid.java $M/src/com/veradroid/ime/Kana.java $M/tests-jvm/com/veradroid/ime/*.java 2>&1 | grep -v '^Note' 
-    java -cp $o com.veradroid.ime.DecoderTest $M/assets/pinyin.dat; rc=$?
-    java -cp $o com.veradroid.ime.KanaTest || rc=1
-    rm -rf $o; [ $rc = 0 ] || fail "DecoderTest / KanaTest"
+    "$JAVAC" -encoding UTF-8 -nowarn -d $o $M/src/com/veradroid/ime/PinyinDict.java $M/src/com/veradroid/ime/PinyinDecoder.java \
+        $M/src/com/veradroid/ime/UserDict.java $M/src/com/veradroid/ime/KeyGrid.java $M/src/com/veradroid/ime/Kana.java $M/src/com/veradroid/ime/Symbols.java $M/tests-jvm/com/veradroid/ime/*.java 2>&1 | grep -v '^Note'
+    "$JAVA" -Dfile.encoding=UTF-8 -cp $o com.veradroid.ime.DecoderTest $M/assets/pinyin.dat; rc=$?
+    "$JAVA" -Dfile.encoding=UTF-8 -cp $o com.veradroid.ime.KanaTest || rc=1
+    "$JAVA" -Dfile.encoding=UTF-8 -cp $o com.veradroid.ime.SymbolsTest || rc=1
+    rm -rf $o; [ $rc = 0 ] || fail "DecoderTest / KanaTest / SymbolsTest"
 else
     echo "no JDK or no dictionary here: JVM tests skipped"
 fi

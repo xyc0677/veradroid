@@ -28,7 +28,11 @@ APPSLIM_SET=86
 appslim_valid_pkg() { case "$1" in ''|*[!A-Za-z0-9._]*) return 1 ;; esac; [ ${#1} -le 200 ]; }
 
 # 清单里出现的包
-appslim_pkgs() { awk '/^[ \t]*(#|$)/ { next } { print $1 }' "$APPSLIM_CONF" 2>/dev/null | sort -u; }
+appslim_pkgs() {
+    { awk '/^[ \t]*(#|$)/ { next } { print $1 }' "$APPSLIM_CONF" 2>/dev/null
+      # 改名双开的微信读书（com.tencent.weread.einl……）：部件和墨水屏版一样，用它的清单
+      type weread_pkgs >/dev/null 2>&1 && for asp_p in $(weread_pkgs); do case "$asp_p" in com.tencent.weread.?*) echo "$asp_p" ;; esac; done; } | sort -u
+}
 
 # 装着的版本号（packages.xml，7.1 是文本 XML；没装 = 空）
 appslim_vc() {
@@ -36,11 +40,13 @@ appslim_vc() {
 }
 
 # 系统现在认的版本号（dumpsys，约 1 秒；刚装完 packages.xml 要过几秒才写盘，做的时候用这个）
-appslim_vc_live() { adb_sh "dumpsys package $1" 2>/dev/null | tr -d '\r' | sed -n 's/^ *versionCode=\([0-9]*\).*/\1/p' | head -n 1; }
+appslim_vc_live() { adb_sh "dumpsys package $1" 2>/dev/null | tr -d '\r' 2>/dev/null | sed -n 's/^ *versionCode=\([0-9]*\).*/\1/p' | head -n 1; }
 
 # 清单里这个包、这个版本的行（第 3 列起）：appslim_rows <包> <版本号>
 appslim_rows() {
-    awk -v p="$1" -v vc="$2" -v lm="$(lowmem_ram 2>/dev/null && echo 1 || echo 0)" '
+    asr_p=$1
+    case "$1" in com.tencent.weread.?*) grep -q "^$1 " "$APPSLIM_CONF" 2>/dev/null || asr_p=com.tencent.weread.eink ;; esac
+    awk -v p="$asr_p" -v vc="$2" -v lm="$(lowmem_ram 2>/dev/null && echo 1 || echo 0)" '
         /^[ \t]*(#|$)/ { next }
         { sub(/[ \t]*#.*/, "") }
         $1 != p || NF < 3 { next }

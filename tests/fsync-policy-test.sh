@@ -14,7 +14,7 @@ grep -q vd_fsync_lowvalue "$T/policy.inc" || { echo "FAIL: policy block missing"
 cp "$R/tests/fsync/fsync_policy.c" "$R/tests/fsync/fsync_mock.c" "$T/"
 gcc -O1 -Wall -Werror -DPOLICY -I"$T" "$T/fsync_policy.c" -o "$T/pol"
 "$T/pol" | tee "$T/log1"; grep -q '^PASSED' "$T/log1"
-sed 's/^int ioctl(int fd, int req, \.\.\.)$/int ioctl(int fd, unsigned long req, ...)/' "$S" > "$T/vdshim.c"
+sed 's/^int ioctl(int fd, int req, \.\.\.)$/int ioctl(int fd, unsigned long req, ...)/; s/^int setpriority(int which, int who, /int setpriority(__priority_which_t which, id_t who, /' "$S" > "$T/vdshim.c"
 grep -q 'unsigned long req' "$T/vdshim.c" || { echo "FAIL: ioctl prototype not found"; exit 1; }
 gcc -O2 -std=gnu99 -fPIC -shared -Wall -Wno-format-truncation -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 "$T/vdshim.c" -o "$T/libvdshim.so" -ldl
 gcc -O2 -fPIC -shared "$T/fsync_mock.c" -o "$T/fsync_mock.so"

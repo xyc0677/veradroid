@@ -49,10 +49,23 @@ public class HostService extends Service {
         startActivity(new Intent(this, ResumeNudgeActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION));
     }
 
+    /**
+     * 把“有没有设锁屏密码”写给宿主（/dev/kfb/home/lock.v1）。全新安装后第一次开机时，宿主要等开机完成后几分钟才建好
+     * /dev/kfb/home（要先在 packages.list 里查到桌面的 uid；PW6 模拟器实测开机完成后约 3 分钟），这之前写不进去：
+     * 写失败就每分钟再试一次，最多 8 次。
+     */
+    private int announceTries;
+    private final Runnable announceLock = new Runnable() { @Override public void run() {
+        if (LockScreen.announce(HostService.this) || ++announceTries >= 8) return;
+        handler.postDelayed(this, 60000L);
+    } };
+
     @Override public void onCreate() {
         super.onCreate();
         appCtx = getApplicationContext();
         HostLink.init(this);
+        TapZones.reset();
+        startTzTouchWatch();
         observer = new CtlWatch.Listener() {
             @Override public void onCtl(final String path) {
                 if (path == null) return;
@@ -60,6 +73,8 @@ public class HostService extends Service {
             }
         };
         CtlWatch.add(observer);
+        handler.post(announceLock);   // 宿主据此在冻结前等密码页盖上（lock.sh lock_wait）
+        ImageReader.recoverEink(this);   // 上次看 PDF / 漫画时临时改的全局显示设置没来得及改回去：现在改回去
         handler.post(new Runnable() { @Override public void run() { handle("app"); } });
         // 宿主在桌面起来之前就写好的提示（开机时 apps 文件夹里的 APK 装不上）
         handler.post(new Runnable() { @Override public void run() {
@@ -100,11 +115,19 @@ public class HostService extends Service {
         // LMK 杀掉 com.veradroid.home 后系统按 START_STICKY 只重建 HostService（不重建 HomeActivity）：
         // 若用户开了“三大金刚键”，必须在此重新拉起 NavBarService，防止 512 MB 机型阅读时三大金刚丢失。
         try { NavBarService.apply(this); } catch (Throwable t) { android.util.Log.w("VeraHome", "navbar apply: " + t); }
+        NavBallService.apply(this);   // 开了悬浮导航球：桌面进程被系统回收后重新拉起
+        RotLockService.sync(this);    // 横屏（90 / 270）时锁住屏幕本来的方向，应用不能把画面转回竖屏（#310 / #542）
         try {
             android.content.IntentFilter f = new android.content.IntentFilter(Intent.ACTION_CLOSE_SYSTEM_DIALOGS);
             f.addAction(Intent.ACTION_SCREEN_OFF);
             registerReceiver(panelCloser, f);
         } catch (Throwable t) { android.util.Log.w("VeraHome", "panel closer: " + t); }
+        // #511：开机空闲后预构建下拉面板 View 树（仅建对象、不 addView），消除首次下拉冷建 150~300ms 卡顿
+        handler.postDelayed(new Runnable() {
+            @Override public void run() {
+                try { Panel.prewarm(HostService.this); } catch (Throwable ignored) { }
+            }
+        }, 4000L);
     }
 
     // 前台应用的包名写到 /dev/kfb/fg，宿主的 veradroid-input 据此在某些应用里关掉“底边上划返回”（微信读书上划 = 工具栏）。
@@ -129,6 +152,40 @@ public class HostService extends Service {
     // 兜底：任务栈通知在模拟器上会漏（连开三个应用，有的那次一次通知都没收到，后台保留应用就没动作）。
     // 每 30 秒看一眼栈顶（一次 getRunningTasks(1)，没变就什么都不做），减少离线阅读时的跨进程唤醒。
     private final Runnable fgPoll = new Runnable() { @Override public void run() { writeForeground(); LightSchedule.tick(HostService.this, false); handler.postDelayed(this, 30000); } };
+    // R67 / #470：仅当前台第三方应用开启了 TAPZONE（点屏翻页）时，按 1 秒节拍复核同包内 Activity 是否切回书架/书库，
+    // 防止书架点击书本封面被 veradroid-input 吞掉；没开 TAPZONE 或回桌面时立即停掉，零额外唤醒。
+    static final long TZ_POLL_MS = 5000L;
+    private final Runnable tzPoll = new Runnable() {
+        @Override public void run() {
+            writeForeground();
+        }
+    };
+    // 同一个应用里从阅读页按返回退回书架，系统不发任务栈通知（走查 Mini 0.4.125 候选：两台模拟器 12 次全没通知），以前靠上面
+    // 每秒一次的轮询兜住。现在改成跟着触摸走：宿主触摸程序每次按下都更新 /dev/kfb/lasttouch 的修改时间，看到以后 0.4 秒、1.5 秒、
+    // 4 秒各复核一次；只在前台应用开了点屏翻页时才复核，不触摸就不复核。上面的轮询留着当兜底，间隔放到 5 秒。
+    static final long[] TZ_TOUCH_MS = { 400L, 1500L, 4000L };
+    private volatile boolean tzWatch;
+    private FileObserver tzTouchObs;
+    private final Runnable tzTouch = new Runnable() {
+        @Override public void run() {
+            writeForeground();
+        }
+    };
+    private void startTzTouchWatch() {
+        if (tzTouchObs != null) return;
+        try {
+            tzTouchObs = new FileObserver(HostLink.KFB, FileObserver.ATTRIB | FileObserver.CREATE) {
+                @Override public void onEvent(int ev, String name) {
+                    if (!tzWatch || !"lasttouch".equals(name)) return;
+                    handler.removeCallbacks(tzTouch);
+                    for (long d : TZ_TOUCH_MS) handler.postDelayed(tzTouch, d);
+                }
+            };
+            tzTouchObs.startWatching();
+        } catch (Throwable t) {
+            android.util.Log.w("VeraHome", "tap zones: cannot watch touches: " + t);
+        }
+    }
     private static volatile HostService activeService;
     private static ITaskStackListener taskStackListener;
     private static boolean taskStackRegistered;
@@ -208,14 +265,23 @@ public class HostService extends Service {
             : cls.equals(ReaderActivity.class.getName()) ? AppProf.READER : "home";
         if (prof != null && !prof.equals(profPkg)) {
             if (AppProf.host()) {
-                if (!prof.equals("home") && !prof.equals(launchedPkg)) HostLink.epd("LAUNCH " + AppProf.LAUNCH_MS);
+                // R67：本地书库阅读器（AppProf.READER）与桌面同进程直接出首帧，不发 5 秒 LAUNCH 挡屏（避免稀疏标题/封面页被误判空白压住）
+                if (!prof.equals("home") && !prof.equals(AppProf.READER) && !prof.equals(launchedPkg)) HostLink.epd("LAUNCH " + AppProf.LAUNCH_MS);
                 AppProf.fg(prof);
             }
             launchedPkg = null;
             profPkg = prof;
         }
+        // R67 / #470：第三方阅读 App 开启点屏翻页（TAPZONE）后，切到书架/书库/详情/设置等非阅读页时自动放行触摸
+        TapZones.cover("nonreader", TapZoneRules.nonReaderActivity(pkg, cls));
+        handler.removeCallbacks(tzPoll);
+        // 以前每秒查一次：开着点屏翻页读书时桌面和系统服务每秒都被叫醒一次。界面切换有任务栈通知（30 ms + 1.5 秒各看一次），
+        // 同一个应用里退回书架靠触摸后的复核（tzTouch）；这里只是兜底（都漏了时 5 秒内改对）和给记号续期，不用那么勤
+        tzWatch = AppProf.hasTapZone(pkg);
+        if (tzWatch) handler.postDelayed(tzPoll, TZ_POLL_MS);
         Stats.onForeground(this, pkg, cls);
         Kids.onForeground(this, pkg);   // 儿童模式：不允许的应用 / 超时 / 睡前就盖一层说明
+        ReadFocusGate.onForeground(this, pkg, cls);   // 读书专注时段（R27）：时段里切到非阅读类应用，先盖一页“现在是读书时间”
         BootResume.noteForeground(this, pkg);
         StatusBarService.onForeground(this, pkg, cls);
         if (pkg.equals(lastFg)) return;
@@ -258,6 +324,7 @@ public class HostService extends Service {
 
     @Override public void onDestroy() {
         Stats.flushForeground(this);
+        tzWatch = false; if (tzTouchObs != null) { try { tzTouchObs.stopWatching(); } catch (Throwable ignored) { } tzTouchObs = null; }
         handler.removeCallbacksAndMessages(null);
         if (noticeDialog != null) { try { if (noticeDialog.isShowing()) noticeDialog.dismiss(); } catch (Throwable ignored) { } noticeDialog = null; noticeText = null; }
         if (usbDialog != null) { try { if (usbDialog.isShowing()) usbDialog.dismiss(); } catch (Throwable ignored) { } usbDialog = null; }
@@ -359,7 +426,7 @@ public class HostService extends Service {
     }
 
     private void handle(String name) {
-        if ("sleep".equals(name)) { Stats.flushForeground(this); return; }
+        if ("sleep".equals(name)) { Stats.flushForegroundSync(this); return; }   // 马上要被冻结：同步写盘
         if ("woke".equals(name)) { wakeNudge(new File(HostLink.CTL + name)); LightSchedule.tick(this, true); return; }
         if ("batt".equals(name) || "status".equals(name)) { lowBattCheck(); return; }
         // 微信读书预编译锁（宿主 compile.sh 的 COMPILE_LOCK）：文件到了就盖上，之后 CompileLock 自己每 5 秒看文件还在不在
@@ -428,10 +495,19 @@ public class HostService extends Service {
             deleteCtl(f);
             if (LockScreen.enabled(this)) { LockScreen.clear(this); VeraToast.show(this, "锁屏密码已清除"); }
         } else if (name.startsWith("act.")) {
-            writeActAck(name);
             deleteCtl(f);
             Perf.begin();   // 宿主手势到达：从这里算面板 / 切换器打开用了多久
             String act = name.substring(4);
+            // 宿主要停 / 冻 Android 了（返回 Kindle、关闭、重启）：把攒着的阅读时长同步写盘，写完才应答，宿主等这个应答（最多 1.5 秒）。
+            // 内存小的机器和老内核返回 Kindle 是完全退出，不发 ctl/sleep，以前攒着的时长直接没了（走查 2.0.209 候选：读 125 秒 +0 秒）
+            if (act.equals("flush")) { Stats.flushForegroundSync(this); writeActAck(name); return; }
+            // #511：下拉面板优先进入打开/关闭绘制路径，再写 ack，减少首帧前主线程磁盘原子写 I/O
+            if (act.equals("panel") && !LockScreen.showing()) {
+                if (Panel.isOpen()) Panel.close(); else Panel.open(this);
+                writeActAck(name);
+                return;
+            }
+            writeActAck(name);
             if (act.equals("lock")) { LockScreen.show(this); return; }
             if (act.equals("portal")) { if (PortalActivity.url() != null && !LockScreen.showing()) start(PortalActivity.class); return; }
             if (act.equals("touchlock")) { VeraToast.show(this, "触摸锁着：按电源键休眠、再按一下唤醒就解开（翻页键照常能用）"); return; }
@@ -441,6 +517,7 @@ public class HostService extends Service {
             else if (act.equals("switch")) { Panel.close(); start(SwitcherActivity.class); }
             else if (act.equals("appopt")) appOpt();
             else if (act.equals("stats")) { Panel.close(); start(ReceiptActivity.class); }
+            else if (act.equals("clean")) { Panel.close(); Panel.cleanNow(this, Cleaner.foregroundApp(this)); }   // 手势“清理后台”（#638）：和面板的“清后台”同一条路
             else if (act.equals("home")) { Panel.close(); goHome(false); }
             else if (act.equals("back")) key(KeyEvent.KEYCODE_BACK);
             else if (act.equals("screenshot")) {
@@ -549,9 +626,9 @@ public class HostService extends Service {
         try {
             android.app.Notification n = new android.app.Notification.Builder(this)
                 .setSmallIcon(android.R.drawable.stat_sys_warning)
-                .setContentTitle(title)
-                .setContentText(text)
-                .setStyle(new android.app.Notification.BigTextStyle().bigText(text))
+                .setContentTitle(L.t(title))
+                .setContentText(L.t(text))
+                .setStyle(new android.app.Notification.BigTextStyle().bigText(L.t(text)))
                 .setAutoCancel(true)
                 .build();
             ((android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(noticeId++, n);
@@ -562,7 +639,7 @@ public class HostService extends Service {
         // 已经有一个提示框开着（开机时几个 APK 一起失败）：接在同一个框里，不叠好几层
         String item = title + "\n" + text;
         if (noticeDialog != null && noticeDialog.isShowing() && noticeText != null) {
-            noticeText.setText(noticeText.getText() + "\n\n" + item);
+            noticeText.setText(noticeText.getText() + "\n\n" + L.t(item));
             return;
         }
         try {

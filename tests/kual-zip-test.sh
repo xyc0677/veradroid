@@ -1,5 +1,5 @@
 #!/bin/sh
-# 两个 KUAL 插件包要和源文件一致（tools/kual/build-kual-zips.py 打包）：veradroid-kual.zip 曾经停在 11-29，
+# 两个 KUAL 插件包和四个入口包要和源文件一致（tools/kual/build-kual-zips.py 打包）：veradroid-kual.zip 曾经停在 11-29，
 # 缺“回到上一版”，publish-static.sh 的逐文件核对会拦住发版；管理器插件以前是手工打包的。
 cd "$(dirname "$0")/.." || exit 2
 fail=0

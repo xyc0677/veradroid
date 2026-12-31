@@ -15,7 +15,9 @@ need   "$S/StatusBarService.java" 'tri\.lineTo\(w / 2f, h\)' 'status bar chevron
 need   "$S/StatusBarService.java" 'LayoutParams\(dp\(14\), dp\(7\)\)' 'status bar triangle fits the 20dp bar'
 # 2. Send to Kindle tile was only an instruction dialog
 forbid "$S/HomeActivity.java" 'inboxCell\(' 'Send to Kindle tile still on the home grid'
-need   "$S/HomeActivity.java" 'items\.size\(\) \+ 2' 'two pinned tiles (store, stats)'
+# 两个固定格子（商店、统计）：12-11 起可以在设置里分别隐藏，个数是 fixed（0-2），不再写死 + 2
+need   "$S/HomeActivity.java" 'int total = items\.size\(\) \+ fixed;' 'two pinned tiles (store, stats), each can be hidden'
+need   "$S/HomeActivity.java" 'final int fixed = \(gStore \? 1 : 0\) \+ \(gStats \? 1 : 0\);' 'pinned tile count follows the hide switches'
 # 3. settings show what the host really uses
 need   "$S/HomeActivity.java" 'FLASH_V = \{ "0", "1", "3", "6", "8",' 'KFB_FLASH=8 (host default) is a selectable value'
 need   "$REPO/host/pw6/boot/lib/settings.sh" 'KFB_FLASH=8' 'host default flash'
@@ -67,5 +69,13 @@ need   "$REPO/android/packages/VeraHome/AndroidManifest.xml" 'WRITE_MEDIA_STORAG
 for f in HomeActivity BookshelfActivity ReaderActivity Stats Token Update StatusBarService NavBarService Fonts; do
     grep -q 'getSharedPreferences(' "$S/$f.java" && { echo "FAIL $f.java still uses internal SharedPreferences"; fail=1; }
 done
+# 11. #495/#499: panel header white surface, Me tab update/feedback shortcuts, settings search coverage
+need   "$S/BlocksPanel.java" 'clearTouchState\(root\)' 'panel clears residual touch/focus/layer state on open/close'
+need   "$S/BlocksPanel.java" 'enforceHeaderSurface\(\)' 'panel enforces white header background on open'
+need   "$S/BlocksHome.java" 'a\.fullUpdateDialog\(\)' 'Me tab quickRow has check-update shortcut'
+need   "$S/BlocksHome.java" 'a\.feedbackAndLogDialog\(\)' 'Me tab quickRow has feedback/log shortcut'
+need   "$S/HomeActivity.java" '翻页动画方向' 'settings search indexes page-turn animation direction'
+need   "$S/HomeActivity.java" '翻转实体翻页键' 'settings search indexes physical page-key swap'
+need   "$S/HomeActivity.java" '微信读书卡片' 'settings search indexes WeChat Read card'
 [ "$fail" = 0 ] && echo "HOME UI CHECKS OK"
 exit $fail

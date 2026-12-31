@@ -142,7 +142,20 @@ final class VeraToast {
                 }
             };
             activeCleanup = cleanup[0];
-            H.postDelayed(cleanup[0], 2200);
+            // 走查 12-23：系统忙的时候这个提示一闪而过（实测停留 0.15–1.7 秒，设计是 2.2 秒）——计时从 addView 起算，第一帧却要过很久
+            // 才画出来，时间被吃掉了，低内存真机上可能根本看不到。改成第一帧开始画的时候再起算 2.5 秒；一直画不出来也有 8 秒的总上限。
+            H.postDelayed(cleanup[0], 8000);
+            v.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+                private boolean seen;
+                @Override public boolean onPreDraw() {
+                    if (!seen) {
+                        seen = true;
+                        if (!done[0]) { H.removeCallbacks(cleanup[0]); H.postDelayed(cleanup[0], 3200); }   // 第一帧开始画到真正刷上墨水屏还要 0.5–0.9 秒（走查实测屏上只停了 1.6–2.0 秒）：3.2 秒，屏上约 2.5 秒
+                        try { v.getViewTreeObserver().removeOnPreDrawListener(this); } catch (Throwable ignored) { }
+                    }
+                    return true;
+                }
+            });
         } catch (Throwable e) { android.util.Log.w("VeraHome", "toast: " + e); }
     }
 }

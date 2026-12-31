@@ -18,7 +18,8 @@ Feeds synthetic touch streams in three source protocols into a natively built ve
     between two values so a repeat is not dropped as unchanged; a panel's own pressure is forwarded untouched.
 usage: run.py NEW_BINARY SHIM.so [--base OLD_BINARY]
 """
-import os, struct, subprocess, sys, tempfile, time
+import json, os, struct, subprocess, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
 
 EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
 SYN_REPORT, SYN_MT_REPORT = 0, 2
@@ -117,6 +118,14 @@ def scenario(name):
     S['strip_long'] = [(0, [(0, 636, 1650)]), (2450, [])]
     S['two_tap'] = [(0, [(0, 400, 800), (1, 800, 800)]), (80, [(0, 401, 800), (1, 800, 801)]), (150, [])]
     S['two_stagger'] = [(0, [(0, 400, 800)]), (20, [(0, 400, 800), (1, 800, 800)]), (150, [])]
+    # #753: two opposite corners tapped together = a screenshot, like the Kindle itself. The second thumb may be late (after
+    # the two-finger window, the first press already with Android); too late, moved = not a screenshot; held 2 s = invert as before
+    S['diag_shot'] = [(0, [(0, 60, 60), (1, 1220, 1640)]), (80, [(0, 61, 60), (1, 1220, 1641)]), (150, [])]
+    S['diag_shot_late'] = [(0, [(0, 1200, 200)]), (100, [(0, 1201, 200)]), (220, [(0, 1201, 200), (1, 70, 1500)]), (330, [])]
+    S['diag_shot_edge'] = [(0, [(0, 60, 1660)]), (150, [(0, 60, 1660), (1, 1210, 60)]), (300, [(1, 1210, 60)]), (330, [])]
+    S['diag_too_late'] = [(0, [(0, 60, 200)]), (600, [(0, 60, 200), (1, 1220, 1500)]), (700, [])]
+    S['diag_held'] = [(t, [(0, 60, 60), (1, 1220, 1640)]) for t in range(0, 2400, 200)] + [(2450, [])]
+    S['diag_same_side'] = [(0, [(0, 60, 200), (1, 60, 1500)]), (80, [(0, 60, 200), (1, 60, 1500)]), (150, [])]
     S['two_long'] = [(t, [(0, 400, 800), (1, 800, 800)]) for t in range(0, 2400, 200)] + [(2450, [])]
     S['two_back'] = [(t, [(0, 300 + 500 * i // 10, 800), (1, 300 + 500 * i // 10, 1000)]) for i, t in
                      enumerate(range(0, 220, 20))] + [(240, [])]
@@ -156,6 +165,8 @@ EXPECT = {   # name -> (actions in the log, keys, touch reaches Android)
     'corner_strip_moving': (['bl'], [], 'cancel'),
     'corner_swipe_back': (['hint back'], [KEY_BACK], False), 'corner_swipe_panel': (['panel'], [], False),
     'corner_strip_tap': ([], [], True), 'strip_long': ([], [], True),
+    'diag_shot': (['shot'], [], False), 'diag_shot_late': (['shot'], [], 'cancel'), 'diag_shot_edge': (['shot'], [], 'cancel'),
+    'diag_too_late': ([], [], True), 'diag_held': (['invert'], [], False), 'diag_same_side': (['clear'], [], False),
     'two_tap': (['clear'], [], False), 'two_stagger': (['clear'], [], False), 'two_long': (['invert'], [], False),
     'two_back': (['hint back'], [KEY_BACK], False), 'fast_drag': ([], [], True), 'two_stagger_wobble': (['clear'], [], False), 'pinch': ([], [], True), 'pinch_lift': ([], [], True), 'two_light': (['light +'], [], False), 'two_warmth': (['warmth -'], [], False),
 }
@@ -163,9 +174,10 @@ ONE = ['tap', 'swipe', 'vswipe', 'edge_tap', 'edge_back', 'edge_back_slow', 'edg
        'corner_strip_tl', 'corner_strip_tr', 'corner_strip_bl', 'corner_strip_br', 'corner_strip_moving',
        'corner_swipe_back', 'corner_swipe_panel', 'corner_strip_tap', 'strip_long']
 # behaviour this branch changes on purpose: the base binary fires nothing for these (corner check only in PASS)
-CHANGED = {'corner_strip_tl', 'corner_strip_tr', 'corner_strip_bl', 'corner_strip_br', 'corner_strip_moving'}
+CHANGED = {'corner_strip_tl', 'corner_strip_tr', 'corner_strip_bl', 'corner_strip_br', 'corner_strip_moving',
+           'edge_panel_low', 'diag_shot', 'diag_shot_late', 'diag_shot_edge'}     # #149：从顶边稍低一点往下划也开面板，旧程序没有这个动作
 PINCH = ['pinch', 'pinch_lift']
-TWO = ['two_tap', 'two_stagger', 'two_stagger_wobble', 'two_long', 'two_back', 'two_light', 'two_warmth']
+TWO = ['diag_shot', 'diag_shot_late', 'diag_shot_edge', 'diag_too_late', 'diag_held', 'diag_same_side', 'two_tap', 'two_stagger', 'two_stagger_wobble', 'two_long', 'two_back', 'two_light', 'two_warmth']
 
 
 def held_suffix(frames, want, sent, lim_ms):
@@ -452,6 +464,200 @@ def tap_train_cases(new):
         check(good and not [a for a in acts if not a.startswith('hint')], f'pt_mt tap train, {what}: each tap down + up in place {f} {acts}')
 
 
+KEY_PAGEUP, KEY_PAGEDOWN, KEY_VOLUMEDOWN, KEY_VOLUMEUP = 104, 109, 114, 115
+
+
+def tapzone_cases(new):
+    """tap zones (r33, feedback #414-#416): per app (--fg + G_TZ25_APPS / G_TZ33_APPS), a short still tap in the left /
+    right 25 % / 33 % becomes a page key and never reaches Android; the middle, long presses, drags and two fingers go
+    to Android as before; G_TZ_SWAP_APPS swaps, G_TZ_VOL_APPS sends volume keys; zones follow the rotation; the edge
+    strips keep their gestures; PKTAP's own injected tap is not turned back into a key."""
+    shim = sys.argv[2]
+    print('== tap zones (G_TZ*_APPS)')
+    d = tempfile.mkdtemp(prefix='vtz-')
+    fg = os.path.join(d, 'fg'); open(fg, 'w').write('com.example.reader\n')
+    fgx = ['--fg', fg]
+    on33 = 'G_TZ33_APPS=com.other,com.example.reader\n'
+    on25 = 'G_TZ25_APPS=com.example.reader\n'
+    onfull = 'G_TZFULL_APPS=com.example.reader\n'
+    tap = lambda x, y, ms=60: [(0, [(0, x, y)]), (ms // 2, [(0, x, y)]), (ms, [])]
+    still = lambda x, y, ms: [(0, [(0, x, y)])] + [(t, [(0, x, y)]) for t in range(100, ms, 100)] + [(ms, [])]
+    drift = [(0, [(0, 1150, 800)]), (20, [(0, 1158, 806)]), (40, [(0, 1166, 812)]), (60, [])]   # 16 px: still a tap
+    swipe_r = [(t, [(0, x, y)]) for t, x, y in path(((1200, 800), (300, 820)), 300)] + [(320, [])]
+    vsw_l = [(t, [(0, x, y)]) for t, x, y in path(((150, 1200), (160, 400)), 300)] + [(320, [])]
+    two_r = [(0, [(0, 1150, 800)]), (20, [(0, 1150, 800), (1, 1000, 1000)]), (150, [])]
+    pinch_r = [(t, [(0, 1100 - 30 * i, 800), (1, 1200, 820 + 30 * i)]) for i, t in enumerate(range(0, 220, 20))] + [(240, [])]
+    edge_r = [(0, [(0, 1200, 1660)]), (40, [(0, 1200, 1660)]), (60, [])]
+    back_r = [(t, [(0, x, y)]) for t, x, y in path(((1200, 1680), (1200, 1450)), 80, 4)] + [(100, [])]
+    NONE = []
+    cases = [   # (what, frames, gconf extra, extra args, keys, touch reaches Android)
+        ('33%: right tap -> page down', tap(1150, 800), on33, [], [KEY_PAGEDOWN], False),
+        ('33%: left tap -> page up', tap(150, 800), on33, [], [KEY_PAGEUP], False),
+        ('33%: tap at 31 % of the width -> page up', tap(400, 800), on33, [], [KEY_PAGEUP], False),
+        ('33%: middle tap -> Android', tap(636, 800), on33, [], NONE, True),
+        ('33%: 16 px drifting tap -> still the key', drift, on33, [], [KEY_PAGEDOWN], False),
+        ('33%: right long press (frames every 100 ms) -> Android', still(1150, 800, 700), on33, [], NONE, True),
+        ('33%: right long press (no frames) -> Android', [(0, [(0, 1150, 800)]), (700, [])], on33, [], NONE, True),
+        ('33%: swipe from the right zone -> Android', swipe_r, on33, [], NONE, True),
+        ('33%: vertical drag in the left zone -> Android', vsw_l, on33, [], NONE, True),
+        ('33%: two fingers from the right zone -> two-finger tap (clear)', two_r, on33, [], NONE, False),
+        ('33%: bottom edge strip in the right zone -> Android (edge path)', edge_r, on33, [], NONE, True),
+        ('33%: right side in the top 12 % (toolbar) -> Android', tap(1150, 190), on33, [], NONE, True),
+        ('33%: right side in the bottom 10 % (toolbar) -> Android', tap(1150, 1540), on33, [], NONE, True),
+        ('33%: right side just inside the band -> page down', tap(1150, 1500), on33, [], [KEY_PAGEDOWN], False),
+        ('33%: bottom edge back from the right zone -> back', back_r, on33, [], [KEY_BACK], False),
+        ('25%: tap at 31 % -> Android', tap(400, 800), on25, [], NONE, True),
+        ('25%: tap at 20 % -> page up', tap(254, 800), on25, [], [KEY_PAGEUP], False),
+        ('25%: right tap -> page down', tap(1000, 800), on25, [], [KEY_PAGEDOWN], False),
+        ('swap: right tap -> page up', tap(1150, 800), on33 + 'G_TZ_SWAP_APPS=com.example.reader\n', [], [KEY_PAGEUP], False),
+        ('swap: left tap -> page down', tap(150, 800), on33 + 'G_TZ_SWAP_APPS=com.example.reader\n', [], [KEY_PAGEDOWN], False),
+        ('volume: right tap -> volume down', tap(1150, 800), on33 + 'G_TZ_VOL_APPS=com.example.reader\n', [], [KEY_VOLUMEDOWN], False),
+        ('volume + swap: right tap -> volume up', tap(1150, 800), on33 + 'G_TZ_VOL_APPS=com.example.reader\nG_TZ_SWAP_APPS=com.example.reader\n', [], [KEY_VOLUMEUP], False),
+        ('another app in front -> Android', tap(1150, 800), 'G_TZ33_APPS=com.other\n', [], NONE, True),
+        ('a package that only starts the same -> Android', tap(1150, 800), 'G_TZ33_APPS=com.example.reade\n', [], NONE, True),
+        ('no tap zone keys (default) -> Android', tap(1150, 800), '', [], NONE, True),
+        ('bad list value ignored -> Android', tap(1150, 800), 'G_TZ33_APPS=com.example.reader;rm\n', [], NONE, True),
+        ('gestures off (--flag) -> still the key', tap(1150, 800), on33, ['--flag', '/'], [KEY_PAGEDOWN], False),
+        ('gestures off (--flag): middle tap -> Android', tap(636, 800), on33, ['--flag', '/'], NONE, True),
+        # --rotate 90: logical x = panel y (logical 1696 x 1272): panel (636, 1600) is the user's right, (636, 100) the left,
+        # panel (1150, 800) is in the middle of the landscape picture
+        ('rotate 90: user right -> page down', tap(636, 1600), on33, ['--rotate', '90'], [KEY_PAGEDOWN], False),
+        ('rotate 90: user left -> page up', tap(636, 100), on33, ['--rotate', '90'], [KEY_PAGEUP], False),
+        ('rotate 90: panel right side = landscape middle -> Android', tap(1000, 800), on33, ['--rotate', '90'], NONE, True),
+        ('rotate 180: panel right = user left -> page up', tap(1150, 800), on33, ['--rotate', '180'], [KEY_PAGEUP], False),
+        # R55（#442）全屏：左边 15 %（1272 的 190 px）上一页，别处都是下一页；对调时窄边在右边；工具栏带、长按、滑动照常
+        ('full: middle tap -> page down', tap(636, 800), onfull, [], [KEY_PAGEDOWN], False),
+        ('full: right tap -> page down', tap(1150, 800), onfull, [], [KEY_PAGEDOWN], False),
+        ('full: tap at 10 % -> page up', tap(127, 800), onfull, [], [KEY_PAGEUP], False),
+        ('full: tap at 16 % -> page down', tap(210, 800), onfull, [], [KEY_PAGEDOWN], False),
+        ('full: middle in the top 12 % (toolbar) -> Android', tap(636, 190), onfull, [], NONE, True),
+        ('full: middle long press -> Android', still(636, 800, 700), onfull, [], NONE, True),
+        ('full: horizontal swipe in the middle -> Android', [(t, [(0, x, y)]) for t, x, y in path(((900, 800), (300, 820)), 300)] + [(320, [])], onfull, [], NONE, True),
+        ('full + swap: right 10 % -> page up', tap(1200, 800), onfull + 'G_TZ_SWAP_APPS=com.example.reader\n', [], [KEY_PAGEUP], False),
+        ('full + swap: left 10 % -> page down', tap(127, 800), onfull + 'G_TZ_SWAP_APPS=com.example.reader\n', [], [KEY_PAGEDOWN], False),
+        ('full + swap: middle -> page down', tap(636, 800), onfull + 'G_TZ_SWAP_APPS=com.example.reader\n', [], [KEY_PAGEDOWN], False),
+        ('full + volume: middle -> volume down', tap(636, 800), onfull + 'G_TZ_VOL_APPS=com.example.reader\n', [], [KEY_VOLUMEDOWN], False),
+        ('full wins over 33 %: tap at 31 % -> page down', tap(400, 800), onfull + on33, [], [KEY_PAGEDOWN], False),
+        ('full for another app only -> Android', tap(636, 800), 'G_TZFULL_APPS=com.other\n', [], NONE, True),
+        ('full, rotate 90: user left 10 % (panel y 120) -> page up', tap(636, 120), onfull, ['--rotate', '90'], [KEY_PAGEUP], False),
+    ]
+    for what, fr, gx, ex, keys, fwd in cases:
+        r = run(new, shim, 'B', 'tap', frames=fr, gextra=gx, extra=fgx + ex)
+        f = decode_mt(r['touch'])
+        slots, btn = android_state(r['touch'])
+        ok = r['keys'] == keys and not slots and not [a for a in r['acts'] if not a.startswith('hint') and a != 'clear']
+        if fwd is True: ok = ok and len(f) >= 2 and f[-1] == () and any(f)
+        else: ok = ok and all(c == () for c in f)
+        if 'two fingers' in what: ok = ok and r['acts'] == ['clear']
+        check(ok, f'{what}: keys {r["keys"]} actions {r["acts"]} Android {f[:3]}{"..." if len(f) > 3 else ""}')
+        if '-k' not in sys.argv: subprocess.call(['rm', '-rf', r['dir']])
+    # the launcher's / MiniStub's own window over the app (<dir of --fg>/home/tzoff): off; a stale marker does not count
+    os.makedirs(os.path.join(d, 'home'))
+    mk = os.path.join(d, 'home', 'tzoff'); open(mk, 'w').write('1\n')
+    for what, age, keys in [('panel open (tzoff marker)', 0, []), ('tzoff marker 2 h old (leftover)', 7200, [KEY_PAGEDOWN])]:
+        t = time.time() - age; os.utime(mk, (t, t))
+        r = run(new, shim, 'B', 'tap', frames=tap(1150, 800), gextra=on33, extra=fgx)
+        f = decode_mt(r['touch'])
+        check(r['keys'] == keys and (bool(f) != bool(keys)), f'{what}: keys {r["keys"]} Android {f}')
+        if '-k' not in sys.argv: subprocess.call(['rm', '-rf', r['dir']])
+    os.remove(mk)
+    # Mini: nobody writes --fg (empty file): "-" in the list means that
+    open(fg, 'w').write('')
+    for what, gx, keys in [('empty --fg, "-" listed (Mini)', 'G_TZ33_APPS=-,com.tencent.weread.eink\nG_TZ_VOL_APPS=-\n', [KEY_VOLUMEDOWN]),
+                           ('empty --fg, "-" not listed', 'G_TZ33_APPS=com.tencent.weread.eink\n', [])]:
+        r = run(new, shim, 'B', 'tap', frames=tap(1150, 800), gextra=gx, extra=fgx)
+        f = decode_mt(r['touch'])
+        check(r['keys'] == keys and (bool(f) != bool(keys)), f'{what}: keys {r["keys"]} Android {f}')
+        if '-k' not in sys.argv: subprocess.call(['rm', '-rf', r['dir']])
+    open(fg, 'w').write('com.example.reader\n')
+    # a long press in a zone reaches Android after G_TZ_MS (350), not later
+    r = run(new, shim, 'B', 'tap', frames=[(0, [(0, 1150, 800)]), (700, [])], gextra=on33, extra=fgx)
+    downs = [e for e in r['touch'] if e[2] == EV_ABS and e[3] in (PX, TID)]
+    lat = (downs[0][0] + downs[0][1] / 1e6 - r['sent'][0][0]) * 1000 if downs else -1
+    check(330 <= lat <= 420, f'long press in the zone: touch-down reaches Android after {lat:.0f} ms (G_TZ_MS 350)')
+    if '-k' not in sys.argv: subprocess.call(['rm', '-rf', r['dir']])
+    r = run(new, shim, 'B', 'tap', frames=[(0, [(0, 1150, 800)]), (700, [])], gextra=on33 + 'G_TZ_MS=200\n', extra=fgx)
+    downs = [e for e in r['touch'] if e[2] == EV_ABS and e[3] in (PX, TID)]
+    lat = (downs[0][0] + downs[0][1] / 1e6 - r['sent'][0][0]) * 1000 if downs else -1
+    check(180 <= lat <= 270, f'G_TZ_MS=200: touch-down reaches Android after {lat:.0f} ms')
+    if '-k' not in sys.argv: subprocess.call(['rm', '-rf', r['dir']])
+    # PKTAP (G_TAP_APPS) in the same app: the page key's injected tap at 88 % reaches the app, it is not a key again
+    r = run(new, shim, 'B', 'tap', inject=['pagekey 1'], gextra=on33 + 'G_TAP_APPS=com.example.reader\n', extra=fgx)
+    f = decode_mt(r['touch'])
+    check(r['keys'] == [] and len(f) >= 2 and f[-1] == () and any(f), f'PKTAP + tap zones: the injected tap reaches the app {f} keys {r["keys"]}')
+    if '-k' not in sys.argv: subprocess.call(['rm', '-rf', r['dir']])
+    # the --inject test hook goes through the zones like a finger
+    r = run(new, shim, 'B', 'tap', inject=['tap 1150 800', 'tap 150 800', 'tap 636 800'], gextra=on33, extra=fgx)
+    f = decode_mt(r['touch'])
+    check(r['keys'] == [KEY_PAGEDOWN, KEY_PAGEUP] and [c for c in f if c] == [((636, 800),)], f'--inject taps: right, left -> keys, middle -> Android {r["keys"]} {f}')
+    if '-k' not in sys.argv: subprocess.call(['rm', '-rf', r['dir']])
+    subprocess.call(['rm', '-rf', d])
+
+
+def taplog_read(d):
+    """input-taps.txt next to the log -> (size, [dict per record, by seq])"""
+    fn = os.path.join(d, 'input-taps.txt')
+    if not os.path.exists(fn): return -1, []
+    raw = open(fn, 'rb').read()
+    recs = []
+    for ln in raw.decode().split('\n')[1:]:
+        f = ln.split()
+        if not f or not f[0].isdigit(): continue
+        r = {'seq': int(f[0])}
+        for kv in f[2:]:
+            k, _, v = kv.partition('=')
+            r[k] = v
+        recs.append(r)
+    return len(raw), sorted(recs, key=lambda r: r['seq'])
+
+
+def taplog_cases(new):
+    """S19（#440）点按记录：每次触摸抬手后在 log 旁边的 input-taps.txt 里写一行定长记录（环形 64 行）：按下 / 抬起、位移、
+    时长、几何类别、veradroid-input 自己做了什么、Android 看到的位移、压力和标记"""
+    shim = sys.argv[2]
+    print('== tap log (input-taps.txt, S19)')
+    d = tempfile.mkdtemp(prefix='vtl-')
+    fg = os.path.join(d, 'fg'); open(fg, 'w').write('com.example.reader\n')
+    tap = lambda t, x, y: [(t, [(0, x, y)]), (t + 30, [(0, x, y)]), (t + 60, [])]
+    fr = tap(0, 1150, 800) + tap(400, 636, 800) \
+        + [(800 + t, [(0, x, y)]) for t, x, y in path(((900, 800), (200, 820)), 300)] + [(1120, [])] \
+        + [(1500, [(0, 500, 900)]), (2000, [(0, 503, 902)]), (2400, [])]
+    r = run(new, shim, 'B', 'tap', frames=fr, gextra='G_TZ33_APPS=com.example.reader\n', extra=['--fg', fg])
+    size, recs = taplog_read(r['dir'])
+    check(size == 65 * 224, f'file is 65 x 224 bytes ({size})')
+    want = [('tap-R', 'tz-next:109', '-'), ('tap-mid', '-', '+0,+0'), ('swipe-L', '-', None), ('long', '-', None)]
+    got = [(x.get('cls'), x.get('act'), x.get('a')) for x in recs]
+    ok = len(got) == 4 and all(g[0] == w[0] and g[1] == w[1] and (w[2] is None or g[2] == w[2]) for g, w in zip(got, want))
+    # 滑动：Android 从提前放行（PASS_PX）的那一点开始看到，往左走了五六百 px；起点在 33 % 区里，移动后交给 Android（tzpass）
+    ok = ok and int(got[2][2].split(',')[0]) < -500 and 'tzpass' in recs[2]['fl'].split(',') and 'dz' in recs[1]['fl'].split(',')
+    check(ok, f'four touches: class / action / what Android saw {got}')
+    if len(recs) == 4:
+        check(recs[0]['d'] == '1150,800' and recs[0]['u'] == '1150,800' and recs[2]['dx'] == '-700' and recs[2]['max'] == '700',
+              f'positions: {recs[0]["d"]} {recs[0]["u"]} swipe dx {recs[2]["dx"]} max {recs[2]["max"]}')
+        check(400 <= int(recs[3]['t']) <= 1100 and recs[3]['a'] != '-', f'long press: {recs[3]["t"]} ms, Android saw it ({recs[3]["a"]})')
+        check('tzpass' not in recs[0]['fl'] and recs[0]['p'] == '-', f'tap zone key: flags {recs[0]["fl"]}, no pressure axis -> p=-')
+    if '-k' not in sys.argv: subprocess.call(['rm', '-rf', r['dir']])
+    # 环形：70 次点按，留最后 64 次（序号 7..70），文件大小不变
+    fr = []
+    for i in range(70): fr += tap(i * 90, 600 + (i % 5) * 10, 800)
+    r = run(new, shim, 'B', 'tap', frames=fr)
+    size, recs = taplog_read(r['dir'])
+    seqs = [x['seq'] for x in recs]
+    check(size == 65 * 224 and seqs == list(range(7, 71)), f'70 taps: the last 64 kept (seq {seqs[:1]}..{seqs[-1:]}, {len(seqs)}), size {size}')
+    if '-k' not in sys.argv: subprocess.call(['rm', '-rf', r['dir']])
+    # 面板有压力轴：中途报压力 0（Android 当悬停 = 提前抬手）记成 p=…/1 和 hov1；新触点不带压力 -> pf1
+    B = lambda *ev: ('raw', [(EV_ABS, c, v) for c, v in ev] + [(EV_SYN, SYN_REPORT, 0)])
+    fr = [(0, B((SLOT, 0), (TID, 7), (PX, 700), (PY, 900), (PRES, 50))), (100, B((PX, 702), (PRES, 0))), (150, B((PRES, 60))), (200, B((TID, -1))),
+          (400, B((TID, 8), (PX, 300), (PY, 900))), (440, B((TID, -1)))]
+    r = run(new, shim, 'B', 'tap', {'VT_PRES': '255'}, frames=fr)
+    size, recs = taplog_read(r['dir'])
+    got = [(x.get('p'), x.get('fl')) for x in recs]
+    check(len(recs) == 2 and recs[0]['p'] == '0-60/1' and 'hov1' in recs[0]['fl'].split(',') and recs[1]['p'] == '-' and 'pf1' in recs[1]['fl'].split(','),
+          f'pressure 0 inside a touch -> p=0-60/1 hov1; a contact without pressure -> pf1 {got}')
+    if '-k' not in sys.argv: subprocess.call(['rm', '-rf', r['dir']])
+    subprocess.call(['rm', '-rf', d])
+
+
 THIRDS = [   # (scenario, gconf extra, extra args, actions, keys, touch reaches Android)
     ('eb_left', '', [], ['eb appopt'], [], False),
     ('eb_mid', '', [], ['eb home'], [], False),
@@ -595,6 +801,7 @@ def stuck_frames(seed):
 def stuck_cases(new):
     shim = sys.argv[2]
     print('== stuck contacts')
+    pool = ThreadPoolExecutor(4)
     PT = {'VT_NOBTN': '1', 'VT_SLOTS': '32'}
     def done(r):
         if '-k' not in sys.argv: subprocess.call(['rm', '-rf', r['dir']])
@@ -661,8 +868,8 @@ def stuck_cases(new):
     check(r['acts'] == ['clear'] and all(f == () for f in decode_mt(r['touch'])), f'two-finger tap in slots 20 + 21: {r["acts"]}')
     done(r)
     # every gesture / pass-through case on a pt_mt-like panel: same actions and contacts, nothing left down
-    for name in ONE + TWO + PINCH:
-        r = run(new, shim, 'B', name, PT, enc=EncoderPT())
+    names = ONE + TWO + PINCH
+    for name, r in zip(names, pool.map(lambda n: run(new, shim, 'B', n, PT, enc=EncoderPT()), names)):
         acts, keys, fwd = EXPECT[name]
         st, btn = android_state(r['touch'])
         ok = r['acts'] == acts and r['keys'] == keys and st == {} and btn == 0
@@ -678,12 +885,11 @@ def stuck_cases(new):
     # random multi-finger streams (seeds 119, 1201, 1380, 5106, 5234 left a contact down before the fix)
     seeds = [119, 1201, 1380, 5106, 5234] + list(range(7000, 7020))
     bad = []
-    for sd in seeds:
-        for nobtn in (True, False):
-            r = run(new, shim, 'B', 'rand', PT if nobtn else {'VT_SLOTS': '32'}, frames=stuck_frames(sd), enc=EncoderPT(nobtn))
-            st, btn = android_state(r['touch'])
-            if st or btn: bad.append((sd, nobtn, st, btn, r['acts']))
-            done(r)
+    jobs = [(sd, nobtn, stuck_frames(sd)) for sd in seeds for nobtn in (True, False)]
+    for (sd, nobtn, _), r in zip(jobs, pool.map(lambda j: run(new, shim, 'B', 'rand', PT if j[1] else {'VT_SLOTS': '32'}, frames=j[2], enc=EncoderPT(j[1])), jobs)):
+        st, btn = android_state(r['touch'])
+        if st or btn: bad.append((sd, nobtn, st, btn, r['acts']))
+        done(r)
     check(not bad, f'{len(seeds) * 2} random multi-finger streams: Android never left with a contact down {bad}')
 
 
@@ -694,19 +900,53 @@ def check(cond, msg):
     if not cond: fails += 1
 
 
+def run_parts(groups):
+    d = tempfile.mkdtemp(prefix='vtp-')
+    parts = [f'{p}:{i}:{n}' for p, n in (('B', 5), ('A', 3), ('AID', 3), ('ST', 1)) for i in range(n)] + groups
+    ps = []
+    for k, p in enumerate(parts):
+        out = open(f'{d}/{k}.out', 'w')
+        ps.append((p, subprocess.Popen([sys.executable] + sys.argv + ['--part', p, '--frames', f'{d}/{k}.json'], stdout=out, stderr=subprocess.STDOUT)))
+    ref, bad = {}, 0
+    for k, (p, q) in enumerate(ps):
+        rc = q.wait(); txt = open(f'{d}/{k}.out').read(); print(f'---- {p} (rc {rc})\n{txt}', end='')
+        bad += rc != 0
+        if ':' in p and os.path.exists(f'{d}/{k}.json'): ref.setdefault(p.split(':')[0], {}).update(json.load(open(f'{d}/{k}.json')))
+    for proto in ('A', 'AID', 'ST'):
+        for name, fr in sorted(ref.get(proto, {}).items()):
+            if name in ref.get('B', {}): check(fr == ref['B'][name], f'{proto} {name}: same as protocol B')
+    subprocess.call(['rm', '-rf', d])
+    bad += fails
+    print('FAILED: %d' % bad if bad else 'all passed')
+    return 1 if bad else 0
+
+
 def main():
     new, shim = sys.argv[1], sys.argv[2]
     base = sys.argv[sys.argv.index('--base') + 1] if '--base' in sys.argv else None
     if os.environ.get('VT_ONLY') == 'taps':
         tap_train_cases(new)
         print('FAILED: %d' % fails if fails else 'all passed'); sys.exit(1 if fails else 0)
+    if os.environ.get('VT_ONLY') == 'tz':            # VT_ONLY=tz sh tests/vinput-test.sh: just the tap zone cases (and the tap log)
+        tapzone_cases(new)
+        taplog_cases(new)
+        print('FAILED: %d' % fails if fails else 'all passed'); sys.exit(1 if fails else 0)
     if os.environ.get('VT_ONLY') == 'held':          # VT_ONLY=held sh tests/vinput-test.sh: just the held-frames / dead zone cases
         held_compact_cases(new)
         print('FAILED: %d' % fails if fails else 'all passed'); sys.exit(1 if fails else 0)
+    # 手势是按真实时间放的，一个个跑要 4 分钟多：拆成几份同时跑（--part 份名），不同协议之间的比对由父进程最后做
+    groups = {'stuck': stuck_cases, 'pressure': pressure_cases, 'early': early_release_cases, 'compact': held_compact_cases, 'train': tap_train_cases,
+              'boost': boost_scroll_cases, 'thirds': thirds_cases, 'tapzone': tapzone_cases, 'taplog': taplog_cases}
+    if '--part' not in sys.argv: sys.exit(run_parts(list(groups)))
+    part = sys.argv[sys.argv.index('--part') + 1]
+    if part in groups:
+        groups[part](new)
+        print('FAILED: %d' % fails if fails else 'all passed'); sys.exit(1 if fails else 0)
     ref = {}
-    for proto in ['B', 'A', 'AID', 'ST']:
-        print(f'== source protocol {proto}')
-        for name in ONE + (TWO + PINCH if proto != 'ST' else []):
+    proto, shard, shards = part.split(':')
+    for proto in [proto]:
+        print(f'== source protocol {proto} ({int(shard) + 1}/{shards})')
+        for name in (ONE + (TWO + PINCH if proto != 'ST' else []))[int(shard)::int(shards)]:
             r = run(new, shim, proto, name)
             acts, keys, fwd = EXPECT[name]
             check(r['acts'] == acts and r['keys'] == keys, f'{name}: actions {r["acts"]} keys {r["keys"]}')
@@ -731,15 +971,14 @@ def main():
                         if e[2] == EV_ABS and e[3] == PX: xs.setdefault(cur, []).append(e[4])
                     mono = all(v == sorted(v) or v == sorted(v, reverse=True) for v in xs.values())
                     check(len(xs) == 2 and mono, f'{name}: each finger kept its slot {xs}')
-                if proto == 'B': ref[name] = frames
-                elif name in ref: check(frames == ref[name], f'{name}: same as protocol B')
+                ref[name] = repr(frames)
             elif fwd is False:
                 check(all(f == () for f in frames), f'{name}: nothing reached Android ({len(frames)} frames)')
             else:
                 check(frames[-1:] == [()], f'{name}: Android got the touch and then its cancel')
             if proto == 'B' and base and name in CHANGED:
                 o = run(base, shim, proto, name)
-                check(o['acts'] == [] and o['keys'] == [], f'{name}: the old binary fired nothing here ({o["acts"]}) -- the intended change')
+                check(o['acts'] == (['clear'] if name == 'diag_shot' else []) and o['keys'] == [], f'{name}: the old binary did not do this ({o["acts"]}) -- the intended change')
             elif proto == 'B' and base:
                 o = run(base, shim, proto, name)
                 # 'hint ...' actions (the on-screen gesture hint) came after the base binary on purpose: not compared
@@ -757,13 +996,7 @@ def main():
                       f'{name}: same as the old binary ({"event for event" if raw else "same contacts per frame"}, {len(r["touch"])} touch events)')
             if '-k' not in sys.argv:
                 subprocess.call(['rm', '-rf', r['dir']])
-    stuck_cases(new)
-    pressure_cases(new)
-    early_release_cases(new)
-    held_compact_cases(new)
-    tap_train_cases(new)
-    boost_scroll_cases(new)
-    thirds_cases(new)
+    if '--frames' in sys.argv: json.dump(ref, open(sys.argv[sys.argv.index('--frames') + 1], 'w'))
     print('FAILED: %d' % fails if fails else 'all passed')
     sys.exit(1 if fails else 0)
 

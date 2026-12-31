@@ -290,12 +290,13 @@ public class FontStoreActivity extends Activity {
         render();
     }
 
+    /** 这个字体现在用在哪（已经按界面语言翻好）。 */
     private String role(Item it) {
         if (it.local == null) return "";
         SharedPreferences home = Store.prefs(this, "home");
         String p = it.local.getAbsolutePath(), r = "";
-        if (p.equals(home.getString("system_font_path", null))) r = "系统字体";
-        if (p.equals(Store.prefs(this, "reader").getString("font", home.getString("reader_font_path", null)))) r += (r.length() > 0 ? " / " : "") + "阅读字体";
+        if (p.equals(home.getString("system_font_path", null))) r = L.t("系统字体");
+        if (p.equals(Store.prefs(this, "reader").getString("font", home.getString("reader_font_path", null)))) r += (r.length() > 0 ? " / " : "") + L.t("阅读字体");
         return r;
     }
 
@@ -306,9 +307,9 @@ public class FontStoreActivity extends Activity {
         if (tab == 1) say = items.isEmpty() ? "本机还没有自己的字体。到“商店”下载，或在传书网页上传 .ttf / .otf。" : "本机字体 " + items.size() + " 个 · 点一个可以预览、使用、删除";
         else if (items.isEmpty()) say = query.length() > 0 ? "没有找到“" + query + "”。" : "字体商店里还没有字体。在 veradroid.wenjin.jp 登录后可以上传。";
         else say = (query.length() > 0 ? "“" + query + "” " : "") + items.size() + " 个字体" + (batches > 1 ? "（第 " + batch + " / " + batches + " 批）" : "") + " · 用户上传，都经过人工审核";
-        status.setText(jobMsg != null ? jobMsg : say);
+        status.setText(L.t(jobMsg != null ? jobMsg : say));
         list.removeAllViews();
-        int btnW = dp(104);
+        int btnW = Ui.btnCol(this, 104, "使用", "下载", "下载中");
         for (final Item it : items) {
             LinearLayout card = new LinearLayout(this);
             card.setOrientation(LinearLayout.HORIZONTAL);
@@ -326,8 +327,8 @@ public class FontStoreActivity extends Activity {
             StringBuilder m = new StringBuilder();
             if (it.style.length() > 0) m.append(it.style).append(" · ");
             m.append(StoreNet.mb(it.size));
-            if (it.store) m.append(it.cjk ? " · 含中文" : " · 不含中文");
-            if (tab == 0 && it.local != null) m.append(" · 已下载");
+            if (it.store) m.append(L.t(it.cjk ? " · 含中文" : " · 不含中文"));
+            if (tab == 0 && it.local != null) m.append(L.t(" · 已下载"));
             if (role.length() > 0) m.append(" · ").append(role);
             TextView meta = Ui.text(this, m.toString(), 13, false);
             meta.setSingleLine(true);
@@ -402,13 +403,13 @@ public class FontStoreActivity extends Activity {
             s.setTextSize(22); s.setTextColor(Color.BLACK); s.setLineSpacing(0, 1.25f);
             if (tf != null) s.setTypeface(tf);
             s.setPadding(dp(10), dp(10), dp(10), dp(10));
-            s.setBackground(Ui.frame(this, false));
+            s.setBackground(IconShape.letterBox(dp(40), Blocks.stroke(this)));
             box.addView(s);
         } else if (preview != null) {
             android.widget.ImageView iv = new android.widget.ImageView(this);
             iv.setImageBitmap(preview);
             iv.setAdjustViewBounds(true);
-            iv.setBackground(Ui.frame(this, false));
+            iv.setBackground(IconShape.letterBox(dp(40), Blocks.stroke(this)));   // 预览图的框：圆角矩形，不用按钮的胶囊框（四角会被大圆角切到）
             iv.setPadding(dp(4), dp(4), dp(4), dp(4));
             box.addView(iv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         } else {
@@ -416,16 +417,16 @@ public class FontStoreActivity extends Activity {
             s.setPadding(0, dp(6), 0, dp(6));
             box.addView(s);
         }
-        StringBuilder sb = new StringBuilder();
+        StringBuilder sb = new StringBuilder();   // 夹着字体名和上传者写的说明，各句自己翻好再拼（同 StoreActivity.detail）
         if (it.family.length() > 0 || it.style.length() > 0) sb.append(it.family).append(it.style.length() > 0 ? " · " + it.style : "").append("\n");
         sb.append(StoreNet.mb(it.size));
-        if (it.store) sb.append(it.cjk ? " · 含中文" : " · 不含中文（中文还用原来的字体）").append("\n用户上传 · ").append(it.uploader).append(" · 已审核");
-        else sb.append("\n自己导入的字体（").append(it.file).append("）");
-        if (it.license.length() > 0) sb.append("\n来源 / 许可：").append(it.license);
+        if (it.store) sb.append(L.t(it.cjk ? " · 含中文" : " · 不含中文（中文还用原来的字体）")).append('\n').append(L.f("用户上传 · {0} · 已审核", it.uploader));
+        else sb.append('\n').append(L.f("自己导入的字体（{0}）", it.file));
+        if (it.license.length() > 0) sb.append(L.t("\n来源 / 许可：")).append(it.license);
         if (it.description.length() > 0) sb.append("\n").append(it.description);
         String role = role(it);
-        if (role.length() > 0) sb.append("\n现在用作：").append(role);
-        if (it.store && it.local == null) sb.append("\n有问题（侵权、打不开）请到 veradroid.wenjin.jp/store/fonts 点它旁边的“举报 / 下架”。");
+        if (role.length() > 0) sb.append(L.t("\n现在用作：")).append(role);
+        if (it.store && it.local == null) sb.append(L.t("\n有问题（侵权、打不开）请到 veradroid.wenjin.jp/store/fonts 点它旁边的“举报 / 下架”。"));
         TextView info = Ui.text(this, sb.toString(), 14, false);
         info.setPadding(0, dp(10), 0, dp(4));
         box.addView(info);
@@ -439,7 +440,7 @@ public class FontStoreActivity extends Activity {
                 @Override public void onPick(int which) {
                     if (which == 0) useSystem(it);
                     else if (which == 1) useReader(it);
-                    else new VeraDialog.Builder(FontStoreActivity.this).title("删除字体").message("从本机删除“" + it.name + "”？" + (role(it).length() > 0 ? "它现在用作" + role(it) + "，删除后换回系统默认字体。" : ""))
+                    else new VeraDialog.Builder(FontStoreActivity.this).title("删除字体").message(L.f("从本机删除“{0}”？", it.name) + (role(it).length() > 0 ? L.f("它现在用作{0}，删除后换回系统默认字体。", role(it)) : ""))
                         .negative("取消", null).positive("删除", new Runnable() { @Override public void run() { delete(it); } }).show();
                 }
             });
@@ -628,7 +629,7 @@ public class FontStoreActivity extends Activity {
         jobMsg = s;
         new Handler(Looper.getMainLooper()).post(new Runnable() { @Override public void run() {
             FontStoreActivity a = live;
-            if (a != null && !a.isFinishing()) a.status.setText(s);
+            if (a != null && !a.isFinishing()) a.status.setText(L.t(s));
         } });
     }
 
@@ -637,7 +638,7 @@ public class FontStoreActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         live = this;
-        if (jobMsg != null && status != null) status.setText(jobMsg);
+        if (jobMsg != null && status != null) status.setText(L.t(jobMsg));
         StatusBarService.suppress(this, StatusBarService.hideOnSubPage(this));
         StatusBarService.refresh(this);
     }

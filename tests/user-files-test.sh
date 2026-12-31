@@ -7,6 +7,7 @@
 #  2. 连着升两次还在；从没有包清单的旧版本（1.00 / 0.8.11）升级也带
 #  3. 1.00 升级时丢的字体还在最近的 host.bak 里：一次性找回，之后不再找（用户删掉的不复活）
 #  4. 卸载（vd_user_keep + vd_prog_rm）：用户的字体 / 屏保留在 backup/user-files，重新安装放回去，backup/user-files 清掉
+#  1b. 用户的 plugins/（宿主钩子 hooks/*.sh、KOReader 插件）也带过去，钩子保留可执行位（#437）
 #  5. vd_user_carry 这一段在 bootstrap*.sh 和 tidy.sh 里一字不差，卸载脚本调了 vd_user_keep
 cd "$(dirname "$0")/.." || exit 2
 fail=0
@@ -30,6 +31,9 @@ mkroot() { # [有包清单 1/0]
     echo user > "$V/fonts/我的字体.ttf"; echo user > "$V/fonts/家族/Bold.otf"
     echo old > "$V/screensaver/default.png"; echo user > "$V/screensaver/my photo.jpg"
     echo user > "$V/apps/pending.apk"; echo crash > "$V/kindle-crash/dump.txt"
+    # #437：用户的宿主钩子和 KOReader 插件（plugins/），以前整包更新以后就没了
+    mkdir -p "$V/plugins/hooks" "$V/plugins/koreader/my.koplugin"; echo user-hook > "$V/plugins/hooks/on-boot.sh"; chmod +x "$V/plugins/hooks/on-boot.sh"
+    echo user-plugin > "$V/plugins/koreader/my.koplugin/main.lua"
     if [ "${1:-1}" = 1 ]; then printf '%s\n' DroidSansFallback.ttf Dropped.ttf > "$V/state/bundled.fonts"; echo default.png > "$V/state/bundled.screensaver"; fi
 }
 run() { # 安装器 [rescue] -> 跑一次整包安装的那一段
@@ -56,10 +60,13 @@ for I in cloud/static/bootstrap.sh cloud/static/bootstrap-legacy.sh; do
     has "fonts/我的字体.ttf" user; has "fonts/家族/Bold.otf" user; hasnt fonts/Dropped.ttf
     has screensaver/default.png new; has "screensaver/my photo.jpg" user
     has apps/pending.apk user; has apps/VeraHome.apk apk; has kindle-crash/dump.txt crash
+    has plugins/hooks/on-boot.sh user-hook; has plugins/koreader/my.koplugin/main.lua user-plugin
+    [ -x "$V/plugins/hooks/on-boot.sh" ] || bad "$I $CASE: plugins/hooks/on-boot.sh lost its exec bit"
     grep -qx DroidSansFallback.ttf "$V/state/bundled.fonts" && grep -qx OFL.txt "$V/state/bundled.fonts" && ! grep -q Dropped "$V/state/bundled.fonts" \
         || bad "$I $CASE: state/bundled.fonts $(tr '\n' ' ' < "$V/state/bundled.fonts" 2>/dev/null)"
     grep -qx VeraHome.apk "$V/state/bundled.apps" || bad "$I $CASE: state/bundled.apps"
     CASE=upgrade-twice; run "$I"
+    has plugins/hooks/on-boot.sh user-hook; has plugins/koreader/my.koplugin/main.lua user-plugin
     has "fonts/我的字体.ttf" user; has "fonts/家族/Bold.otf" user; has "screensaver/my photo.jpg" user; has fonts/DroidSansFallback.ttf new
     CASE=from-old-version; mkroot 0; run "$I"
     has "fonts/我的字体.ttf" user; has "fonts/家族/Bold.otf" user; has "screensaver/my photo.jpg" user; has fonts/DroidSansFallback.ttf new

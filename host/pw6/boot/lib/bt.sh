@@ -17,6 +17,10 @@
 #             1 = 一直开（开机时就起，和旧版一样）；0 = 关掉整个桥（配对页照样能用）
 #   BT_PT_MAP=volume|page|dpad|raw（默认 volume：下一页 = 音量-，上一页 = 音量+，微信读书等阅读 App 都认）；
 #   BT_PT_SWAP=1 反转方向；BT_KINDLE_PT=0 不接管 kindle-input-pt。
+# 读小文件不起进程（看门狗一轮里七成的外部命令是 $(cat 小文件)，走查 12-25）。每个用到的文件自己带一份定义：有的库会被单独引用。
+# fis <文件> <值>：文件第一行等于这个值（代替 [ "$(cat f 2>/dev/null)" = v ]）；rd <变量> <文件>：第一行读进变量，读不了时变量为空并返回 1。
+fis() { _fi=; [ -r "$1" ] && { read -r _fi < "$1"; } 2>/dev/null; [ "$_fi" = "$2" ]; }
+rd() { eval "$1="; [ -r "$2" ] || return 1; { read -r "$1" < "$2"; } 2>/dev/null; return 0; }
 BTF=com.lab126.btfd
 
 bt_supported() {
@@ -26,6 +30,53 @@ bt_supported() {
         || [ -x /usr/bin/bsa_server ] || [ -n "$(lipc-get-prop "$BTF" BTstate 2>/dev/null)" ]
 }
 bt_mode() { case "${BT_BRIDGE:-auto}" in 0|off) echo 0 ;; 1|on) echo 1 ;; *) echo auto ;; esac; }
+
+# 诊断包里的蓝牙探测（bt-probe.txt，#604 #327）：“搜不到翻页器”的包以前看不出卡在哪一步——这台固件的蓝牙服务有哪些
+# 发现属性（StartDiscovery / StartLeDiscovery 在查过的 5.16–5.20 固件上都没有，扫描实际走的是 Kindle 的向导 triggerBTscan，
+# 向导在 5.20 以前只认音频设备）、有没有固件自带的命令行、桥有没有接上输入设备。
+# 只读：不触发扫描、不写任何属性；每条 lipc 命令限 3–4 秒（btfd 不回话时不拖住诊断收集）。不写设备名和地址，只写个数。
+bt_diag() {
+    bt_supported || { echo "bluetooth: no Kindle bluetooth stack on this device"; return 0; }
+    echo "firmware=$(head -1 /etc/prettyversion.txt 2>/dev/null)"
+    for bd_f in /usr/bin/btmanagerd /usr/sbin/btmanagerd /usr/bin/acsbtfd /usr/bin/btfd /usr/sbin/btfd /usr/bin/btd /usr/bin/bsa_server \
+                /usr/bin/ace_bt_cli /usr/local/bin/ace_bt_cli /usr/bin/btui; do
+        [ -e "$bd_f" ] && echo "have=$bd_f"
+    done
+    echo "BTstate=$(vd_timeout 3 lipc-get-prop $BTF BTstate 2>/dev/null)"
+    echo "isBtchRunning=$(vd_timeout 3 lipc-get-prop $BTF isBtchRunning 2>/dev/null)"
+    bd_p=$(vd_timeout 4 lipc-probe $BTF 2>/dev/null)
+    echo "props_total=$(printf '%s\n' "$bd_p" | grep -c .)"
+    for bd_k in StartDiscovery StartLeDiscovery StopDiscovery ClearDiscovered ListDiscovered ListLeDiscovered ListPaired triggerBTscan; do
+        case "$bd_p" in *"$bd_k"*) echo "prop $bd_k=yes" ;; *) echo "prop $bd_k=no" ;; esac
+    done
+    for bd_k in ListPaired ListDiscovered ListLeDiscovered; do
+        echo "$bd_k devices=$(vd_timeout 4 sh -c 'echo "{}" | lipc-hash-prop "$1" "$2" 2>/dev/null' sh $BTF $bd_k | grep -ciE '([0-9a-f]{2}[:-]){5}[0-9a-f]{2}')"
+    done
+    echo "bridge mode=$(bt_mode) pid=$(cat $W/bt.pid 2>/dev/null) alive=$( [ -f $W/bt.pid ] && alive $W/bt.pid && echo 1 || echo 0) restarts=$(cat $W/bt.restarts 2>/dev/null || echo 0)"
+    echo "--- bluetooth input devices (Bus=0005) seen by the Kindle kernel: $(grep -c 'Bus=0005' /proc/bus/input/devices 2>/dev/null)"
+    echo "--- last operation"; bt_redact < $X/ctl/bt.result 2>/dev/null
+    echo "--- key bridge log (last 40 lines)"; tail -n 40 $W/bt.log 2>/dev/null | bt_redact
+}
+# 诊断包里不带蓝牙设备的地址和名字（走查 2.0.205：bt.result 的 mac=…、按键桥日志的 name="…" 原样进了包）：
+# 地址只留前三段（厂商号，看得出是哪家的芯片），名字整个去掉。veradroid.log 进诊断包时也过这一遍（watchdog.sh diag_save）。
+bt_redact() {
+    # 地址：六段两位十六进制、分隔符从头到尾是同一种（全是冒号或全是横线），前后不再连着同类字符——“12:34:56-12:35:57”
+    # 这种时间段（分隔符是混的）不碰。由地址推出来的 IPv6（fe80::…）整个盖掉。名字：name= 前面不能是字母（deviceName= 不算）；
+    # 带引号的盖引号里的；不带引号的盖到下一个 “词=” 或行尾（名字里有空格也盖全）。（走查 2.0.205b）
+    # 写法：先给每行两头各垫一个空格，“前后不是同类字符”就不用写行首 / 行尾的分支（基本正则里的 \| 不是哪儿都有）；地址那两条
+    # 各做两遍（两个地址只隔一个字符时，第一遍吃掉了中间那个字符）。
+    _br_m='\([0-9A-Fa-f]\{2\}'
+    sed -e 's/^/ /' -e 's/$/ /' \
+        -e "s/\\([^0-9A-Fa-f:]\\)\\(${_br_m}:\\)\\{3\\}\\)${_br_m}:\\)\\{2\\}[0-9A-Fa-f]\\{2\\}\\([^0-9A-Fa-f:]\\)/\\1\\2xx:xx:xx\\5/g" \
+        -e "s/\\([^0-9A-Fa-f:]\\)\\(${_br_m}:\\)\\{3\\}\\)${_br_m}:\\)\\{2\\}[0-9A-Fa-f]\\{2\\}\\([^0-9A-Fa-f:]\\)/\\1\\2xx:xx:xx\\5/g" \
+        -e "s/\\([^0-9A-Fa-f-]\\)\\(${_br_m}-\\)\\{3\\}\\)${_br_m}-\\)\\{2\\}[0-9A-Fa-f]\\{2\\}\\([^0-9A-Fa-f-]\\)/\\1\\2xx-xx-xx\\5/g" \
+        -e "s/\\([^0-9A-Fa-f-]\\)\\(${_br_m}-\\)\\{3\\}\\)${_br_m}-\\)\\{2\\}[0-9A-Fa-f]\\{2\\}\\([^0-9A-Fa-f-]\\)/\\1\\2xx-xx-xx\\5/g" \
+        -e 's/fe80::[0-9A-Fa-f:]*/fe80::<hidden>/g' \
+        -e 's/\([^A-Za-z]\)name="[^"]*"/\1name="<hidden>"/g' -e "s/\\([^A-Za-z]\\)name='[^']*'/\\1name='<hidden>'/g" \
+        -e 's/\([^A-Za-z]\)name=[^"'"'"'<=][^=]* \([A-Za-z_][A-Za-z_0-9]*=\)/\1name=<hidden> \2/g' \
+        -e 's/\([^A-Za-z]\)name=[^"'"'"'<=][^=]*$/\1name=<hidden> /' \
+        -e 's/^ //' -e 's/ $//'
+}
 
 # 起 vdbtkeys，等 veradroid-btkeys 出现；成功时 btn = 它的 eventN，宿主上有节点
 bt_launch() {
@@ -71,6 +122,9 @@ bt_start() {
     t "bt: bridge up, keys $KFB_BTKEYS map=$btm${bts:+ swap}"
 }
 
+# 字符设备节点的设备号，十进制“主:次”（和 sysfs 的 dev 文件一样写法）；不是设备就什么都不打印
+bt_rdev() { [ -c "$1" ] && set -- $(stat -c '0x%t 0x%T' "$1" 2>/dev/null) && [ -n "$2" ] && echo "$(($1)):$(($2))"; }
+
 # Android 已经在跑（或正在起）时起桥：veradroid-btkeys 的节点 mknod 进容器的 /dev/input，Android 的 EventHub 用 inotify 自己加上。
 bt_late_start() {
     alive $W/bt.pid && return 0
@@ -79,14 +133,19 @@ bt_late_start() {
     bt_launch || { rmdir $W/bt.starting 2>/dev/null; return 1; }
     rmdir $W/bt.starting 2>/dev/null
     dev=$(cat /sys/class/input/$btn/dev 2>/dev/null)
-    p=$(cat $W/pid 2>/dev/null); R=/proc/$p/root
+    rd p "$W/pid"; R=/proc/$p/root
     if [ -z "$p" ] || [ ! -f $R/system/build.prop ] || [ -z "$dev" ]; then
         t "bt: android not running, bridge not started"; bt_stop; return 1
     fi
     if [ "$(stat -c %d:%i $R/dev/input 2>/dev/null)" != "$(stat -c %d:%i /dev/input 2>/dev/null)" ]; then
+        # 先用设备自己的名字：开机头一秒 Android 的 ueventd 还没停，收到“新增设备”也会按这个名字建节点。以前我们另起名 event3，
+        # 撞上时同一个设备有两个节点，翻页器每按一下 Android 收到两次、一次翻两页（#743，KS3）。同名就只会有一个，谁先建都一样。
         n=
-        for e in event3 event10 event11 event12 event13 event14 event15; do [ -e $R/dev/input/$e ] || { n=$e; break; }; done
-        [ -n "$n" ] && mknod -m 666 $R/dev/input/$n c ${dev%%:*} ${dev##*:} 2>/dev/null || { t "bt: cannot publish $btn into android"; bt_stop; return 1; }
+        for e in $btn event3 event10 event11 event12 event13 event14 event15; do
+            [ -e $R/dev/input/$e ] || mknod -m 666 $R/dev/input/$e c ${dev%%:*} ${dev##*:} 2>/dev/null
+            [ "$(bt_rdev $R/dev/input/$e)" = "$dev" ] && { n=$e; chmod 666 $R/dev/input/$e 2>/dev/null; break; }
+        done
+        [ -n "$n" ] || { t "bt: cannot publish $btn into android"; bt_stop; return 1; }
         echo "$p $n" > $W/bt.node
     fi
     # 现在是 Kindle 在前台（冻结着）：先放开，回到 Android 时 input_grab 再独占
@@ -106,14 +165,15 @@ bt_late_bg() {
         i=0
         while [ $i -lt 90 ]; do
             [ -f $W/bt.auto ] || exit 0          # stop.sh 已经在停了
-            p=$(cat $W/pid 2>/dev/null)
-            [ -n "$p" ] && [ -f /proc/$p/root/system/build.prop ] && break
+            rd p "$W/pid"
+            # 等到 servicemanager 起来：那时 ueventd 已经停了，按键桥（和它给蓝牙键盘建的节点）不会再被它多建一份（#743）
+            [ -n "$p" ] && [ -f /proc/$p/root/system/build.prop ] && { pidof servicemanager >/dev/null 2>&1 || [ $i -ge 15 ]; } && break
             sleep 2; i=$((i + 1))
         done
         [ -f $W/bt.auto ] || exit 0
-        if pgrep -f 'kindle-hid-passthrough' >/dev/null 2>&1; then
-            t "bt: kindle-hid-passthrough detected, skipping auto bridge ($1)"
-        elif bt_input_present || { bt_on && [ -n "$(bt_paired_macs)" ]; }; then
+        # 用第三方 kindle-hid-passthrough 连的翻页器也要接：它在宿主的 /dev/uhid 上生成设备，容器的 /dev 是私有的，不起桥 Android 收不到
+        # （以前检测到它就跳过，用户得手动写 BT_BRIDGE=1；#604 用户实测打开桥以后翻页正常）
+        if bt_input_present || { bt_on && [ -n "$(bt_paired_macs)" ]; }; then
             bt_late_start
         else
             t "bt: off or nothing paired, bridge not started ($1)"
@@ -125,7 +185,7 @@ bt_late_bg() {
 # 它是 input_manager 建的常驻虚拟设备，PW6 5.20.2 真机上没配对任何东西时也在）
 bt_input_present() {
     for d in /sys/class/input/input*; do
-        [ "$(cat $d/id/bustype 2>/dev/null)" = 0005 ] || continue
+        fis "$d/id/bustype" 0005 || continue
         case "$(cat $d/name 2>/dev/null)" in veradroid-*|kindle-input-pt) ;; *) return 0 ;; esac
     done
     return 1
@@ -140,7 +200,7 @@ bt_grab() {
 }
 bt_stop() {
     rm -rf $W/bt.auto $W/bt.starting
-    p=$(cat $W/bt.pid 2>/dev/null)
+    rd p "$W/bt.pid"
     if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
         kill "$p" 2>/dev/null
         # 等它自己删掉 uinput 设备和容器里的键盘节点；1 秒还不走就强杀（内核会随 fd 关闭销毁 uinput 设备）
@@ -156,13 +216,47 @@ bt_stop() {
     return 0
 }
 
+bt_state_raw() {
+    lipc-get-prop $BTF BTstate 2>/dev/null | tr -d '\r\n\t '
+}
+bt_state_norm() {
+    case "$(bt_state_raw)" in
+        1|true|TRUE|on|ON|yes|YES) echo 1; return 0 ;;
+        0|false|FALSE|off|OFF|no|NO) echo 0; return 0 ;;
+        *) return 1 ;;
+    esac
+}
+bt_ensure_service() {
+    [ -n "$(bt_state_raw)" ] && return 0
+    t "bt: btfd unresponsive, attempting service wake"
+    for _svc in btfd acsbtfd btmanagerd btd; do
+        if ! pidof "$_svc" >/dev/null 2>&1; then
+            if command -v initctl >/dev/null 2>&1; then
+                initctl start "$_svc" >/dev/null 2>&1 || true
+            elif [ -x "/etc/init.d/$_svc" ]; then
+                "/etc/init.d/$_svc" start >/dev/null 2>&1 || true
+            fi
+        fi
+    done
+    _sw=${BT_SVC_WAIT_SEC:-5}
+    _si=0
+    while [ $_si -lt $_sw ]; do
+        [ -n "$(bt_state_raw)" ] && { t "bt: btfd service ready"; return 0; }
+        sleep 1
+        _si=$((_si + 1))
+    done
+    [ -n "$(bt_state_raw)" ] && { t "bt: btfd service ready"; return 0; }
+    t "bt: btfd service unresponsive"
+    return 1
+}
+
 # 桌面状态（status.sh 调）：btsupported=0/1 这台机器有没有 Kindle 蓝牙栈；bt=1 桥在跑；bton=1 蓝牙开着；
 # btdev=当前接管的设备（kind:name，逗号分隔）；btmap / btswap / btbridge 当前设置
 bt_status_lines() {
     if ! bt_supported; then echo "btsupported=0"; echo "bt=0"; return 0; fi
     echo "btsupported=1"
     if alive $W/bt.pid; then echo "bt=1"; else echo "bt=0"; fi
-    echo "bton=$(lipc-get-prop $BTF BTstate 2>/dev/null)"
+    echo "bton=$(bt_state_norm || echo 0)"
     echo "btdev=$(awk -F'\t' '{printf "%s%s:%s", (NR>1?",":""), $1, $2}' $W/bt.state 2>/dev/null)"
     echo "btmap=${BT_PT_MAP:-volume}"
     echo "btswap=${BT_PT_SWAP:-0}"
@@ -178,20 +272,29 @@ bt_status_lines() {
 #   	bd_address = "AA:BB:CC:DD:EE:FF"
 #   	is_paired = (1)
 # 字符串带引号、整数带括号。解析不依赖缩进：按 "键 = 值" 一对一对读，"Hash Index" 或同一个键第二次出现就是下一个设备。
-# 输出：MAC<TAB>名字<TAB>paired<TAB>connected（MAC 大写；名字去掉制表符和控制字符，最多 64 字节）
+# 输出：MAC<TAB>名字<TAB>paired<TAB>connected（MAC 大写；名字去掉制表符和控制字符，最多 64 字节；不做 CoD/前缀/空名过滤）
 bt_hash() {
     echo '{}' | lipc-hash-prop $BTF "$1" 2>/dev/null | awk -v tab="$(printf '\t')" '
-    function yes(v) { v = tolower(v); return (v == "1" || v == "true" || v == "yes") ? 1 : 0 }
+    function yes(v) { v = tolower(v); return (v == "1" || v == "true" || v == "yes" || v == "on") ? 1 : 0 }
+    function norm_mac(v) {
+        gsub(/[ \t\r\n]/, "", v)
+        v = toupper(v)
+        gsub(/-/, ":", v)
+        if (v ~ /^[0-9A-F]{12}$/) {
+            v = substr(v,1,2) ":" substr(v,3,2) ":" substr(v,5,2) ":" substr(v,7,2) ":" substr(v,9,2) ":" substr(v,11,2)
+        }
+        return v
+    }
     function flush() {
         if (mac != "") { gsub(/[\001-\037\177",]/, "", name); if (length(name) > 64) name = substr(name, 1, 64); print mac tab name tab pa tab co }
         mac = ""; name = ""; pa = 0; co = 0; seen = " "
     }
     BEGIN { pa = 0; co = 0; seen = " " }
     /^[ \t]*Hash Index/ { flush(); next }
-    /^[ \t]*bd_name[ \t]*=[ \t]*".*"[ \t]*$/ {
-        if (index(seen, " bd_name ")) flush()
-        seen = seen "bd_name "
-        v = $0; sub(/^[ \t]*bd_name[ \t]*=[ \t]*"/, "", v); sub(/"[ \t]*$/, "", v)
+    /^[ \t]*(bd_name|name|device_name|bdName|friendly_name)[ \t]*=[ \t]*".*"[ \t]*$/ {
+        if (index(seen, " _name ")) flush()
+        seen = seen "_name "
+        v = $0; sub(/^[ \t]*(bd_name|name|device_name|bdName|friendly_name)[ \t]*=[ \t]*"/, "", v); sub(/"[ \t]*$/, "", v)
         gsub(/[\001-\037\177",]/, "", v)
         name = v; next
     }
@@ -201,22 +304,30 @@ bt_hash() {
             kv = substr(line, RSTART, RLENGTH); line = substr(line, RSTART + RLENGTH)
             k = kv; sub(/[ \t]*=.*/, "", k)
             v = kv; sub(/^[^=]*=[ \t]*/, "", v); gsub(/^"|"$/, "", v); if (v ~ /^\(.*\)$/) v = substr(v, 2, length(v) - 2)
-            if (k != "bd_address" && k != "bd_name" && k != "address" && k != "name" && k != "is_paired" && k != "is_connected") continue
-            if (index(seen, " " k " ")) flush()
-            seen = seen k " "
-            if (k == "bd_address" || k == "address") mac = toupper(v)
-            else if (k == "bd_name" || k == "name") name = v
-            else if (k == "is_paired") pa = yes(v)
+            slot = ""
+            if (k == "bd_address" || k == "address" || k == "bd_addr" || k == "bdAddr" || k == "mac" || k == "mac_address") slot = "_mac"
+            else if (k == "bd_name" || k == "name" || k == "device_name" || k == "bdName" || k == "friendly_name") slot = "_name"
+            else if (k == "is_paired" || k == "paired" || k == "bonded") slot = "_pa"
+            else if (k == "is_connected" || k == "connected") slot = "_co"
+            else continue
+            if (index(seen, " " slot " ")) flush()
+            seen = seen slot " "
+            if (slot == "_mac") mac = norm_mac(v)
+            else if (slot == "_name") name = v
+            else if (slot == "_pa") pa = yes(v)
             else co = yes(v)
         }
     }
     END { flush() }' | grep -E '^([0-9A-F]{2}:){5}[0-9A-F]{2}	'
 }
 bt_paired_macs() { bt_hash ListPaired | cut -f1; }
-bt_on() { [ "$(lipc-get-prop $BTF BTstate 2>/dev/null)" = 1 ]; }
+bt_disc_macs() {
+    { bt_hash ListDiscovered; bt_hash ListLeDiscovered; } | cut -f1 | sort -u
+}
+bt_on() { [ "$(bt_state_norm)" = 1 ]; }
 
-# 合并三张表写 $X/ctl/bt.list：名字<TAB>MAC<TAB>paired<TAB>connected，已配对的在前。
-# 名字空的用 MAC 代替。原子替换（先写 .tmp 再 mv），桌面用 inotify 等 MOVED_TO。
+# 合并三张表（含可选 BLE 发现表）写 $X/ctl/bt.list：名字<TAB>MAC<TAB>paired<TAB>connected，已配对的在前。
+# 名字空的用 MAC 代替；后续解析出真实名称时覆盖旧的空名或 MAC 占位名。原子替换（先写 .tmp 再 mv），桌面用 inotify 等 MOVED_TO。
 bt_list_write() {
     mkdir -p $X/ctl
     _btp=$(awk '{print $1}' /proc/self/stat 2>/dev/null || echo $$)
@@ -224,9 +335,10 @@ bt_list_write() {
     { bt_hash ListPaired | awk -F'\t' -v OFS='\t' '{ $3 = 1; print "P", $0 }'
       bt_hash ListConnected | awk -F'\t' -v OFS='\t' '{ $4 = 1; print "C", $0 }'
       bt_hash ListDiscovered | awk -F'\t' -v OFS='\t' '{ print "D", $0 }'
+      bt_hash ListLeDiscovered | awk -F'\t' -v OFS='\t' '{ print "D", $0 }'
     } | awk -F'\t' -v OFS='\t' '
         { m = $2; if (!(m in nm)) { ord[++n] = m; nm[m] = "" }
-          if ($3 != "" && nm[m] == "") nm[m] = $3
+          if ($3 != "" && (nm[m] == "" || toupper(nm[m]) == m)) nm[m] = $3
           if ($4 == 1 || $1 == "P") pa[m] = 1
           if ($5 == 1 || $1 == "C") co[m] = 1 }
         END { for (pass = 1; pass >= 0; pass--) for (i = 1; i <= n; i++) { m = ord[i]; if ((pa[m] ? 1 : 0) != pass) continue
@@ -238,7 +350,7 @@ bt_is() {  # bt_is <mac> paired|connected：在 Kindle 的表里查（大小写�
 }
 # Kindle 表里这个地址原来的写法（大小写），表里没有就原样
 bt_addr() {
-    a=$(echo '{}' | lipc-hash-prop $BTF ListDiscovered 2>/dev/null; echo '{}' | lipc-hash-prop $BTF ListPaired 2>/dev/null)
+    a=$(echo '{}' | lipc-hash-prop $BTF ListDiscovered 2>/dev/null; echo '{}' | lipc-hash-prop $BTF ListLeDiscovered 2>/dev/null; echo '{}' | lipc-hash-prop $BTF ListPaired 2>/dev/null)
     a=$(printf '%s\n' "$a" | grep -oiE '([0-9a-f]{2}:){5}[0-9a-f]{2}' | awk -v m="$1" 'toupper($0) == m { print; exit }')
     echo "${a:-$1}"
 }
@@ -254,10 +366,10 @@ bt_lock() {
     _bt_me=$(sh -c 'echo $PPID')
     if ! mkdir $W/bt.op 2>/dev/null; then
         _bt_i=0
-        op=$(cat $W/bt.op/pid 2>/dev/null)
+        rd op "$W/bt.op/pid"
         while [ -z "$op" ] && [ $_bt_i -lt 3 ]; do
             usleep 50000 2>/dev/null || sleep 1
-            op=$(cat $W/bt.op/pid 2>/dev/null)
+            rd op "$W/bt.op/pid"
             _bt_i=$((_bt_i + 1))
         done
         if [ -n "$op" ] && kill -0 "$op" 2>/dev/null; then return 1; fi
@@ -295,44 +407,72 @@ bt_undo_autopair() { # " 扫描前已配对的 MAC "
         t "bt: the Kindle scan wizard paired $m by itself: disconnected and unpaired"
     done
 }
+bt_stop_discovery() {
+    lipc-set-prop -i $BTF StopDiscovery 1 2>/dev/null || lipc-set-prop -s $BTF StopDiscovery 1 2>/dev/null || true
+    lipc-set-prop -i $BTF StopLeDiscovery 1 2>/dev/null || lipc-set-prop -s $BTF StopLeDiscovery 1 2>/dev/null || true
+}
+bt_has_new_disc() { # " 扫描前已有的发现 MAC "
+    for _m in $(bt_disc_macs); do
+        case "$1" in *" $_m "*) continue ;; esac
+        return 0
+    done
+    return 1
+}
 bt_scan_sleep3() {
     _bs=0
+    _bstep=${BT_SCAN_STEP_SEC:-1}
     while [ $_bs -lt 3 ]; do
         [ -f "$W/bt.scan.stop" ] && return 1
-        sleep 1
+        [ "$_bstep" -gt 0 ] 2>/dev/null && sleep "$_bstep"
         _bs=$((_bs + 1))
     done
     [ -f "$W/bt.scan.stop" ] && return 1
     return 0
 }
 bt_scan() {
+    if ! bt_ensure_service; then
+        bt_list_write; bt_result state=done op=scan ok=0 error=service
+        t "bt: scan refused, btfd service unresponsive"; return 1
+    fi
     bt_on || { bt_list_write; bt_result state=done op=scan ok=0 error=off; t "bt: scan refused, bluetooth is off"; return 1; }
     rm -f "$W/bt.scan.stop" 2>/dev/null || true
     bt_result state=running op=scan secs=45
     t "bt: scan"
+    # 扫描前先停掉可能残留的旧扫描会话并尝试清旧缓存，防止 btfd 忽略新 StartDiscovery 或只返旧列表
+    bt_stop_discovery
+    lipc-set-prop -i $BTF ClearDiscovered 1 2>/dev/null || lipc-set-prop -s $BTF ClearDiscovered 1 2>/dev/null || true
+    [ "${BT_SCAN_STEP_SEC:-1}" -gt 0 ] 2>/dev/null && { usleep 300000 2>/dev/null || true; }
     bt_before=" $(bt_paired_macs | tr '\n' ' ') "
+    bt_disc_before=" $(bt_disc_macs | tr '\n' ' ') "
     bt_scan_ok=0
     bt_used_disc=0
     bt_stopped=0
+    _disc_rounds=${BT_SCAN_DISC_ROUNDS:-6}
+    _btch_rounds=${BT_SCAN_BTCH_ROUNDS:-15}
     if lipc-set-prop -i $BTF StartDiscovery 1 2>/dev/null || lipc-set-prop -s $BTF StartDiscovery 1 2>/dev/null; then
         bt_scan_ok=1
         bt_used_disc=1
+        # 若固件支持独立的 BLE 扫描属性，一并触发以覆盖低功耗 HID 翻页器/手柄（不支持则静默忽略）
+        lipc-set-prop -i $BTF StartLeDiscovery 1 2>/dev/null || lipc-set-prop -s $BTF StartLeDiscovery 1 2>/dev/null || true
         t "bt: scan via StartDiscovery"
-        # 裸发现（不经过 BTCH 向导的设备白名单过滤，可发现通用 BLE/HID 翻页器）：先扫 12 秒，每 3 秒刷新列表，支持 stopscan 1 秒内中断
-        i=0; while [ $i -lt 4 ]; do
+        # 裸发现（不经过 BTCH 向导的设备白名单过滤，可发现通用 BR/EDR + BLE HID 翻页器与手柄）：
+        # 扫 18 秒（6 轮 × 3 秒），给慢广播 BLE 翻页器和手柄 SDP 名称解析留足时间，支持 stopscan 1 秒内中断
+        i=0; while [ $i -lt $_disc_rounds ]; do
             bt_scan_sleep3 || { bt_stopped=1; break; }
             bt_list_write; i=$((i + 1))
             bt_undo_autopair "$bt_before"
         done
+        bt_stop_discovery
     fi
     # 5.20.2 真机：triggerBTscan 启动的是 Kindle 的“BTCH 向导”——最多 3 轮“发现 10 秒 + 自动配对它认可的设备”
     # （BtDiscoveryFilter 只收 Kindle Remote 的 VID/PID、HID/音频 UUID 匹配的设备，其余 rejected，不进 ListDiscovered）。
-    # 若 StartDiscovery 不支持，或 12 秒内 ListDiscovered 仍为空，再补一轮 triggerBTscan 兼容仅支持 BTCH 的固件。
-    if [ "$bt_stopped" = 0 ] && { [ "$bt_used_disc" = 0 ] || [ -z "$(bt_hash ListDiscovered)" ]; }; then
-        if lipc-set-prop -i $BTF triggerBTscan 1 2>/dev/null; then
+    # 若 StartDiscovery 不支持，或本轮 StartDiscovery 未发现任何新设备（避免被扫描前的旧缓存欺骗），再补一轮 triggerBTscan。
+    if [ "$bt_stopped" = 0 ] && { [ "$bt_used_disc" = 0 ] || [ -z "$(bt_disc_macs)" ] || ! bt_has_new_disc "$bt_disc_before"; }; then
+        if lipc-set-prop -i $BTF triggerBTscan 1 2>/dev/null || lipc-set-prop -s $BTF triggerBTscan 1 2>/dev/null; then
             bt_scan_ok=1
+            bt_result state=running op=scan secs=45
             t "bt: scan via triggerBTscan"
-            i=0; while [ $i -lt 15 ]; do
+            i=0; while [ $i -lt $_btch_rounds ]; do
                 bt_scan_sleep3 || { bt_stopped=1; break; }
                 bt_list_write; i=$((i + 1))
                 bt_undo_autopair "$bt_before"
@@ -342,14 +482,17 @@ bt_scan() {
     fi
     if [ "$bt_stopped" = 1 ]; then
         rm -f "$W/bt.scan.stop" 2>/dev/null || true
-        lipc-set-prop -i $BTF StopDiscovery 1 2>/dev/null || lipc-set-prop -s $BTF StopDiscovery 1 2>/dev/null || true
+        bt_stop_discovery
         bt_list_write
         t "bt: scan stopped early by user"
         bt_result state=done op=scan ok=1 stopped=1 "count=$(wc -l < $X/ctl/bt.list 2>/dev/null | tr -d ' ')"
         return 0
     fi
     [ "$bt_scan_ok" = 1 ] || { bt_result state=done op=scan ok=0 error=lipc; return 1; }
-    bt_undo_autopair "$bt_before"; sleep 2; bt_list_write
+    bt_stop_discovery
+    bt_undo_autopair "$bt_before"
+    [ "${BT_SCAN_STEP_SEC:-1}" -gt 0 ] 2>/dev/null && sleep 1
+    bt_list_write
     bt_result state=done op=scan ok=1 "count=$(wc -l < $X/ctl/bt.list 2>/dev/null | tr -d ' ')"
 }
 
@@ -429,26 +572,62 @@ bt_unbond() {
     if bt_wait 12 bt_hasnt "$mac" paired; then bt_result state=done op=unbond "mac=$mac" ok=1
     else bt_result state=done op=unbond "mac=$mac" ok=0 error=timeout; fi
 }
+bt_power_on_once() {
+    command -v rfkill >/dev/null 2>&1 && { rfkill unblock bluetooth 2>/dev/null || true; }
+    lipc-set-prop -i $BTF BTflightMode 0 2>/dev/null || lipc-set-prop -s $BTF BTflightMode 0 2>/dev/null || true
+    # 飞行模式下部分固件（5.19/5.20）需同步设置 BTkeepOnInFlightMode 1 才允许单独开启蓝牙
+    if [ "$(lipc-get-prop com.lab126.cmd wirelessEnable 2>/dev/null | tr -d '\r\n\t ')" = 0 ]; then
+        lipc-set-prop -i $BTF BTkeepOnInFlightMode 1 2>/dev/null || lipc-set-prop -s $BTF BTkeepOnInFlightMode 1 2>/dev/null || true
+    fi
+    [ "${BT_POWER_WAIT_SEC:-10}" -gt 1 ] 2>/dev/null && { usleep 400000 2>/dev/null || true; }
+    lipc-set-prop -s $BTF BTenable 1 2>/dev/null || lipc-set-prop -i $BTF BTenable 1 2>/dev/null || true
+}
 bt_power() {  # 1|0：开关 Kindle 的蓝牙（和 Kindle 设置里的开关是同一个）
-    bt_result state=running op=power "on=$1" secs=20
+    bt_result state=running op=power "on=$1" secs=25
     t "bt: power $1"
+    if ! bt_ensure_service; then
+        bt_list_write
+        status_write 2>/dev/null
+        bt_result state=done op=power "on=$1" ok=0 error=service
+        return 1
+    fi
+    _pw=${BT_POWER_WAIT_SEC:-10}
     # 只写 BTenable 关不掉：btfd 里还有别的“保持开启”请求（从飞行模式恢复时挂上的 intent 2，日志
     # “Deactivate:intent=1 … active=0x4”），BTenable 0 只撤掉 intent 1。加上 BTflightMode 1 才真的关掉
-    # （PW6 5.19.5 真机实测：BTstate 1 -> 0）；开的时候先撤掉飞行模式再 BTenable 1。
+    # （一台 PW6 5.19.5 测试机实测：BTstate 1 -> 0）；开的时候先撤掉飞行模式再 BTenable 1，失败时自动重试一次。
     if [ "$1" = 1 ]; then
-        lipc-set-prop -i $BTF BTflightMode 0 2>/dev/null
-        lipc-set-prop -s $BTF BTenable 1 2>/dev/null || lipc-set-prop -i $BTF BTenable 1 2>/dev/null
+        if bt_on; then
+            r=0
+        else
+            bt_power_on_once
+            bt_wait "$_pw" bt_on
+            r=$?
+            if [ $r != 0 ]; then
+                t "bt: power 1 retry (BTstate=$(bt_state_raw) wireless=$(lipc-get-prop com.lab126.cmd wirelessEnable 2>/dev/null | tr -d '\r\n\t '))"
+                bt_ensure_service || true
+                bt_power_on_once
+                bt_wait "$_pw" bt_on
+                r=$?
+            fi
+        fi
     else
-        lipc-set-prop -s $BTF BTenable 0 2>/dev/null || lipc-set-prop -i $BTF BTenable 0 2>/dev/null
-        lipc-set-prop -i $BTF BTflightMode 1 2>/dev/null
+        lipc-set-prop -s $BTF BTenable 0 2>/dev/null || lipc-set-prop -i $BTF BTenable 0 2>/dev/null || true
+        lipc-set-prop -i $BTF BTflightMode 1 2>/dev/null || lipc-set-prop -s $BTF BTflightMode 1 2>/dev/null || true
+        bt_wait 15 eval '! bt_on'
+        r=$?
     fi
-    if [ "$1" = 1 ]; then bt_wait 15 bt_on; else bt_wait 15 eval '! bt_on'; fi
-    r=$?; bt_list_write
+    bt_list_write
     if [ $r = 0 ] && [ "$(bt_mode)" = auto ]; then
         if [ "$1" = 1 ]; then bt_late_bg power; else alive $W/bt.pid && bt_stop; fi
     fi
     status_write 2>/dev/null          # 先写状态再写结果：结果一出来桌面就可能发下一条命令，那时锁应该已经快放了
-    if [ $r = 0 ]; then bt_result state=done op=power "on=$1" ok=1; else bt_result state=done op=power "on=$1" ok=0 error=timeout; fi
+    if [ $r = 0 ]; then
+        bt_result state=done op=power "on=$1" ok=1
+    elif [ -z "$(bt_state_raw)" ]; then
+        bt_result state=done op=power "on=$1" ok=0 error=service
+    else
+        bt_result state=done op=power "on=$1" ok=0 error=timeout
+    fi
 }
 
 # cmd FIFO（一行一条，参数作为一个字符串传进来，这里拆）：
@@ -461,25 +640,26 @@ bt_cmd() {
     if [ $# -ge 2 ]; then sub=$1; shift; arg="$*"; else sub=${1%% *}; arg=; [ "$sub" != "$1" ] && arg=${1#* }; fi
     case "$sub" in
         map|swap|bridge|force)
+            # 变量名不能用 k：settings_publish 里的循环也用 k，回来就变成别的键名，按键桥当场不起 / 不停（12-28）
             case "$sub:$arg" in
-                map:volume|map:page|map:dpad|map:raw) k=BT_PT_MAP ;;
-                swap:0|swap:1) k=BT_PT_SWAP ;;
-                force:0|force:1) k=BT_PT_FORCE ;;
-                bridge:auto|bridge:0|bridge:1) k=BT_BRIDGE ;;
+                map:volume|map:page|map:dpad|map:raw) bc_k=BT_PT_MAP ;;
+                swap:0|swap:1) bc_k=BT_PT_SWAP ;;
+                force:0|force:1) bc_k=BT_PT_FORCE ;;
+                bridge:auto|bridge:0|bridge:1) bc_k=BT_BRIDGE ;;
                 *) t "bt: bad argument"; return 1 ;;
             esac
-            vd_conf_set $SYS/settings.conf "$k" "$arg" || t "bt: could not save $k (disk full?), settings.conf left as it was"
-            case "$k" in BT_PT_MAP) BT_PT_MAP=$arg ;; BT_PT_SWAP) BT_PT_SWAP=$arg ;; BT_PT_FORCE) BT_PT_FORCE=$arg ;; BT_BRIDGE) BT_BRIDGE=$arg ;; esac
+            vd_conf_set $SYS/settings.conf "$bc_k" "$arg" || t "bt: could not save $bc_k (disk full?), settings.conf left as it was"
+            case "$bc_k" in BT_PT_MAP) BT_PT_MAP=$arg ;; BT_PT_SWAP) BT_PT_SWAP=$arg ;; BT_PT_FORCE) BT_PT_FORCE=$arg ;; BT_BRIDGE) BT_BRIDGE=$arg ;; esac
             type settings_publish >/dev/null 2>&1 && settings_publish
             alive $W/bt.pid && kill -HUP "$(cat $W/bt.pid)" 2>/dev/null
-            if [ "$k" = BT_BRIDGE ] && bt_supported; then
+            if [ "$bc_k" = BT_BRIDGE ] && bt_supported; then
                 case "$arg" in
                     1) alive $W/bt.pid || ( bt_late_start ) </dev/null >>${LOG:-/dev/null} 2>&1 & ;;
                     auto) bt_late_bg cmd ;;
                     0) bt_stop ;;
                 esac
             fi
-            t "bt: $k=$arg"
+            t "bt: $bc_k=$arg"
             status_write 2>/dev/null
             return 0 ;;
     esac
@@ -487,7 +667,7 @@ bt_cmd() {
     case "$sub" in
         stopscan)
             : > "$W/bt.scan.stop" 2>/dev/null || true
-            ( lipc-set-prop -i $BTF StopDiscovery 1 2>/dev/null || lipc-set-prop -s $BTF StopDiscovery 1 2>/dev/null || true ) </dev/null >/dev/null 2>&1 &
+            ( bt_stop_discovery ) </dev/null >/dev/null 2>&1 &
             return 0 ;;
         list|scan|enable|disable) [ -z "$arg" ] || { t "bt: bad argument"; return 1; } ;;
         bond|connect|disconnect|unbond)

@@ -8,7 +8,7 @@ need()   { grep -qE "$2" "$1" || { echo "FAIL $(basename "$1"): $3"; fail=1; }; 
 forbid() { grep -qE "$2" "$1" && { echo "FAIL $(basename "$1"): $3"; fail=1; } || true; }
 
 # paged lists: last page check for both styles (classic paged into blank pages forever)
-need   "$S/PageScrollView.java" 'if \(dir > 0 && y \+ h >= content - tailPad\) return false;' 'page() stops at the last page in both styles'
+need   "$S/PageScrollView.java" 'if \(dir > 0 && y \+ h >= lastBottom\(leaves\(\), content - tailPad\)\) return false;' 'page() stops at the last page in both styles'
 need   "$S/PageScrollView.java" 'int pages\(\) \{ return stops\(\)\.size\(\); \}' 'page count from the real page stops'
 # Home keeps the device density (多看's forced density must not relaunch / enlarge Home) and says fg home itself
 need   "$S/HomeActivity.java" 'DisplayMetrics\.DENSITY_DEVICE' 'Home pins its density'

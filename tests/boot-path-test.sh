@@ -1,11 +1,11 @@
 #!/bin/sh
-# perf/boot-path: the boot critical path waits on the thing it needs instead of fixed sleeps / coarse polls.
+# perf/boot-path (pw6 / k49; legacy since perf/boot-path-x10): the boot critical path waits on the thing it needs instead of fixed sleeps / coarse polls.
 #  display_start: no fixed 0.5 s; waits (<= 0.5 s) until veradroid-epd has the FIFO open
 #  container_start: init pid polled every 50 ms (max 2 s, as before); slirp4netns every 0.1 s (max 10 s); virtual input every 50 ms (max 4 s)
 # Static, plus the display wait run against a stub bridge (a process that opens a FIFO named epd.fifo after 0.2 s) on Linux.
 cd "$(dirname "$0")/.." || exit 2
 fail() { echo "FAIL: $*"; exit 1; }
-for m in pw6 k49; do
+for m in pw6 k49 legacy; do
     c=host/$m/boot/lib/container.sh; n=host/$m/boot/lib/network.sh; i=host/$m/boot/lib/input.sh
     for f in $c $n $i; do sh -n $f || fail "syntax $f"; done
     ds=$(awk '/^display_start\(\) \{/ { p = 1 } p { print } p && /^}/ { exit }' $c)

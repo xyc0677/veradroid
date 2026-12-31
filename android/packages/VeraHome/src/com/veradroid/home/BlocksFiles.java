@@ -135,11 +135,11 @@ final class BlocksFiles {
         chipRow.setOrientation(LinearLayout.HORIZONTAL);
         chipRow.setGravity(Gravity.CENTER_VERTICAL);
         // 第九轮：两颗胶囊按钮改成一行“图标 + 字”的文字入口，和标签、列表同一种轻重
-        View xferChip = link(Icons.Kind.UPLOAD, "无线传书");
+        View xferChip = link(Icons.Kind.PLUS, "导入书");   // 批 A：传书、邮件、OPDS、云盘、链接、本机文件夹集中在导入页
         xferChip.setClickable(true);
         xferChip.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                a.startActivity(new android.content.Intent(a, TransferActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION));
+                ImportActivity.open(a);
                 a.overridePendingTransition(0, 0);
             }
         });
@@ -236,14 +236,22 @@ final class BlocksFiles {
         perPage = 0;
         pbox.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
-                int np = Math.max(3, (b - t - dp(12) - Blocks.shade(a)) / rowH());
+                if (b - t > 0) listH = b - t;
+                int np = fit(b - t)[0];
                 if (np != perPage && b - t > 0) { perPage = np; v.post(new Runnable() { @Override public void run() { render(); } }); }
             }
         });
         return pg;
     }
 
-    private int rowH() { return dp(58); }
+    /** “最近”一栏（书库里的书）：封面列表（默认，左边小封面）或纯文字列表，ShelfRows 偏好 blocks_recent。 */
+    private int recentView = -1, listH;
+    private int recentView() { if (recentView < 0) recentView = ShelfRows.get(a, "blocks_recent", ShelfRows.COVERS); return recentView; }
+    private boolean coverRows() { return seg == 0 && recentView() == ShelfRows.COVERS; }
+    private int rowH() { return coverRows() ? dp(78) : dp(58); }
+    /** 一页几行、每行多高：让列表刚好铺满这一页（ListFit）。 */
+    private int[] fit(int boxH) { return ListFit.fit(boxH - dp(12) - Blocks.shade(a), rowH(), 3); }
+    private final List<Lib.Book> coverMissing = new ArrayList<Lib.Book>();
 
     private void turn(int dir) {
         int np = Math.max(0, Math.min(totalPages - 1, page + dir));
@@ -265,25 +273,30 @@ final class BlocksFiles {
         if (list == null || perPage <= 0) return;
         List<Item> items = filtered(items());
         if (actionCount != null) {
-            String ac = "已选 " + picked.size() + " 个";
+            String ac = L.t("已选 " + picked.size() + " 个");
             if (!ac.contentEquals(actionCount.getText())) actionCount.setText(ac);
             int av = selecting ? View.VISIBLE : View.GONE;
             if (actionBar.getVisibility() != av) actionBar.setVisibility(av);
         }
+        if (listH > 0) perPage = fit(listH)[0];   // 换了行高（封面列表 / 文字列表）
         int pages = Math.max(1, (items.size() + perPage - 1) / perPage);
         totalPages = pages;
+        coverMissing.clear();
         if (page >= pages) page = pages - 1;
         list.removeAllViews();
         int from = page * perPage, to = Math.min(items.size(), from + perPage);
+        int rowPx = listH > 0 ? fit(listH)[1] : rowH();
         for (int i = from; i < to; i++) {
             if (i > from) list.addView(Blocks.hair(a));
-            list.addView(row(items.get(i)), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, rowH() - 1));
+            list.addView(row(items.get(i)), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, rowPx - 1));
         }
+        if (!coverMissing.isEmpty()) Lib.generate(a, new ArrayList<Lib.Book>(coverMissing));
         if (items.isEmpty()) list.addView(Blocks.empty(a, seg == 2 ? Icons.Kind.IMAGE : seg == 3 ? Icons.Kind.BOOKMARK : seg == 1 ? Icons.Kind.FOLDER : Icons.Kind.BOOK,
             query.length() > 0 ? "没有找到“" + query + "”" : empty(), query.length() > 0 ? "点右上角，清除搜索" : emptyHint(), loading()), Blocks.match());
-        String p = query.length() > 0 ? "搜索：" + query : seg == 1 ? (ROOT.equals(path) ? "全部位置" : shortPath(path)) : seg == 0 ? "/书库/最近" : seg == 2 ? "/图片" : "/笔记/书签";
+        // 这两处直接 setText，不经过 Ui.text，要自己翻；文件夹路径是用户的名字，只翻开头的“Kindle 书库”
+        String p = query.length() > 0 ? L.f("搜索：{0}", query) : seg == 1 ? (ROOT.equals(path) ? L.t("全部位置") : shortPath(path)) : L.t(seg == 0 ? "/书库/最近" : seg == 2 ? "/图片" : "/笔记/书签");
         if (!p.contentEquals(pathText.getText())) pathText.setText(p);
-        String c = items.size() + " 项";
+        String c = L.t(items.size() + " 项");
         if (!c.contentEquals(countText.getText())) countText.setText(c);
         pager.set(page + 1, pages);
         pager.setVisibility(pages > 1 ? View.VISIBLE : View.INVISIBLE);   // 只有一页时不显示“1 / 1”
@@ -348,8 +361,8 @@ final class BlocksFiles {
     }
 
     private static String shortPath(String p) {
-        if (p.startsWith(KINDLE_DOCS)) return "/Kindle 书库" + p.substring(KINDLE_DOCS.length());
-        if (p.startsWith(Transfer.KINDLE)) return "/Kindle 书库" + p.substring(Transfer.KINDLE.length());
+        if (p.startsWith(KINDLE_DOCS)) return "/" + L.t("Kindle 书库") + p.substring(KINDLE_DOCS.length());
+        if (p.startsWith(Transfer.KINDLE)) return "/" + L.t("Kindle 书库") + p.substring(Transfer.KINDLE.length());
         if (p.startsWith("/data/media/0")) return p.substring("/data/media/0".length());
         return p;
     }
@@ -366,8 +379,17 @@ final class BlocksFiles {
         boolean img = !it.folder() && IMG_EXT.contains(tyl);   // 第二十六轮：图片不再画成一本小书，用图片图标（形状区分类型，不靠后缀）
         if (it.folder()) ic.addView(new Icons.IconView(a, Icons.Kind.FOLDER), new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
         else if (img) ic.addView(new Icons.IconView(a, Icons.Kind.IMAGE), new FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER));
+        else if (coverRows() && it instanceof BookItem) {
+            // 封面列表：小封面代替“小书”图标
+            Lib.Book bk = ((BookItem) it).book();
+            android.graphics.Bitmap bm = Lib.cover(a, bk);
+            if (bm == null && Lib.coverMissing(a, bk)) coverMissing.add(bk);
+            CoverView cv = new CoverView(a, bk, bm, false);
+            cv.setDuplicateParentStateEnabled(true);
+            ic.addView(cv, new FrameLayout.LayoutParams(dp(44), dp(66), Gravity.CENTER));
+        }
         else ic.addView(new MiniBook(a), new FrameLayout.LayoutParams(dp(24), dp(32), Gravity.CENTER));
-        r.addView(ic, Blocks.lp(dp(32), dp(48)));
+        r.addView(ic, coverRows() && it instanceof BookItem ? Blocks.lp(dp(46), dp(70)) : Blocks.lp(dp(32), dp(48)));
         TextView n = BlocksCards.line(a, it.name(), 17, false);
         if (!it.folder() && !img) Fonts.title(n);   // 书名用书籍字体；图片、文件夹用黑体
         n.setPadding(dp(14), 0, dp(8), 0);
@@ -417,7 +439,8 @@ final class BlocksFiles {
 
     private void menu() {
         final String[] items = { "搜索…", query.length() > 0 ? "清除搜索" : null, "排序：" + new String[] { "名称", "时间", "大小" }[sortBy] + "（点一下换）",
-            seg == 3 ? null : (selecting ? "结束多选" : "多选（批量移动 / 删除）"), "更多…" };
+            seg == 3 ? null : (selecting ? "结束多选" : "多选（批量移动 / 删除）"),
+            seg == 0 ? "书架显示：" + ShelfRows.NAMES[recentView()] + "…" : null, "更多…" };
         final List<String> shown = new ArrayList<String>();
         for (String x : items) if (x != null) shown.add(x);
         new VeraDialog.Builder(a).items(shown.toArray(new String[0]), new VeraDialog.OnPick() { @Override public void onPick(int w) {
@@ -427,6 +450,8 @@ final class BlocksFiles {
             else if (x.startsWith("排序")) { sortBy = (sortBy + 1) % 3; page = 0; render(); a.changed(); }
             else if (x.startsWith("结束")) endSelect();
             else if (x.startsWith("多选")) { selecting = true; picked.clear(); render(); a.changed(); }
+            else if (x.startsWith("书架显示")) ShelfRows.pick(a, "blocks_recent", recentView(), true, new ShelfRows.Picked() { @Override public void picked(int m) {
+                recentView = m; page = 0; render(); a.changed(); } });
             else a.mainMenu();
         } }).show();
     }
@@ -457,6 +482,14 @@ final class BlocksFiles {
             opts.add(b.percent >= 100 ? "标为未读完" : "标为已读"); acts.add(new Runnable() { @Override public void run() {
                 Lib.markDone(a, b, b.percent < 100); render(); a.changed();
             } });
+            // R61 / #459：没读完也能随时出一张阅读小票
+            opts.add("生成阅读小票（截至今天）"); acts.add(new Runnable() { @Override public void run() {
+                JournalActivity.openProgress(a, b.path, b.title, b.author, b.lastRead > 0 || b.percent > 0 ? b.percent : -1);
+            } });
+            if (Lib.canArchive(b)) { opts.add("移到“已读完”文件夹"); acts.add(new Runnable() { @Override public void run() {
+                VeraToast.show(a, Lib.archive(a, b) != null ? "已移到 Books/已读完" : "移不了（权限或只读）"); forget(); render(); a.changed();
+            } }); }
+            opts.add("更换封面…"); acts.add(new Runnable() { @Override public void run() { a.coverMenu(b); } });
         }
         opts.add("重命名…"); acts.add(new Runnable() { @Override public void run() { renameDialog(f); } });
         opts.add("移动到…"); acts.add(new Runnable() { @Override public void run() { moveDialog(one); } });
@@ -644,9 +677,17 @@ final class BlocksFiles {
         boolean anyDir = false;
         for (String p : paths) if (new File(p).isDirectory()) { anyDir = true; break; }
         final boolean hasDir = anyDir;
+        // R30 / #407：要删的书（含文件夹里的）在阅读档案里有记录时，多一个“同时删除阅读记录”开关，默认关
+        final java.util.Map<String, String> titleOf = new java.util.HashMap<String, String>();
+        for (Lib.Book b : new ArrayList<Lib.Book>(Lib.all()))
+            for (String p : paths) if (b.path.equals(p) || b.path.startsWith(p + "/")) { titleOf.put(b.path, b.title); break; }
+        final boolean[] alsoLog = { false };
+        boolean anyLog = !Journal.keysFor(a, paths, titleOf.values()).isEmpty();
         new VeraDialog.Builder(a).title("删除 " + paths.size() + " 项？")
-            .message((paths.size() == 1 ? "《" + first + "》" : "包括《" + first + "》") + (hasDir ? "（含文件夹及其全部内容）" : "") + "会从设备上删掉，不能恢复。").negative("取消", null)
+            .message((paths.size() == 1 ? "《" + first + "》" : "包括《" + first + "》") + (hasDir ? "（含文件夹及其全部内容）" : "") + "会从设备上删掉，不能恢复。")
+            .view(anyLog ? JournalActivity.forgetToggle(a, alsoLog) : null).negative("取消", null)
             .positive("删除", new Runnable() { @Override public void run() {
+                final boolean forgetLog = alsoLog[0];
                 final List<String> delPaths = new ArrayList<String>(paths);
                 endSelectQuiet();
                 if (delPaths.size() > 1 || hasDir) VeraToast.show(a, "正在删除 " + delPaths.size() + " 项…");
@@ -661,6 +702,11 @@ final class BlocksFiles {
                     final int deleted = ok, blkCnt = blocked;
                     a.runOnUiThread(new Runnable() { @Override public void run() {
                         for (String p : deletedPaths) Lib.removeFromIndex(a, p);
+                        if (forgetLog && !deletedPaths.isEmpty()) {
+                            List<String> t = new ArrayList<String>();
+                            for (String p : deletedPaths) if (titleOf.containsKey(p)) t.add(titleOf.get(p));
+                            Journal.forgetBooks(a, Journal.keysFor(a, deletedPaths, t));
+                        }
                         if (a.isFinishing()) return;
                         String msg = "删除了 " + deleted + " / " + delPaths.size() + " 项";
                         if (blkCnt > 0) msg += "（" + blkCnt + " 项受保护跳过）";
@@ -721,31 +767,36 @@ final class BlocksFiles {
         a.changed();
     }
 
-    /** 书籍改名或移动后，把 reader 偏好里以旧路径为后缀的进度与书签迁到新路径。 */
+    /** 书籍改名或移动后，把 reader 偏好里以旧路径为后缀的进度与书签迁到新路径；笔记、书单、阅读档案里记的路径也跟着换。 */
     static void migrateReaderPrefs(android.content.Context c, String oldPath, String newPath) {
         if (oldPath == null || newPath == null || oldPath.equals(newPath)) return;
         BookNotes.move(c, oldPath, newPath);   // 划线 / 笔记也跟着走（以前只迁进度，改名以后笔记就找不到了）
         Lib.moveInShelves(c, oldPath, newPath);
+        Covers.move(c, oldPath, newPath);   // 自己换的封面也跟着走
         try {
             android.content.SharedPreferences p = Store.prefs(c, "reader");
-            Map<String, ?> all = p.getAll();
-            android.content.SharedPreferences.Editor e = null;
-            for (Map.Entry<String, ?> entry : all.entrySet()) {
-                String k = entry.getKey();
-                int colon = k.indexOf(':');
-                if (colon <= 0 || !k.substring(colon + 1).equals(oldPath)) continue;
-                String nk = k.substring(0, colon + 1) + newPath;
-                Object v = entry.getValue();
-                if (e == null) e = p.edit();
-                if (v instanceof String) e.putString(nk, (String) v);
-                else if (v instanceof Integer) e.putInt(nk, (Integer) v);
-                else if (v instanceof Long) e.putLong(nk, (Long) v);
-                else if (v instanceof Boolean) e.putBoolean(nk, (Boolean) v);
-                else if (v instanceof Float) e.putFloat(nk, (Float) v);
-                e.remove(k);
-            }
-            if (e != null) e.apply();
+            applyEdit(p, BookRename.readerKeys(p.getAll(), oldPath, newPath));
         } catch (Throwable ignored) { }
+        try {   // 阅读档案按书名做 key（改名不变），但记着最后的路径：删书时按路径找记录（R30），换成新路径
+            android.content.SharedPreferences j = Journal.p(c);
+            applyEdit(j, BookRename.journalPaths(j.getAll(), oldPath, newPath));
+        } catch (Throwable ignored) { }
+    }
+
+    static void applyEdit(android.content.SharedPreferences p, BookRename.Edit ed) {
+        if (ed == null || ed.empty()) return;
+        android.content.SharedPreferences.Editor e = p.edit();
+        for (Map.Entry<String, Object> en : ed.put.entrySet()) {
+            String nk = en.getKey();
+            Object v = en.getValue();
+            if (v instanceof String) e.putString(nk, (String) v);
+            else if (v instanceof Integer) e.putInt(nk, (Integer) v);
+            else if (v instanceof Long) e.putLong(nk, (Long) v);
+            else if (v instanceof Boolean) e.putBoolean(nk, (Boolean) v);
+            else if (v instanceof Float) e.putFloat(nk, (Float) v);
+        }
+        for (String k : ed.remove) e.remove(k);
+        e.apply();
     }
 
     /** 文件夹改名或移动后，把 reader 偏好里该目录下所有书籍的进度与书签迁到新目录。 */
@@ -756,6 +807,7 @@ final class BlocksFiles {
         while (oldPrefix.length() > 1 && oldPrefix.endsWith("/")) oldPrefix = oldPrefix.substring(0, oldPrefix.length() - 1);
         while (newPrefix.length() > 1 && newPrefix.endsWith("/")) newPrefix = newPrefix.substring(0, newPrefix.length() - 1);
         if (oldPrefix.equals(newPrefix)) return;
+        Covers.moveDir(c, oldPrefix, newPrefix);
         String match = oldPrefix + "/";
         String repl = newPrefix + "/";
         try {
@@ -873,8 +925,9 @@ final class BlocksFiles {
     private Item bookItem(final Lib.Book b) {
         return new BookItem() {
             public Lib.Book book() { return b; }
-            // “文件”页按文件管：显示文件名（书里写的书名在书库页里看）。以前显示书名，文件改了名、删掉重传看起来都“没刷新”
-            public String name() { return Lib.base(b.file.getName()); }
+            // R24：跟书库一样按“书库显示书名”开关（Lib.applyTitle：开着且书里有能用的书名才用书名，否则文件名）。
+            // 以前一律显示文件名，因为那时书名只在扫描时读一次、文件改了名或重传看起来“没刷新”；现在按路径+大小+时间缓存，文件一变就重读
+            public String name() { return b.title; }
             public String meta() { return b.percent >= 100 ? "已读完" : b.lastRead > 1 ? b.percent + "%" : BlocksCards.size(b.size); }
             public String type() { return b.ext(); }
             public boolean folder() { return false; }

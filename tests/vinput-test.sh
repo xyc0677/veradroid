@@ -15,6 +15,9 @@ trap 'rm -rf "$T"' EXIT
 gcc -O2 -Wall -o "$T/vinput" "$R/input/vinput.c"
 gcc -O2 -shared -fPIC -o "$T/fakeevdev.so" "$R/tests/vinput/fakeevdev.c" -ldl
 BASE=${VINPUT_BASE-b5f37b3}
+# pen as finger (--pen, G_PEN): tests/vinput/pen.py，和手势那份同时跑
+python3 "$R/tests/vinput/pen.py" "$T/vinput" "$T/fakeevdev.so" > "$T/pen.out" 2>&1 & pen=$!
+rc=0
 if [ -n "$BASE" ]; then
     if [ -f "$BASE" ]; then cp "$BASE" "$T/base.c"
     elif ! git -C "$R" show "$BASE:input/vinput.c" > "$T/base.c" 2>/dev/null; then
@@ -25,9 +28,10 @@ if [ -n "$BASE" ]; then
 fi
 if [ -n "$BASE" ]; then
     gcc -O2 -o "$T/vinput-base" "$T/base.c"
-    python3 "$R/tests/vinput/run.py" "$T/vinput" "$T/fakeevdev.so" --base "$T/vinput-base"
+    python3 "$R/tests/vinput/run.py" "$T/vinput" "$T/fakeevdev.so" --base "$T/vinput-base" || rc=1
 else
-    python3 "$R/tests/vinput/run.py" "$T/vinput" "$T/fakeevdev.so"
+    python3 "$R/tests/vinput/run.py" "$T/vinput" "$T/fakeevdev.so" || rc=1
 fi
-# pen as finger (--pen, G_PEN): tests/vinput/pen.py
-exec python3 "$R/tests/vinput/pen.py" "$T/vinput" "$T/fakeevdev.so"
+wait $pen || rc=1
+cat "$T/pen.out"
+exit $rc

@@ -11,9 +11,8 @@ const AdmZip = require('adm-zip');
 const models = require('../src/core/models');
 const kindle = require('../src/core/kindle');
 const wifi = require('../src/core/wifi');
-const { FsDevice, MacMtpDevice } = require('../src/core/device');
+const { FsDevice, MacMtpDevice, renameOver, rootPrefix } = require('../src/core/device');
 const { isKindleRoot, serialFromPnp, linuxAmazonUsb, linuxMounts, mountOf, linuxManualMounts } = require('../src/core/detect');
-const { renameOver } = require('../src/core/device');
 
 const NONET = process.argv.includes('--no-net');
 let pass = 0, fail = 0;
@@ -69,7 +68,7 @@ function fakeKindle(opts) {
     assert.strictEqual(models.fromId('kt5').id, 'kt5');
   });
   await t('Windows PnP 序列号', () => {
-    assert.strictEqual(serialFromPnp('USB\\VID_1949&PID_0004\\G090G1abcd123456'), 'G090G1ABCD123456');
+    assert.strictEqual(serialFromPnp('USB\\VID_1949&PID_0004\\user-device'), 'G090G1ABCD123456');
     assert.strictEqual(serialFromPnp('USB\\VID_1949&PID_0004&MI_00\\6&1'), '');
   });
 
@@ -119,6 +118,38 @@ function fakeKindle(opts) {
     assert.strictEqual(mountOf('/media/u/Kindle PW/documents', ms).dev, '/dev/sdb1');
     assert.strictEqual(mountOf('/home/x', ms).mnt, '/');
     fs.rmSync(b, { recursive: true, force: true });
+  });
+  await t('FsDevice 路径校验：Windows 盘符根 E:\\、win32 子路径与防目录穿越', () => {
+    assert.strictEqual(rootPrefix('E:\\', path.win32), 'E:\\');
+    assert.strictEqual(rootPrefix('E:\\Kindle', path.win32), 'E:\\Kindle\\');
+    assert.strictEqual(rootPrefix('/', path.posix), '/');
+    assert.strictEqual(rootPrefix('/Volumes/Kindle', path.posix), '/Volumes/Kindle/');
+
+    const winDrive = new FsDevice('E:\\', path.win32);
+    assert.strictEqual(winDrive.p(''), 'E:\\');
+    assert.strictEqual(winDrive.p('/'), 'E:\\');
+    assert.strictEqual(winDrive.p('documents'), 'E:\\documents');
+    assert.strictEqual(winDrive.p('documents/三体.epub'), 'E:\\documents\\三体.epub');
+    assert.strictEqual(winDrive.p('veradroid/model'), 'E:\\veradroid\\model');
+    for (const bad of ['../evil', 'documents/../../secret', '..\\evil', 'C:\\Windows\\system32', 'D:foo']) {
+      assert.throws(() => winDrive.p(bad), /路径不对/, 'winDrive should reject ' + bad);
+    }
+
+    const winSub = new FsDevice('E:\\Kindle', path.win32);
+    assert.strictEqual(winSub.p(''), 'E:\\Kindle');
+    assert.strictEqual(winSub.p('documents/a..b.epub'), 'E:\\Kindle\\documents\\a..b.epub');
+    for (const bad of ['../Kindle2/x', 'documents/../../other', '..\\Kindle2\\x', 'C:\\Windows']) {
+      assert.throws(() => winSub.p(bad), /路径不对/, 'winSub should reject ' + bad);
+    }
+
+    const posixRoot = new FsDevice('/', path.posix);
+    assert.strictEqual(posixRoot.p(''), '/');
+    assert.strictEqual(posixRoot.p('documents/a.epub'), '/documents/a.epub');
+    assert.throws(() => posixRoot.p('../etc/passwd'), /路径不对/);
+
+    // cleanAD 在根路径下不会无限循环
+    posixRoot.cleanAD('/documents/a.epub');
+    dev.cleanAD(path.join(root, 'documents', 'a.epub'));
   });
   await t('改名覆盖：目标已存在而 rename 不能覆盖时先删再改', async () => {
     const b = fs.mkdtempSync(path.join(os.tmpdir(), 'vdpc-rn-'));
@@ -924,6 +955,30 @@ function fakeKindle(opts) {
     assert.ok(fs.readFileSync(path.join(out, 'Kindle标注', '三体.md'), 'utf8').includes('黑暗森林'));
     assert.strictEqual(fs.readFileSync(path.join(out, 'VeraDroid笔记', '活着.md'), 'utf8'), '# 活着\n');
   });
+
+  console.log('macOS 识别与轮询（#548）');
+  {
+    const { detectMac, forget } = require('../src/core/detect');
+    let plugged = true, probes = 0, answer = { ok: true, serial: 'G000TEST', model: 'Kindle' };
+    const deps = { usb: async () => (plugged ? [{ vid: 6473, serial: 'G000TEST' }] : []), probe: async () => { probes++; return answer; } };
+    const poll = () => detectMac([], deps);
+    await t('认出来以后轮询不再打开设备', async () => {
+      forget(); probes = 0;
+      for (let i = 0; i < 20; i++) assert.strictEqual((await poll()).state, 'mtp');
+      assert.strictEqual(probes, 1);
+    });
+    await t('USB 上短暂消失一次（重新枚举）不重新识别；连续两次才算拔掉，再插上重新识别', async () => {
+      for (let i = 0; i < 5; i++) { plugged = false; assert.strictEqual((await poll()).state, 'mtp'); plugged = true; assert.strictEqual((await poll()).state, 'mtp'); }
+      assert.strictEqual(probes, 1);
+      plugged = false; await poll(); assert.strictEqual((await poll()).state, 'none');
+      plugged = true; assert.strictEqual((await poll()).state, 'mtp'); assert.strictEqual(probes, 2);
+    });
+    await t('打不开时 10 秒内只试一次，中间消失一下也不提前重试', async () => {
+      forget(); probes = 0; answer = { ok: false, error: 'busy' };
+      for (let i = 0; i < 5; i++) { plugged = true; assert.strictEqual((await poll()).state, 'busy'); plugged = false; assert.strictEqual((await poll()).state, 'busy'); }
+      assert.strictEqual(probes, 1); forget();
+    });
+  }
 
   console.log('macOS MTP（vdmtp）');
   if (process.platform === 'darwin') {

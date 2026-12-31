@@ -102,6 +102,13 @@ input_touch_start() {
     [ "$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)" -lt 2 ] && _in_rt=0
     $VD/bin/veradroid-input $REAL $W/input.log $VD/boot/action.sh --w ${viewWidth:-1272} --h ${viewHeight:-1696} --edge 120 --edge-top 150 --window ${G_WINDOW:-30} --edge-hold 260 --edge-swipe 60 --edge-back ${KFB_EDGE_BACK:-1} --corner-ms $cm --flag $W/nogestures --inject $W/inject --gconf $W/gestures --fg $X/fg ${TAPDEV:+--tapdev $TAPDEV} ${KFB_KEYS:+--ptkeys $KFB_KEYS --ptmap ${PAGE_KEYS_MAP:-volume} --ptswap ${PAGE_KEYS_SWAP:-0}} ${ACCELDEV:+--accel $ACCELDEV --accel-mode ${ACCEL_MODE:-modern}} --rt $_in_rt ${KFB_STYLUS:+--pen $KFB_STYLUS} $(input_cpufreq_arg) $(type idle_vinput_args >/dev/null 2>&1 && idle_vinput_args) $(rot_args) >>$W/input.err 2>&1 &
     echo $! > $W/input.pid
+    # 冷启动（veradroid.sh 设 INPUT_DEFER_WAIT=1）：触摸前端建好两个虚拟设备要一会儿（PW5 模拟器 3 秒多），这里先返回，
+    # 等它放到容器启动前（input_touch_wait）：中间的时区、zram、预读这些照常做，不再干等（S2/S3：512 MB 机型再进入提速）
+    [ "${INPUT_DEFER_WAIT:-0}" = 1 ] && { INPUT_WAIT_PENDING=1; return 0; }
+    input_touch_wait
+}
+input_touch_wait() {
+    INPUT_WAIT_PENDING=
     # 每 50 毫秒看一次（以前 200 毫秒），最多仍是 4 秒
     i=0; while [ $i -lt 80 ]; do
         vt=$(input_sysname veradroid-touch); vk=$(input_sysname veradroid-keys)
@@ -122,6 +129,21 @@ input_touch_start() {
     chmod 666 $KFB_TOUCH $KFB_KEYS_VIRT
     export KFB_TOUCH KFB_KEYS_VIRT
     t "input: touch $REAL -> $KFB_TOUCH, keys $KFB_KEYS_VIRT"
+}
+# 开机完成后看一眼 Android 有没有真的打开触摸屏；没有就换个名字重新交一次（EventHub 盯着目录里的新文件）。以前没打开就一直点不动，只能重启
+input_open_check() {
+    [ -f $W/pid ] && [ -f $W/input.pid ] && [ ! -f $W/frozen ] && [ ! -f $W/saver_frozen ] || return 0
+    _io_ss=$(pidof system_server 2>/dev/null); _io_ss=${_io_ss%% *}; [ -n "$_io_ss" ] || return 0
+    _io_ci=/proc/$(cat $W/pid)/root/dev/input; [ -d "$_io_ci" ] || return 0
+    _io_fd=$(ls -l /proc/$_io_ss/fd 2>/dev/null); [ -n "$_io_fd" ] || return 0
+    _io_vt=$(input_sysname veradroid-touch); _io_dn=$(cat /sys/class/input/$_io_vt/dev 2>/dev/null); [ -n "$_io_vt" ] && [ -n "$_io_dn" ] || return 0
+    for _io_e in event0 $(cat $W/input.nodes 2>/dev/null); do
+        printf '%s\n' "$_io_fd" | grep -q "/dev/input/$_io_e\$" && { t "input: android has the touch screen open ($_io_e)"; return 0; }
+    done
+    _io_m=$(ls -l "$_io_ci/event0" 2>/dev/null | cut -c1-10)
+    _io_j=20; while [ -e "$_io_ci/event$_io_j" ] && [ $_io_j -lt 39 ]; do _io_j=$((_io_j + 1)); done
+    mknod -m 666 "$_io_ci/event$_io_j" c ${_io_dn%%:*} ${_io_dn#*:} 2>/dev/null && echo event$_io_j >> $W/input.nodes
+    t "input: android had not opened the touch screen (event0 ${_io_m:-missing}), handed it over again as event$_io_j"
 }
 input_release() { bt_release; alive $W/input.pid && kill -USR1 "$(cat $W/input.pid)" 2>/dev/null; }
 input_grab()    { bt_grab; alive $W/input.pid && kill -USR2 "$(cat $W/input.pid)" 2>/dev/null; }

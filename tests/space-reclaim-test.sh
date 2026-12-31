@@ -314,7 +314,7 @@ for l in pw6 k49 legacy; do
             t() { echo "t: $*" >> "$U/t.log"; }
             say() { printf '%s | %s\n' "$1" "$2" >> "$SAYLOG"; }
             fail() { echo "UNEXPECTED_FAIL: $1"; exit 1; }
-            storage_umount() { :; }; mounts_under() { return 1; }; un_clean() { :; }; swapoff() { return 0; }
+            storage_umount() { :; }; mounts_under() { return 1; }; un_clean() { :; }; swapoff() { return 0; }; vd_swap_orphan_off() { :; }; sys_swap_off_sure() { :; }
             loop_dev() { echo /dev/$1; }
             # 假的 loop：pinned 场景里 losetup -d 永远失败，loop0 一直在；其余场景 losetup -d 成功
             if [ $scen = pinned ]; then img_loops() { echo loop0; }; losetup() { return 1; }

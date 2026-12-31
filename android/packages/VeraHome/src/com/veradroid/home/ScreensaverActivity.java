@@ -110,16 +110,20 @@ public class ScreensaverActivity extends Activity {
             @Override public void onClick(View v) { choose("rotate", null); }
         });
         LinearLayout.LayoutParams rl = weight(); rl.leftMargin = dp(8);
-        modes.addView(kindleBtn, weight());
-        modes.addView(rotateBtn, rl);
-        page.addView(modes);
+        final boolean blk = Blocks.on(this);
+        if (blk) { page.addView(modeRow(kindleBtn)); page.addView(modeRow(rotateBtn)); }
+        else {
+            modes.addView(kindleBtn, weight());
+            modes.addView(rotateBtn, rl);
+            page.addView(modes);
+        }
         // 正在读的书的封面（微信读书）：宿主用 vdminipanel 找封面画上去，找不到时按老做法（host/*/boot/lib/saver.sh saver_cover_draw）
         coverBtn = Ui.button(this, "正在读的书封面", 17, false, new View.OnClickListener() {
             @Override public void onClick(View v) { choose("cover", null); }
         });
         LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         cl.topMargin = dp(8);
-        page.addView(coverBtn, cl);
+        if (blk) page.addView(modeRow(coverBtn)); else page.addView(coverBtn, cl);
         // 今日卡片：桌面画好的日期、天气、阅读统计、继续阅读（BlocksHome.renderToday），宿主 saver_today_draw 画上去
         todayBtn = Ui.button(this, "今日卡片（日期 · 天气 · 今天读了多久）", 17, false, new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -130,7 +134,7 @@ public class ScreensaverActivity extends Activity {
         });
         LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tl.topMargin = dp(8);
-        page.addView(todayBtn, tl);
+        if (blk) page.addView(modeRow(todayBtn)); else page.addView(todayBtn, tl);
         LinearLayout transRow = new LinearLayout(this);
         transRow.setOrientation(LinearLayout.HORIZONTAL);
         transRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -177,9 +181,16 @@ public class ScreensaverActivity extends Activity {
         picHead.setPadding(0, dp(8), 0, 0);
         foundText = Ui.text(this, "正在找你的图片…", 16, true);
         picHead.addView(foundText, weight());
-        picHead.addView(Ui.button(this, "怎么添加图片？", 14, false, new View.OnClickListener() {
-            @Override public void onClick(View v) { showWhere(); }
-        }));
+        View.OnClickListener how = new View.OnClickListener() { @Override public void onClick(View v) { showWhere(); } };
+        if (Blocks.on(this)) {   // 第三十九轮：帮助入口画成带下划线的文字链接（和首页“知道了”、页头链接一样），不再是一颗胶囊按钮
+            TextView hl = Ui.text(this, "怎么添加图片？", 15, false);
+            hl.setPaintFlags(hl.getPaintFlags() | android.graphics.Paint.UNDERLINE_TEXT_FLAG);
+            hl.setGravity(Gravity.CENTER_VERTICAL);
+            hl.setMinHeight(dp(44));
+            hl.setPadding(dp(12), 0, 0, 0);
+            hl.setOnClickListener(how);
+            picHead.addView(hl);
+        } else picHead.addView(Ui.button(this, "怎么添加图片？", 14, false, how));
         page.addView(picHead);
         hintText = Ui.text(this, HINT_PICK, 14, false);
         hintText.setPadding(0, dp(4), 0, dp(6));
@@ -321,7 +332,7 @@ public class ScreensaverActivity extends Activity {
         }
         elsewhere = elsewhere();
         if (!hasSavedChoice) mode = items.size() > 1 ? "rotate" : "kindle";   // 没选过：宿主照旧做法，有用户图就轮换
-        foundText.setText(found(nSd, nVd));
+        foundText.setText(L.t(found(nSd, nVd)));
         pageNo = 0;
         showMode();
         prepare();
@@ -431,8 +442,34 @@ public class ScreensaverActivity extends Activity {
         updateTransBtn();
     }
 
+    /** 第三十八轮：方块风格下四种屏保不再是大小不一的四颗胶囊（选中的涂黑），改成一列可勾选的行，选中的右边一个 ✓、字加粗，像 Kindle 自己的设置。 */
+    private final java.util.Map<Button, View> checks = new java.util.HashMap<Button, View>();
+
+    private View modeRow(final Button b) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(new Blocks.Open(0, Blocks.hairline(this)));
+        row.setMinimumHeight(dp(56));
+        b.setBackground(null);
+        b.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+        b.setPadding(0, dp(8), dp(8), dp(8));
+        b.setTextColor(Color.BLACK);
+        Fonts.apply(b, false);
+        row.addView(b, weight());
+        View ck = new Icons.IconView(this, Icons.Kind.CHECK);
+        ck.setVisibility(View.INVISIBLE);
+        row.addView(ck, new LinearLayout.LayoutParams(dp(26), dp(26)));
+        checks.put(b, ck);
+        row.setClickable(true);
+        row.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { b.performClick(); } });
+        return row;
+    }
+
     private void markMode(Button b, boolean on) {
         if (b == null) return;
+        View ck = checks.get(b);
+        if (ck != null) { ck.setVisibility(on ? View.VISIBLE : View.INVISIBLE); b.setBackground(null); b.setTextColor(Color.BLACK); Fonts.apply(b, on); return; }
         b.setBackground(Ui.frame(this, on));
         b.setTextColor(on ? Color.WHITE : Color.BLACK);
     }
@@ -464,7 +501,13 @@ public class ScreensaverActivity extends Activity {
         else if ("cover".equals(mode)) s = "正在用：正在读的书的封面（微信读书；没找到封面时用你的图或 Kindle 自带的）";
         else if ("today".equals(mode)) s = "正在用：今日卡片（日期、天气、今天读了多久、继续阅读；回到桌面时更新）";
         else s = "正在用：Kindle 自带的屏保";
-        modeText.setText(s);
+        modeText.setText(L.t(s));
+        if (Blocks.on(this)) {   // 第四十轮：方块风格下选中的那行已经打了 ✓，不再重复一行粗体“正在用：…”；只有“只用一张”和“轮换但还没图”这两种列表里看不出来的情况才写一行小字
+            boolean need = ("one".equals(mode) && file != null) || ("rotate".equals(mode) && s.contains("还没有图"));
+            modeText.setVisibility(need ? View.VISIBLE : View.GONE);
+            modeText.setTextSize(15);
+            Fonts.apply(modeText, false);
+        }
         markMode(kindleBtn, "kindle".equals(mode) || mode == null);
         markMode(rotateBtn, "rotate".equals(mode));
         markMode(coverBtn, "cover".equals(mode));
@@ -568,7 +611,7 @@ public class ScreensaverActivity extends Activity {
                 cell.addView(none, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
             }
             String tag = manage ? (mark ? "[已选] " : it.key.equals("kindle") ? "[不能删] " : "") : sel ? "[当前] " : it.why != null ? "[用不了] " : "";
-            TextView name = Ui.text(this, tag + it.label, 13, sel);
+            TextView name = Ui.text(this, L.t(tag) + L.t(it.label), 13, sel);   // 标签和名字分开查词条，拼起来的整句表里没有
             name.setSingleLine(true);
             name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
             name.setGravity(Gravity.CENTER);
@@ -603,7 +646,7 @@ public class ScreensaverActivity extends Activity {
         if (deleting) return;
         manage = on;
         if (!on) picked.clear();
-        hintText.setText(on ? HINT_MANAGE : HINT_PICK);
+        hintText.setText(L.t(on ? HINT_MANAGE : HINT_PICK));
         actions.setVisibility(on ? View.GONE : View.VISIBLE);
         delRow.setVisibility(on ? View.VISIBLE : View.GONE);
         updateDelBtn();
@@ -688,7 +731,7 @@ public class ScreensaverActivity extends Activity {
         if (next != null) choose(next[0], next[1]);
         if (!hasSavedChoice) mode = items.size() > 1 ? "rotate" : "kindle";
         if (r.failed.isEmpty()) setManage(false); else { updateDelBtn(); }
-        foundText.setText(found(nSd, nVd));
+        foundText.setText(L.t(found(nSd, nVd)));
         showFound(); showMode();
         int pages = Math.max(1, (items.size() + PER - 1) / PER);
         if (pageNo >= pages) pageNo = pages - 1;

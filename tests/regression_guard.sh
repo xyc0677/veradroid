@@ -49,7 +49,9 @@ else
     \) | sort); do
         BIN_TOTAL=$((BIN_TOTAL + 1))
         rel=${b#$REPO_DIR/}
-        idiv=$("$OBJDUMP" -d "$b" 2>/dev/null | grep -cE '[[:space:]](sdiv|udiv)[[:space:]]' || true)
+        # 去掉符号的 Thumb-2 程序，GNU objdump 会按 ARM 硬解码，常量偶尔像除法指令（误报）：入口是奇数地址就按 Thumb 解码
+        thumb=; case "$OBJDUMP" in *llvm*) ;; *) [ "$(od -An -tu1 -j24 -N1 "$b" | awk '{print $1 % 2}')" = 1 ] && thumb="-M force-thumb" ;; esac
+        idiv=$("$OBJDUMP" -d $thumb "$b" 2>/dev/null | grep -cE '[[:space:]](sdiv|udiv)[[:space:]]' || true)
         if [ "${idiv:-0}" = "0" ]; then
             ok "IDIV_COUNT=0: $rel"
         else
@@ -187,7 +189,7 @@ done
 
 # 2026-12-07 P0: wifid handed back to Kindle at start (#72), SAVER_EXIT_H ignored in direct-boot mode (#74)
 for fam in pw6 k49 legacy; do
-    if grep -q '^wifi_wifid_heal()' "$REPO_DIR/host/$fam/boot/lib/common.sh" && grep -q 'wifi_wifid_heal' "$REPO_DIR/host/$fam/boot/veradroid.sh" \
+    if grep -q '^wifi_wifid_heal()' "$REPO_DIR/host/$fam/boot/lib/common.sh" && grep -q 'wifi_stale_heal' "$REPO_DIR/host/$fam/boot/veradroid.sh" && sed -n '/^wifi_stale_heal()/,/^}/p' "$REPO_DIR/host/$fam/boot/lib/common.sh" | grep -q 'wifi_wifid_heal' \
         && grep -q 'ignored in direct-boot mode' "$REPO_DIR/host/$fam/boot/lib/sleep.sh"; then
         ok "$fam wifid heal + direct-boot saver-exit guard present"
     else

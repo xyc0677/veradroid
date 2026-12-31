@@ -43,7 +43,7 @@ class Seg extends LinearLayout {
                 addView(row, rlp);
             }
             final int idx = i;
-            buttons[i] = Ui.button(c, labels[i], sp, false, new View.OnClickListener() {
+            buttons[i] = Ui.button(c, L.t(labels[i]) /* 选项是状态：“关闭”= Off，不按按钮语境译成 Close */, sp, false, new View.OnClickListener() {
                 @Override public void onClick(View v) { select(idx); if (l != null) l.onPick(idx); }
             });
             buttons[i].setMinWidth(0);

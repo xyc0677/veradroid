@@ -16,7 +16,8 @@ for h in pw6 k49; do
         fail "$h: watchdog loop does not poke the battery (or pokes while frozen)"
     rm -rf $T/*; mkdir -p $T/ps/bat $T/ps/ac
     echo Battery > $T/ps/bat/type; echo USB_DCP > $T/ps/ac/type; : > $T/ps/bat/uevent; : > $T/ps/ac/uevent
-    echo 1000.5 1.0 > $T/up; out=$(BAT_UPTIME=$T/up BAT_PS_DIR=$T/ps sh -c "$(awk '/^bat_poke_tick\(\)/,/^}/' $f)"'
+    echo 1000.5 1.0 > $T/up; out=$(BAT_UPTIME=$T/up BAT_PS_DIR=$T/ps sh -c "$(grep -E '^(fis|rd)\(\) \{' $f)
+$(awk '/^bat_poke_tick\(\)/,/^}/' $f)"'
         BAT_POKE_S=60; bat_poke_tick; echo "1:$(cat '$T'/ps/bat/uevent)/$(cat '$T'/ps/ac/uevent)"
         : > '$T'/ps/bat/uevent; bat_poke_tick; echo "2:$(cat '$T'/ps/bat/uevent)"
         BAT_POKE_T=0; bat_poke_tick; echo "3:$(cat '$T'/ps/bat/uevent)"')

@@ -18,7 +18,8 @@
 # KEEPALIVE / BGSTOP 不是显示参数：保持后台 / 离开后几分钟自动停止（memkeep.sh 读合并表 $X/appprof），不发给显示桥
 # OEC_* 不是显示桥的参数：系统镜像（feat/fw-oec，ro.vd.oec=1）里每个应用进程自己读 $X/appoec（见下面 appprof_oec_publish）
 # TOPGAP 不是显示桥的参数：顶部留白（这个应用在前台时用 overscan 把屏幕顶上让出一截，见下面 appprof_topgap_*）
-APPPROF_RE='^KFB_(CONTRAST|DITHER|FLASH|INVERT|LIGHTF|DARKEN|MODE|SETTLE|HOLD|SMOOTH|PACE|CLEAN|REAGL_MIN|SETTLE2|SCROLLDU|IMG|SCROLLDELAY|SCROLLSTYLE|SCROLLWFM|GCN|NEWWIN|MONO|MAXDEFER|FLIPINPUT|TURNHOLD|ANIM_MODE|ANIM_DIR|ANIM_STEPS|ANIM_MIN|COLOR)=[0-9.]{1,6}$|^(KEEPALIVE|BGSTOP)=[0-9]{1,4}$|^(SLIM|PKTAP)=[01]$|^TOPGAP=[0-9]{1,3}$|^OEC_(DPI|FLING|SMOOTH|PAGEKEY|TOAST|LIGHTBAR|DLGBORDER|WBOLD|WBLACK|WFONT|WCSS)=[0-9]{1,3}$'
+# TAPZONE / TAPZONE_SWAP / TAPZONE_KEY 不是显示桥的参数：点屏幕两侧翻页（veradroid-input 按前台包名认，settings.sh gestures_write 的 G_TZ*_APPS）
+APPPROF_RE='^KFB_(CONTRAST|DITHER|FLASH|INVERT|LIGHTF|DARKEN|BLEACH|MODE|SETTLE|HOLD|SMOOTH|PACE|CLEAN|REAGL_MIN|SETTLE2|SCROLLDU|IMG|SCROLLDELAY|SCROLLSTYLE|SCROLLWFM|GCN|NEWWIN|MONO|MAXDEFER|FLIPINPUT|TURNHOLD|ANIM_MODE|ANIM_DIR|ANIM_STEPS|ANIM_MIN|COLOR)=[0-9.]{1,6}$|^(KEEPALIVE|BGSTOP)=[0-9]{1,4}$|^(SLIM|PKTAP|TAPZONE_SWAP|TAPZONE_KEY)=[01]$|^TAPZONE=(0|25|33|100)$|^TOPGAP=[0-9]{1,3}$|^OEC_(DPI|FLING|SMOOTH|PAGEKEY|TOAST|LIGHTBAR|DLGBORDER|WBOLD|WBLACK|WFONT|WCSS)=[0-9]{1,3}$'
 
 appprof_valid_pkg() { case "$1" in ''|*[!A-Za-z0-9._]*) return 1 ;; esac; [ ${#1} -le 200 ]; }
 
@@ -29,12 +30,15 @@ appprof_lines() { printf '%s\n' "$1" | tr ';' '\n' | grep -E "$APPPROF_RE"; }
 appprof_publish() {
     set --; for ap_f in "$VD/boot/appprofiles.conf" "$SYS/settings.apps"; do [ -f "$ap_f" ] && set -- "$@" "$ap_f"; done
     [ $# -gt 0 ] || set -- /dev/null
-    awk 'FNR == 1 { src = (FILENAME ~ /settings\.apps$/) ? "u" : "b" }
+    # 用户的一行底下有内置的前缀行（com.zhangyue.* 之于 com.zhangyue.xxx）也算 ub：appprof_fg 才会照内置推荐处理抄进来的那些值，
+    # 不让它们盖掉用户的全局设置（以前只认精确同名的内置行，前缀匹配的应用存一次“应用优化”，全局全刷周期等就再也管不到它）
+    awk 'function bpre(p,  k, pre) { for (k in b) if (k ~ /\*$/) { pre = substr(k, 1, length(k) - 1); if (index(p, pre) == 1) return 1 } return 0 }
+         FNR == 1 { src = (FILENAME ~ /settings\.apps$/) ? "u" : "b" }
          /^[ \t]*(#|$)/ { next }
          { sub(/[ \t]*#.*/, ""); p = $1; s = $2; if (s == "") s = "-"
            if (src == "u") { u[p] = s; if (!(p in seen)) { seen[p] = 1; ord[++n] = p } }
            else { b[p] = s; if (!(p in seen)) { seen[p] = 1; ord[++n] = p } } }
-         END { for (i = 1; i <= n; i++) { p = ord[i]; if (p in u) print p, (p in b ? "ub" : "u"), u[p]; else print p, "b", b[p] } }' \
+         END { for (i = 1; i <= n; i++) { p = ord[i]; if (p in u) print p, ((p in b) || bpre(p) ? "ub" : "u"), u[p]; else print p, "b", b[p] } }' \
         "$@" 2>/dev/null > $X/appprof.tmp
     chmod 644 $X/appprof.tmp 2>/dev/null; mv -f $X/appprof.tmp $X/appprof
     # “应用优化”页（VeraHome）认的开关：KEY|标题|选项=值,...（页面自己加“跟随”；同名的盖掉页面内置的那一项）。
@@ -100,30 +104,65 @@ appprof_fg() {
     type mem_fg >/dev/null 2>&1 && mem_fg "$ap_pkg"     # 后台时间 / 桌面不换出（memkeep.sh）
     # 同一个包：显示参数不动；密度照样核对一次（返回 Kindle 时换回了默认，解冻后再打开同一个应用要换回去；没变化就什么都不做）
     # 顶部留白同理（冻结前复原了，解冻后再打开同一个应用要让回去）
-    [ "$ap_pkg" = "$(cat $W/appprof.pkg 2>/dev/null)" ] && { appprof_density_fg "$ap_pkg"; appprof_topgap_fg "$ap_pkg"; appprof_ack "$ap_pkg"; return 0; }
+    _ap_prev=; [ -r $W/appprof.pkg ] && read -r _ap_prev < $W/appprof.pkg 2>/dev/null
+    [ "$ap_pkg" = "$_ap_prev" ] && { appprof_density_fg "$ap_pkg"; appprof_topgap_fg "$ap_pkg"; appprof_ack "$ap_pkg"; return 0; }
     echo "$ap_pkg" > $W/appprof.pkg
     # 显示密度先换（应用要在画第一帧之前拿到新的配置）；和下面的显示桥参数互不相干，“same as before”也照样要看
     appprof_density_fg "$ap_pkg"
-    ap_spec=; [ "$ap_pkg" = home ] || ap_spec=$(appprof_spec "$ap_pkg")
+    ap_spec=; ap_src=
+    if [ "$ap_pkg" != home ]; then
+        [ -s $X/appprof ] || appprof_publish
+        _ap_hit=$(awk -v p="$ap_pkg" '
+            $1 == p { src = $2; s = $3; exit }
+            $1 ~ /\*$/ { pre = substr($1, 1, length($1) - 1); if (index(p, pre) == 1 && length(pre) > best) { best = length(pre); src = $2; s = $3 } }
+            END { if (src != "") printf "%s %s\n", src, (s == "-" ? "" : s) }' $X/appprof 2>/dev/null)
+        ap_src=${_ap_hit%% *}; ap_spec=${_ap_hit#* }; [ "$ap_spec" = "$_ap_hit" ] && ap_spec=
+    fi
     appprof_topgap_fg "$ap_pkg" "$ap_spec"   # 顶部留白也在应用画第一帧之前让好（没有应用设过时不 fork，见 appprof_topgap_fg）
     appprof_ack "$ap_pkg"
-    ap_new=$(appprof_lines "$ap_spec" | grep -v '^KEEPALIVE=\|^BGSTOP=\|^OEC_\|^SLIM=\|^TOPGAP=')
+    ap_new=
+    [ -n "$ap_spec" ] && ap_new=$(appprof_lines "$ap_spec" | grep -v '^KEEPALIVE=\|^BGSTOP=\|^OEC_\|^SLIM=\|^TOPGAP=\|^TAPZONE')
     # 用户在全局里明确设过刷新模式 / 全刷周期 / 画面参数（settings.conf 里有对应键）：内置推荐（b）不能盖掉用户的全局设置！
     # 用户自己给这个应用单独存的设置（u / ub）照旧优先——但 ub 里和内置推荐一模一样的值不算用户改的：“应用优化”页保存时会把
     # 内置推荐的值一起抄进用户那一行（KPW6 诊断 2026-12-10：只改了后台和对比度，微信读书的 KFB_FLASH=10 跟着存成了“用户的”，
     # 全局设成每 100 页全刷也没用，看书时还是每 10 页闪一次黑），这些键照内置推荐处理，全局设过就听全局的。
-    ap_src=$(appprof_src "$ap_pkg")
-    if [ -n "$ap_new" ] && { [ "$ap_src" = b ] || [ "$ap_src" = ub ]; }; then
+    # #511：合并为单次 awk 过滤，避免每次切到微信读书串行 fork 25~35 次 grep/sed 阻塞 cmd.sh 主循环。
+    if [ -n "$ap_new" ] && { [ "$ap_src" = b ] || [ "$ap_src" = ub ]; } && [ -s "$SYS/settings.conf" ]; then
         ap_bspec=; [ "$ap_src" = ub ] && ap_bspec=$(appprof_builtin_spec "$ap_pkg")
-        for _gk in KFB_FLASH KFB_SMOOTH KFB_CONTRAST KFB_LIGHTF KFB_DARKEN KFB_MODE KFB_HOLD KFB_REAGL_MIN KFB_ANIM_MODE KFB_ANIM_DIR KFB_ANIM_STEPS KFB_ANIM_MIN; do
-            grep -q "^${_gk}=" "$SYS/settings.conf" 2>/dev/null || continue
-            if [ "$ap_src" = ub ]; then
-                _ap_uv=$(printf '%s\n' "$ap_new" | sed -n "s/^${_gk}=//p" | tail -n 1)
-                _ap_bv=$(appprof_lines "$ap_bspec" | sed -n "s/^${_gk}=//p" | tail -n 1)
-                [ -n "$_ap_uv" ] && [ "$_ap_uv" = "$_ap_bv" ] || continue
-            fi
-            ap_new=$(printf '%s\n' "$ap_new" | grep -v "^${_gk}=")
-        done
+        ap_new=$(printf '%s\n' "$ap_new" | awk -v src="$ap_src" -v braw="$ap_bspec" '
+            BEGIN {
+                split("KFB_FLASH KFB_SMOOTH KFB_CONTRAST KFB_LIGHTF KFB_DARKEN KFB_BLEACH KFB_MODE KFB_HOLD KFB_REAGL_MIN KFB_ANIM_MODE KFB_ANIM_DIR KFB_ANIM_STEPS KFB_ANIM_MIN", gk, " ")
+                for (i in gk) isg[gk[i]] = 1
+                if (src == "ub" && braw != "") {
+                    nb = split(braw, ba, ";")
+                    for (i = 1; i <= nb; i++) {
+                        eq = index(ba[i], "=")
+                        if (eq > 1) bv[substr(ba[i], 1, eq - 1)] = substr(ba[i], eq + 1)
+                    }
+                }
+            }
+            FNR == NR {
+                eq = index($0, "=")
+                if (eq > 1) { k = substr($0, 1, eq - 1); if (k in isg) hasg[k] = 1 }
+                next
+            }
+            {
+                na[++nn] = $0
+                eq = index($0, "=")
+                if (eq > 1) uv[substr($0, 1, eq - 1)] = substr(eq > 0 ? $0 : "", eq + 1)
+            }
+            END {
+                for (i = 1; i <= nn; i++) {
+                    if (na[i] == "") continue
+                    eq = index(na[i], "=")
+                    k = (eq > 1) ? substr(na[i], 1, eq - 1) : ""
+                    if ((k in isg) && (k in hasg)) {
+                        if (src == "b") continue
+                        if (src == "ub" && uv[k] != "" && uv[k] == bv[k]) continue
+                    }
+                    print na[i]
+                }
+            }' "$SYS/settings.conf" - 2>/dev/null)
     fi
     ap_old=$(cat $SYS/settings.app 2>/dev/null)
     if [ "$ap_new" = "$ap_old" ]; then
@@ -160,7 +199,9 @@ appprof_send() {
     settings_load 2>/dev/null || true
     [ -p $X/epd.fifo ] && alive $W/epd.pid || return 0
     ap_msg=$({ if [ "$ap_pkg" = home ]; then echo "ANIM 0"; else echo "ANIM $KFB_ANIM_MODE $KFB_ANIM_DIR $KFB_ANIM_STEPS $KFB_ANIM_MIN"; fi
-      echo "SET $KFB_CONTRAST $KFB_DITHER $KFB_FLASH $KFB_INVERT $KFB_MODE $KFB_SETTLE ${KFB_LIGHTF:-0} ${KFB_DARKEN:-0}"
+      echo "SET $KFB_CONTRAST $KFB_DITHER $KFB_FLASH $KFB_INVERT $KFB_MODE $KFB_SETTLE ${KFB_LIGHTF:-0} ${KFB_DARKEN:-0} ${KFB_BLEACH:-0}"
+      echo "DARKEN ${KFB_DARKEN:-0}"
+      echo "BLEACH ${KFB_BLEACH:-0}"
       echo "COLOR ${KFB_COLOR:-1}"
       echo "HOLD ${KFB_HOLD:-70}"
       # 桌面在前台时不数页（桌面换页、切标签不是读书翻页，用不着按页数全刷）
@@ -351,6 +392,15 @@ appprof_topgap_publish() {
     mkdir -p $X/appknobs.d
     echo 'TOPGAP|顶部留白（搜索栏贴着屏幕顶时用）|关=0,小=16,中（状态栏高度）=24,大=36,特大=48' > $X/appknobs.d/topgap.tmp 2>/dev/null &&
         chmod 644 $X/appknobs.d/topgap.tmp && mv -f $X/appknobs.d/topgap.tmp $X/appknobs.d/topgap
+    # 翻页键改成点屏幕两侧（PKTAP）是 veradroid-input 做的（gestures_write 的 G_TAP_APPS），和系统镜像无关：
+    # 以前写在 appknobs.d/oec 里，没有 ro.vd.oec 的镜像 / DENSITY_HOST=1 时这一项从“应用优化”页上消失
+    # 点屏翻页区（TAPZONE*，反馈 #414–416）：短按屏幕左 / 右侧 = 上 / 下一页，也是 veradroid-input 做的（gestures_write 的 G_TZ*_APPS）
+    # 100 = 全屏（R55，#442 老机型要“全屏左手翻页”）：点哪里都是下一页，只有左边 15% 的窄边是上一页（对调时窄边在右边），G_TZFULL_APPS
+    printf '%s\n' 'PKTAP|翻页键改成点屏幕右侧 / 左侧（应用不认翻页键时用）|关=0,开=1' \
+        'TAPZONE|点屏幕两侧翻页（短按左 / 右侧 = 上 / 下一页，中间照常）|关=0,左右各 25%=25,左右各 33%=33,全屏下一页（左边 15% 上一页）=100' \
+        'TAPZONE_SWAP|点屏翻页左右对调|关=0,开=1' \
+        'TAPZONE_KEY|点屏翻页发的键（不翻页时换成音量键）|翻页键=0,音量键=1' > $X/appknobs.d/input.tmp 2>/dev/null &&
+        chmod 644 $X/appknobs.d/input.tmp && mv -f $X/appknobs.d/input.tmp $X/appknobs.d/input
     if grep -q '[ ;]TOPGAP=[1-9]' $X/appprof 2>/dev/null; then : > $W/topgap.any; else rm -f $W/topgap.any; fi
 }
 
@@ -508,7 +558,6 @@ appprof_oec_publish() {
         'OEC_FLING|惯性滑动|有动画=0,直接跳到停止位置=1' \
         'OEC_SMOOTH|平滑滚动动画|有=0,关（直接跳）=1' \
         'OEC_PAGEKEY|翻页键|翻页键=0,当音量键=1,模拟滑动=2' \
-        'PKTAP|翻页键改成点屏幕右侧 / 左侧（应用不认翻页键时用）|关=0,开=1' \
         'OEC_TOAST|提示框（Toast）黑字白底|关=0,开=1' \
         'OEC_LIGHTBAR|系统栏浅色|关=0,开=1' \
         'OEC_DLGBORDER|对话框加黑边|关=0,开=1' \

@@ -47,6 +47,7 @@
 /* version tag the host tests look for in the shipped binary */
 __attribute__((used)) static const char vd_shim_tag[] = "vdshim: ashmem prot masks in the file mode";
 __attribute__((used)) static const char vd_shim_v6_tag[] = "vdshim: v6 weread xlog/bugly write-null";
+__attribute__((used)) static const char vd_shim_v7_tag[] = "vdshim: v7 input events never from the future";
 
 /* one byte per fd: this fd is one of our fake ashmem regions (byte-per-fd avoids bit-sharing races across threads) */
 static volatile unsigned char fakefd[MAXFD];
@@ -211,10 +212,70 @@ int openat(int dirfd, const char *path, int flags, ...)
 int __open_2(const char *path, int flags) { return do_openat(AT_FDCWD, path, flags, 0); }
 int __openat_2(int dirfd, const char *path, int flags) { return do_openat(dirfd, path, flags, 0); }
 
+/*
+ * Input events stamped later than "now".
+ *
+ * Android batches ACTION_MOVE / HOVER_MOVE and hands a batch to the app at the next frame, but only the samples that are not
+ * later than the frame time (InputConsumer::consumeBatch). A sample from the future is never consumed and never finished:
+ * the main thread sleeps, the wait queue grows and after 5 s every window ANRs, the home screen included. EventHub only
+ * corrects stamps that are more than 10 s ahead. Scribe 3 (kernel 6.6, WacomDigitizer), #809: the pen froze WeRead within
+ * a stroke or two with exactly that picture, while fingers (another driver) and apps that ask for unbuffered pen events were
+ * fine. Since kernel 5.4 a driver may set the event time itself (input_set_timestamp), so it need not be our clock.
+ *
+ * EventHub sets CLOCK_MONOTONIC on every evdev node it opens; that ioctl marks the fd, and read() on a marked fd pulls
+ * future stamps back to now. Old stamps are left alone (events queued while Android was frozen are really old).
+ */
+struct vd_input_event { long sec, usec; unsigned short type, code; int value; };
+static volatile unsigned char evdevfd[MAXFD];
+static volatile int have_evdev;
+static unsigned ev_future_n;
+static void ev_future_note(int fd, long ms)
+{
+    unsigned n = ++ev_future_n;
+    if (n & (n - 1)) return;                /* 1st, 2nd, 4th, 8th, ... */
+    static int (*lp)(int, const char *, const char *, ...);
+    if (!lp) lp = (int (*)(int, const char *, const char *, ...))dlsym(RTLD_DEFAULT, "__android_log_print");
+    if (lp) lp(5, "vdshim", "input fd %d: event stamped %ld ms in the future, set to now (%u so far)", fd, ms, n);
+}
+static void ev_clamp(int fd, void *buf, ssize_t len)
+{
+    struct vd_input_event *e = buf;
+    size_t n = (size_t)len / sizeof(*e);
+    struct timespec ts;
+    if (!n || clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return;
+    long us = ts.tv_nsec / 1000;
+    for (size_t i = 0; i < n; i++) {
+        if (e[i].sec < ts.tv_sec || (e[i].sec == ts.tv_sec && e[i].usec <= us)) continue;
+        if (e[i].type == 0) {               /* once per report (EV_SYN) */
+            long ds = e[i].sec - ts.tv_sec;
+            ev_future_note(fd, ds > 1000000 ? 1000000000L : ds * 1000 + (e[i].usec - us) / 1000);
+        }
+        e[i].sec = ts.tv_sec; e[i].usec = us;
+    }
+}
+ssize_t read(int fd, void *buf, size_t count)
+{
+    ssize_t r = syscall(__NR_read, fd, buf, count);
+    if (have_evdev && r >= (ssize_t)sizeof(struct vd_input_event) && fd >= 0 && fd < MAXFD && evdevfd[fd]) {
+#ifdef VDSHIM_TEST_SKEW_MS                 /* emulator test: pretend the driver stamps events ahead of the clock */
+        struct vd_input_event *t = buf;
+        for (size_t i = 0; i < (size_t)r / sizeof(*t); i++) {
+            t[i].sec += VDSHIM_TEST_SKEW_MS / 1000;
+            t[i].usec += VDSHIM_TEST_SKEW_MS % 1000 * 1000;
+            if (t[i].usec >= 1000000) { t[i].usec -= 1000000; t[i].sec++; }
+        }
+#endif
+#ifndef VDSHIM_TEST_NOCLAMP
+        ev_clamp(fd, buf, r);
+#endif
+    }
+    return r;
+}
+
 int close(int fd)
 {
     set_fake(fd, 0);
-    if (fd >= 0 && fd < MAXFD) { fdprot[fd] = 0; last_sync_sec[fd] = 0; }
+    if (fd >= 0 && fd < MAXFD) { fdprot[fd] = 0; last_sync_sec[fd] = 0; evdevfd[fd] = 0; }
     return (int)syscall(__NR_close, fd);
 }
 
@@ -439,7 +500,12 @@ int ioctl(int fd, int req, ...)
         default: errno = ENOTTY; return -1;
         }
     }
-    return (int)syscall(__NR_ioctl, fd, req, arg);
+    int r = (int)syscall(__NR_ioctl, fd, req, arg);
+    if (r == 0 && (unsigned)req == 0x400445a0u /* EVIOCSCLOCKID */ && fd >= 0 && fd < MAXFD && arg) {
+        evdevfd[fd] = *(const int *)arg == CLOCK_MONOTONIC;
+        if (evdevfd[fd]) have_evdev = 1;
+    }
+    return r;
 }
 
 /*

@@ -16,7 +16,8 @@ for h in pw6 k49 legacy; do
     grep -q 'appslim_tick' host/$h/boot/lib/watchdog.sh || fail "host/$h watchdog does not watch for updates"
     grep -q '^    APP_SLIM=auto' host/$h/boot/lib/settings.sh || fail "host/$h settings.sh has no APP_SLIM default"
 done
-grep -q '\^SLIM=\[01\]\$' host/pw6/boot/lib/appprof.sh || fail "appprof.sh does not accept SLIM"
+_re=$(sed -n "s/^APPPROF_RE='\\(.*\\)'.*/\\1/p" host/pw6/boot/lib/appprof.sh | head -n 1)
+{ [ -n "$_re" ] && echo SLIM=1 | grep -qE "$_re" && ! echo SLIM=2 | grep -qE "$_re"; } || fail "appprof.sh does not accept SLIM"
 grep -q 'KNOBS_PKG' android/packages/VeraHome/src/com/veradroid/home/AppDisplayActivity.java || fail "VeraHome does not read appknobs.pkg"
 
 # list format: "<pkg> <range> @default=lowmem|on|off" or "<pkg> <range> <class>"; every package has exactly one default per range;

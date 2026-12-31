@@ -183,21 +183,21 @@ final class CompileLock {
         int pct = -1;
         String l1, l2;
         if ("download".equals(stage)) {
-            l1 = "正在下载预编译好的代码";
-            l2 = "已用 " + mmss(el) + "（下载好就不用在机器上编了）";
+            l1 = L.t("正在下载预编译好的代码");
+            l2 = L.f("已用 {0}（下载好就不用在机器上编了）", mmss(el));
         } else if ("wait".equals(stage)) {
             String msg = m.get("msg");
-            l1 = msg != null && msg.length() > 0 ? msg : "马上开始";
-            l2 = "已用 " + mmss(el);
+            l1 = L.t(msg != null && msg.length() > 0 ? msg : "马上开始");
+            l2 = L.f("已用 {0}", mmss(el));
         } else if (est > 0) {
             // 按这台机器上次编微信读书用的时间（没有记录就按应用大小）估：最多显示到 99%，超过预计就说“快好了”
             pct = (int) Math.min(99L, el * 100L / est);
-            l1 = "进度 " + pct + "%";
+            l1 = L.f("进度 {0}%", pct);
             long left = est - el;
-            l2 = left > 0 ? "已用 " + mmss(el) + " · 预计还要 " + mmss(left) : "已用 " + mmss(el) + " · 比预计慢一点，快好了";
+            l2 = left > 0 ? L.f("已用 {0} · 预计还要 {1}", mmss(el), mmss(left)) : L.f("已用 {0} · 比预计慢一点，快好了", mmss(el));
         } else {
-            l1 = "正在编译";
-            l2 = "已用 " + mmss(el);
+            l1 = L.t("正在编译");
+            l2 = L.f("已用 {0}", mmss(el));
         }
         String key = pct + "|" + l1 + "|" + l2;
         if (key.equals(lastKey)) return;

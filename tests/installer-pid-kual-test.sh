@@ -11,7 +11,7 @@ for v in pw6 k49 legacy; do
     cmp -s kual/VeraDroid/install.sh host/$v/kual/install.sh || bad "host/$v/kual/install.sh differs from kual/VeraDroid"
 done
 grep -q 'grep -qF "\$_sw" /proc/swaps 2>/dev/null || rm -f "\$_sw"' host/legacy/boot/uninstall.sh || bad "legacy uninstall deletes swap file after a failed swapoff"
-grep -q 'vd-bootstrap\.\$\$' kual/VeraDroid/install.sh && grep -q 'sh -n "\$BSF"' kual/VeraDroid/install.sh && grep -q -- '--max-time' kual/VeraDroid/install.sh || bad "KUAL install.sh download not private/validated"
+grep -q 'vd-bootstrap\.\$\$' kual/VeraDroid/install.sh && grep -q 'sh -n "\$3"' kual/VeraDroid/install.sh && grep -q 'vd_dl_bs "\$BS_URL" "\$BS_ALT" "\$BSF"' kual/VeraDroid/install.sh && grep -q -- '--max-time' kual/VeraDroid/install.sh || bad "KUAL install.sh download not private/validated"
 # behaviour of vd_pid
 T=${TMPDIR:-/tmp}/vd-pid.$$; mkdir -p $T
 sed -n '/^vd_pid()/p' host/pw6/boot/uninstall.sh > $T/f.sh

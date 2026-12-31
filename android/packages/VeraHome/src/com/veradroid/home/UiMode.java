@@ -37,6 +37,21 @@ final class UiMode {
         afterOobe.add(r);
     }
 
+    /**
+     * 第四十一轮：首次开机时“上手”引导框和首页的长按提示条一起出来，两层引导叠在一起。
+     * 引导还没看过（或正在显示）就先把提示藏起来，引导走完再显示；过 3 秒引导也没出来（比如被别的框挡着没弹）就照常显示。
+     */
+    static void showAfterOobe(Context c, final View v) {
+        boolean pending = oobeShowing;
+        try { pending = pending || Store.prefs(c, "home").getInt(KEY_CHOSEN, 0) < CUR_VER; } catch (Throwable ignored) { }
+        if (!pending || v.getVisibility() != View.VISIBLE) return;   // 已经点过“知道了”的提示本来就藏着，别再放出来
+        v.setVisibility(View.GONE);
+        final boolean[] done = { false };
+        final Runnable show = new Runnable() { @Override public void run() { if (done[0]) return; done[0] = true; v.setVisibility(View.VISIBLE); } };
+        afterOobe.add(show);
+        main.postDelayed(new Runnable() { @Override public void run() { if (!oobeShowing) { afterOobe.remove(show); show.run(); } } }, 3000);
+    }
+
     /** 一步引导框关掉了：下一步（如果有）会在这之前或紧接着把 oobeShowing 设回 true；过一会儿还是 false 才算引导结束。 */
     private static void oobeMaybeDone() {
         main.postDelayed(new Runnable() { @Override public void run() {
@@ -268,9 +283,9 @@ final class UiMode {
         if ("KFB_INVERT".equals(key)) return "1".equals(val) ? "已开启黑底白字反色模式（夜间阅读更护眼）" : "已恢复白底黑字正常显示";
         if ("KFB_FLASH".equals(key)) return "0".equals(val) ? "已关闭按页自动闪刷：不再定时黑白闪屏（可随时手动清残影）" : "已设为" + label + "整屏闪刷一次：定期彻底清除累积残影";
         if ("KFB_HZ".equals(key)) return "60".equals(val) ? "已选 60 Hz 刷新节奏：重启安卓后生效，滑动更跟手（耗电略增）" : "已选 30 Hz 省电节奏：重启安卓后生效，续航更长";
-        if ("KFB_ROTATE".equals(key)) return "0".equals(val) ? "已切换为竖屏显示" : "180".equals(val) ? "已倒置 180° 显示" : "正在重启安卓切换横屏（约 20 秒）";
+        if ("KFB_ROTATE".equals(key)) return "0".equals(val) ? "已切换为竖屏显示" : "180".equals(val) ? "已倒置 180° 显示" : "正在重启安卓切换横屏（约 1 分钟）";
         if ("RETURN_MODE".equals(key)) return "freeze".equals(val) ? "回到 Kindle 设为挂起：1 秒切回原系统，再进安卓免重启" : "回到 Kindle 设为关闭：完全释放内存，最省电";
-        if ("WIFI_PS".equals(key)) return "Wi-Fi 省电已设为「" + label + "」：下载或传书时自动提速，空闲省电";
+        if ("WIFI_PS".equals(key)) return "Wi-Fi 省电已设为「" + label + "」：操作、下载或传书时自动提速，静止阅读时省电";
         if ("KFB_MODE".equals(key)) return "局部刷新已设为「" + label + "」：" + ("2".equals(val) ? "黑白最快响应，停手 0.45 秒自动补刷清残影" : "1".equals(val) ? "16 级灰度最清晰，速度稍慢" : "兼顾速度与清晰度");
         if ("KFB_SCROLLWFM".equals(key)) return "1".equals(val) ? "已开启 A2 极速滚动：拖动更跟手，停手自动清残影" : "已切回标准 DU 滚动：拖动更清晰";
         if ("KFB_SCROLLDU".equals(key)) return "0".equals(val) ? "已关闭快速滑动：拖动列表保持高灰度" : "已开启快速滑动：拖动走黑白快刷，停手自动补刷高清";
@@ -288,6 +303,10 @@ final class UiMode {
         if ("WEBVIEW".equals(key)) return "alt".equals(val) ? "已选择 Chromium 119 新内核：下载完成并重启安卓后兼容更多现代网页" : "已切回自带精简内核：重启安卓后生效，更省内存";
         if ("KEEPALIVE".equals(key)) return "1".equals(val) ? "开启后台保活：切走后不会自动清理该应用，下次秒回原页" : "关闭后台保活：切走闲置时按需回收内存";
         if ("BGSTOP".equals(key) || "SLIM".equals(key)) return "0".equals(val) ? "已恢复正常后台策略" : "已开启后台省电瘦身：减少无用后台服务，省电省内存";
+        if ("TAPZONE".equals(key) && "100".equals(val)) return "全屏点按翻页：短按哪里都是下一页，只有左边 15% 的窄边是上一页（左右对调时窄边在右边）；顶部和底部的工具栏、长按和滑动照常\n" + AppDisplayActivity.TAPZONE_TIP;
+        if ("TAPZONE".equals(key)) return "0".equals(val) ? "已关闭点屏幕两侧翻页：点哪里都交给应用" : "点屏幕两侧翻页已设为「" + label + "」：短按左侧上一页、右侧下一页，中间、长按和滑动照常\n" + AppDisplayActivity.TAPZONE_TIP;
+        if ("TAPZONE_SWAP".equals(key)) return "1".equals(val) ? "点屏翻页已左右对调：短按左侧下一页、右侧上一页" : "点屏翻页恢复左侧上一页、右侧下一页";
+        if ("TAPZONE_KEY".equals(key)) return "1".equals(val) ? "点屏翻页改发音量键（应用不认翻页键时用）" : "点屏翻页发翻页键";
         if (key != null && key.startsWith("OEC_")) {
             if (key.contains("DPI")) return "应用缩放已选「" + label + "」：调整该应用整体界面和控件大小";
             if (key.contains("FLING") || key.contains("SCROLL")) return "滑动惯性已选「" + label + "」：在墨水屏上减少多余惯性滑动与残影";

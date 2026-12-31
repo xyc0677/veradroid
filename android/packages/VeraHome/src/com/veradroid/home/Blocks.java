@@ -27,6 +27,44 @@ final class Blocks {
     private Blocks() { }
 
     static final String STYLE_KEY = "ui_style", CAPS_KEY = "ui_caps", DENSITY_KEY = "ui_density", SIMPLE_KEY = "simple_mode";
+    static final String BLOCK_STYLE_KEY = BlockTheme.KEY;
+    static final String BLOCK_STYLE_WIREFRAME = BlockTheme.WIREFRAME;
+    static final String BLOCK_STYLE_SHADOW = BlockTheme.SHADOW;
+    static final String[] BLOCK_STYLE_L = BlockTheme.LABELS;
+    private static volatile String blockStyleCache;
+
+    /** 方块外观风格：默认 "wireframe"（圆角线框方格），可选 "shadow"（2.0.88 经典直角 + 实黑硬阴影）。 */
+    static String blockStyle(Context c) {
+        String cached = blockStyleCache;
+        if (cached != null) return cached;
+        return refreshBlockStyle(c);
+    }
+
+    /** 从 SharedPreferences 重新读取方块外观风格并刷新内存缓存。 */
+    static String refreshBlockStyle(Context c) {
+        String v = BLOCK_STYLE_WIREFRAME;
+        if (c != null) {
+            try { v = BlockTheme.normalize(Store.prefs(c, "home").getString(BLOCK_STYLE_KEY, BLOCK_STYLE_WIREFRAME)); }
+            catch (Throwable ignored) { }
+        }
+        blockStyleCache = v;
+        return v;
+    }
+
+    /** 持久化并立即更新方块外观风格缓存。 */
+    static void setBlockStyle(Context c, String style) {
+        String v = BlockTheme.normalize(style);
+        blockStyleCache = v;
+        if (c != null) {
+            try { Store.prefs(c, "home").edit().putString(BLOCK_STYLE_KEY, v).commit(); }
+            catch (Throwable ignored) { }
+        }
+    }
+
+    /** 当前是否启用 2.0.88 经典「硬块阴影」风格（默认 false，保持现有圆角线框方格完全不变）。 */
+    static boolean hardShadow(Context c) {
+        return BlockTheme.isShadow(blockStyle(c));
+    }
 
     /** 简洁模式（默认关）：精简首页与设置，首页卡片采用紧凑布局。 */
     static boolean simpleMode(Context c) {
@@ -80,10 +118,23 @@ final class Blocks {
      * 和 {@link Ui#fast} 一样抬手时才生效；动画选“完整”时，按下的那一刻把这个方块反色（墨水屏上是一次很快的小块 DU 刷新），
      * 抬手时还原，像 Kindle 原生的按下反馈。其余档位不画按下状态（少一次刷新）。
      */
-    static void fast(final View v) {
+    static void fast(final View v) { fast(v, false); }
+
+    static void fast(final View v, final boolean disallowParent) {
         final int slop = android.view.ViewConfiguration.get(v.getContext()).getScaledTouchSlop();
+        final int longMs = android.view.ViewConfiguration.getLongPressTimeout();
         v.setOnTouchListener(new View.OnTouchListener() {
-            private boolean armed, inverted;
+            private boolean armed, inverted, longFired;
+            private final Runnable longRun = new Runnable() {
+                @Override public void run() {
+                    if (armed && v.isAttachedToWindow()) {
+                        longFired = true;
+                        armed = false;
+                        invert(v, false);
+                        v.performLongClick();
+                    }
+                }
+            };
             private void invert(View view, boolean on) {
                 if (on == inverted) return;
                 inverted = on;
@@ -94,20 +145,29 @@ final class Blocks {
                 } else view.setLayerType(View.LAYER_TYPE_NONE, null);
             }
             @Override public boolean onTouch(View view, MotionEvent e) {
-                if (view.isLongClickable() || !view.isEnabled()) return false;
+                if (!view.isEnabled()) return false;
                 switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
+                    if (disallowParent && view.getParent() != null) view.getParent().requestDisallowInterceptTouchEvent(true);
                     armed = true;
+                    longFired = false;
                     Perf.touch(e);
+                    if (view.isLongClickable()) view.postDelayed(longRun, longMs);
                     return true;
                 case MotionEvent.ACTION_MOVE:
-                    if (e.getX() < -slop || e.getY() < -slop || e.getX() > view.getWidth() + slop || e.getY() > view.getHeight() + slop) { armed = false; invert(view, false); }
+                    if (e.getX() < -slop || e.getY() < -slop || e.getX() > view.getWidth() + slop || e.getY() > view.getHeight() + slop) {
+                        view.removeCallbacks(longRun);
+                        armed = false;
+                        invert(view, false);
+                    }
                     return true;
                 case MotionEvent.ACTION_UP:
+                    view.removeCallbacks(longRun);
                     invert(view, false);
-                    if (armed) { armed = false; Ui.clickAfterDispatch(view); }
+                    if (armed && !longFired) { armed = false; Ui.clickAfterDispatch(view); }
                     return true;
                 default:
+                    view.removeCallbacks(longRun);
                     armed = false;
                     invert(view, false);
                     return true;
@@ -124,46 +184,91 @@ final class Blocks {
         return g;
     }
 
-    /** 外框线宽：屏幕越密越粗一点（PW6 上 3 像素）。 */
-    static int stroke(Context c) { return Math.max(2, Math.round(c.getResources().getDisplayMetrics().density * 1.1f)); }
+    /** 外框线宽：默认线框方格 1.1x（≥2px），硬块阴影 2.0.88 经典 1.5x（≥2px 纯黑描边）。 */
+    static int stroke(Context c) { return BlockTheme.strokePx(blockStyle(c), c.getResources().getDisplayMetrics().density); }
     /**
      * 设计规范（2026-12 美术调整）：线只有两种粗细。框线 = stroke（PW6 上 2 像素，卡片、按钮、开关、对话框），
      * 细线 = hairline（PW6 上 1 像素，列表行之间、分组标题下面、页内分隔）。以前框 3 像素、行间线 2 像素，整页线条偏粗偏重。
      */
     static int hairline(Context c) { return Math.max(1, Math.round(c.getResources().getDisplayMetrics().density * 0.6f)); }
     /**
-     * 投影宽度。2.0.89 起方块风格改成“现代简约”：圆角细框，不再画右下方的实心黑投影，所以是 0
-     * （以前给投影留位置的布局都是“+ shade”，归零以后自然收回去）。
+     * 投影宽度。默认「线框方格」为 0（圆角极简线框）；切换「硬块阴影」时恢复 2.0.88 经典右下 3dp 实心纯黑硬偏移阴影。
      */
-    static int shade(Context c) { return 0; }
-    /** 卡片圆角半径。 */
-    static int radius(Context c) { return dp(c, 8); }   // 全局只有一个圆角：卡片、按钮、分段条、对话框都是 8dp
+    static int shade(Context c) { return BlockTheme.shadePx(blockStyle(c), dp(c, 3)); }
+    /** 卡片圆角半径：默认「线框方格」8dp 圆角，「硬块阴影」0px 直角。 */
+    static int radius(Context c) { return BlockTheme.radiusPx(blockStyle(c), dp(c, 8)); }
 
     /**
-     * 方块风格的主框：直角黑框 + 右下方实心投影（不是灰色渐变，墨水屏上是纯黑），可选一圈内框（双线）。
-     * 框画在 [0, w-投影) × [0, h-投影)，投影在右边和下边；放内容的控件要在右边和下边多留出投影的宽度（见 {@link #framePad}）。
+     * 方块风格的主框：默认「线框方格」画圆角极简线框；切换「硬块阴影」时恢复 2.0.88 经典直角黑框 + 右下方实心纯黑硬阴影（零抗锯齿残影），可选纯黑双线内框。
+     * 硬阴影模式下框画在 [0, w-投影) × [0, h-投影)，投影在右边和下边；放内容的控件要在右边和下边多留出投影的宽度（见 {@link #framePad}）。
      */
     static final class Frame extends android.graphics.drawable.Drawable {
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final int st, sh, inner;
+        private final Context ctx;
+        private final int customStroke;
+        private final boolean wantShadow, wantDouble, filled;
         private int rad;
-        private final boolean filled;
-        /** 胶囊形（第八轮）：圆角 = 高度的一半（最多 pillCap），按钮、分段条用。 */
+        /** 胶囊形（第八轮）：线框方格模式下圆角 = 高度的一半（最多 pillCap），按钮、分段条用；硬块阴影模式下保持直角。 */
         private int pillCap = 0;
         Frame pill(Context c) { pillCap = dp(c, 28); return this; }
         private final android.graphics.RectF rf = new android.graphics.RectF();
         private final android.graphics.Path clip = new android.graphics.Path();
-        Frame(Context c, boolean shadow, boolean dbl, boolean filled) { this(c, stroke(c), filled); }
-        /** 指定线宽（封面、缩略图用 1 像素细框）。 */
-        Frame(Context c, int strokePx, boolean filled) {
-            st = strokePx; sh = 0; inner = 0; this.filled = filled;   // 不再画里面那圈浅灰细线（墨水屏只用纯黑白）
+        Frame(Context c, boolean shadow, boolean dbl, boolean filled) {
+            ctx = c.getApplicationContext() != null ? c.getApplicationContext() : c;
+            customStroke = 0;
+            wantShadow = shadow;
+            wantDouble = dbl;
+            this.filled = filled;
             rad = radius(c);
         }
+        /** 指定线宽（封面、缩略图用 1 像素细框）。 */
+        Frame(Context c, int strokePx, boolean filled) {
+            ctx = c.getApplicationContext() != null ? c.getApplicationContext() : c;
+            customStroke = strokePx;
+            wantShadow = false;
+            wantDouble = false;
+            this.filled = filled;
+            rad = radius(c);
+        }
+        private int strokePx() { return customStroke > 0 ? customStroke : stroke(ctx); }
+        int shadePx() { return wantShadow ? shade(ctx) : 0; }
+        private int innerPx() { return BlockTheme.innerInsetPx(blockStyle(ctx), wantDouble, dp(ctx, 4)); }
         @Override public void draw(Canvas c) {
             android.graphics.Rect b = getBounds();
+            int st = strokePx();
+            if (hardShadow(ctx)) {
+                int sh = shadePx(), inner = innerPx();
+                int l = b.left, t = b.top, r = b.right - sh, bt = b.bottom - sh;
+                p.setAntiAlias(false);
+                p.setColor(Color.BLACK);
+                p.setStyle(Paint.Style.FILL);
+                if (sh > 0) {
+                    c.drawRect(l + sh, bt, b.right, b.bottom, p);
+                    c.drawRect(r, t + sh, b.right, bt, p);
+                }
+                if (filled) {
+                    c.drawRect(l, t, r, bt, p);
+                } else {
+                    fillWhite(c, l, t, r, bt, p);
+                    p.setColor(Color.BLACK);
+                    c.drawRect(l, t, r, t + st, p);
+                    c.drawRect(l, bt - st, r, bt, p);
+                    c.drawRect(l, t, l + st, bt, p);
+                    c.drawRect(r - st, t, r, bt, p);
+                    if (inner > 0) {
+                        int w1 = Math.max(1, st / 2);
+                        c.drawRect(l + inner, t + inner, r - inner, t + inner + w1, p);
+                        c.drawRect(l + inner, bt - inner - w1, r - inner, bt - inner, p);
+                        c.drawRect(l + inner, t + inner, l + inner + w1, bt - inner, p);
+                        c.drawRect(r - inner - w1, t + inner, r - inner, bt - inner, p);
+                    }
+                }
+                return;
+            }
+            p.setAntiAlias(true);
             float half = st / 2f;
             rf.set(b.left + half, b.top + half, b.right - half, b.bottom - half);
-            if (pillCap > 0) rad = (int) Math.min(pillCap, rf.height() / 2f);
+            rad = pillCap > 0 ? (int) Math.min(pillCap, rf.height() / 2f) : radius(ctx);
             if (filled) {
                 p.setStyle(Paint.Style.FILL); p.setColor(Color.BLACK);
                 c.drawRoundRect(rf, rad, rad, p);
@@ -176,11 +281,6 @@ final class Blocks {
             c.restore();
             p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(st); p.setColor(Color.BLACK);
             c.drawRoundRect(rf, rad, rad, p);
-            if (inner > 0) {   // “双线框”：里面一圈浅灰细线，只是一点层次
-                p.setStrokeWidth(Math.max(1, st / 2)); p.setColor(Color.BLACK);   // 第三十一轮：里圈也是黑细线，不用浅灰
-                android.graphics.RectF in = new android.graphics.RectF(rf.left + inner, rf.top + inner, rf.right - inner, rf.bottom - inner);
-                c.drawRoundRect(in, Math.max(2, rad - inner), Math.max(2, rad - inner), p);
-            }
             p.setStyle(Paint.Style.FILL);
         }
         /**
@@ -189,7 +289,9 @@ final class Blocks {
          */
         void drawCut(Canvas c, int l, int rWithShadow, int y, boolean top) {
             if (filled) return;
+            int st = strokePx(), sh = shadePx(), inner = innerPx();
             int r = rWithShadow - sh, w1 = Math.max(1, st / 2);
+            p.setAntiAlias(!hardShadow(ctx));
             p.setColor(Color.BLACK);
             p.setStyle(Paint.Style.FILL);
             if (top) {
@@ -200,20 +302,40 @@ final class Blocks {
                 if (inner > 0) c.drawRect(l + inner, y - inner - w1, r - inner, y - inner, p);
             }
         }
-        int edge() { return st + inner + 2; }
-        /** 里面放了自带底色的格子（选中的黑块、白块）时：先按圆角内沿裁掉格子的方角，画完再把边框补画在最上面。 */
+        int edge() { return strokePx() + innerPx() + 2; }
+        /** 里面放了自带底色的格子（选中的黑块、白块）时：先按内沿裁掉，画完再把边框补画在最上面。 */
         void clipInside(Canvas c, int w, int h) {
+            int st = strokePx();
+            if (hardShadow(ctx)) {
+                int sh = shadePx();
+                c.clipRect(st, st, w - sh - st, h - sh - st);
+                return;
+            }
             float in = st;
+            int curRad = pillCap > 0 ? (int) Math.min(pillCap, (h - st) / 2f) : radius(ctx);
             clip.reset();
-            clip.addRoundRect(new android.graphics.RectF(in, in, w - in, h - in), Math.max(1, rad - st), Math.max(1, rad - st), android.graphics.Path.Direction.CW);
+            clip.addRoundRect(new android.graphics.RectF(in, in, w - in, h - in), Math.max(1, curRad - st), Math.max(1, curRad - st), android.graphics.Path.Direction.CW);
             c.clipPath(clip);
         }
         void strokeOver(Canvas c, int w, int h) {
             if (filled) return;
+            int st = strokePx();
+            if (hardShadow(ctx)) {
+                int sh = shadePx(), r = w - sh, bt = h - sh;
+                p.setAntiAlias(false);
+                p.setStyle(Paint.Style.FILL); p.setColor(Color.BLACK);
+                c.drawRect(0, 0, r, st, p);
+                c.drawRect(0, bt - st, r, bt, p);
+                c.drawRect(0, 0, st, bt, p);
+                c.drawRect(r - st, 0, r, bt, p);
+                return;
+            }
+            p.setAntiAlias(true);
             float half = st / 2f;
             rf.set(half, half, w - half, h - half);
+            int curRad = pillCap > 0 ? (int) Math.min(pillCap, rf.height() / 2f) : radius(ctx);
             p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(st); p.setColor(Color.BLACK);
-            c.drawRoundRect(rf, rad, rad, p);
+            c.drawRoundRect(rf, curRad, curRad, p);
             p.setStyle(Paint.Style.FILL);
         }
         @Override public void setAlpha(int a) { }
@@ -376,8 +498,15 @@ final class Blocks {
     static LinearLayout card(Context c) {
         LinearLayout l = new LinearLayout(c);
         l.setOrientation(LinearLayout.VERTICAL);
+        if (hardShadow(c)) {
+            l.setBackground(frame(c));
+            framePad(l, 14);
+            return l;
+        }
         l.setBackground(new Open(hairline(c), 0));
-        l.setPadding(0, dp(c, 14), 0, dp(c, 10));
+        // 上下留白跟着“桌面密度”走（紧凑 7 / 4、标准 14 / 10、宽松 18 / 14）：第四轮改成开放式排版时写死成了标准档
+        int p = Density.cardPadDp(density(c));
+        l.setPadding(0, dp(c, p + 2), 0, dp(c, Math.max(4, p - 2)));
         return l;
     }
 
@@ -406,11 +535,10 @@ final class Blocks {
         LinearLayout bar = new LinearLayout(c);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.LEFT | Gravity.BOTTOM);
-        bar.setBackground(new BottomRule(hairline(c)));   // 新版：栏目头下面一条细线（以前 2 像素粗线）
-        bar.setPadding(0, dp(c, 26), 0, dp(c, 8));
-        // 第十二轮：设置页的分组头和首页栏目头一个样子——小一号常规字加字距，不再前面一个小图标 + 粗体
-        TextView t = Ui.text(c, title, 14, false);
-        label(t);
+        bar.setBackground(new BottomRule(stroke(c)));   // 分组标题用 2px 清晰黑线，区别于行间 1px 细线
+        bar.setPadding(0, dp(c, 18), 0, dp(c, 8));
+        TextView t = Ui.text(c, title, 13, true);
+        t.setLetterSpacing(0.08f);
         t.setTextColor(Color.BLACK);
         t.setIncludeFontPadding(false);
         bar.addView(t);
@@ -436,24 +564,52 @@ final class Blocks {
     }
 
     static TextView sectionText(Context c, String title) {
-        TextView t = Ui.text(c, title, 14, false);
-        label(t);
+        TextView t = Ui.text(c, title, 13, true);
+        t.setLetterSpacing(0.08f);
         t.setTextColor(Color.BLACK);
-        t.setBackground(new BottomRule(hairline(c)));
-        t.setPadding(0, dp(c, 24), 0, dp(c, 8));
+        t.setBackground(new BottomRule(stroke(c)));
+        t.setPadding(0, dp(c, 18), 0, dp(c, 8));
         t.setTag(GROUP_HEAD);
         return t;
     }
 
-    /** 圆形底（下拉面板的快捷开关）：关 = 细框圆，开 = 实心黑圆。 */
+    /** 圆形底（下拉面板的快捷开关）：线框方格 = 细框圆 / 实心黑圆；硬块阴影 = 直角黑框 / 实心黑块 + 右下硬阴影。 */
     static final class Ring extends android.graphics.drawable.Drawable {
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final int st;
+        private final Context ctx;
         boolean on;
-        Ring(Context c, boolean on) { st = stroke(c); this.on = on; p.setColor(Color.BLACK); }
+        Ring(Context c, boolean on) {
+            ctx = c.getApplicationContext() != null ? c.getApplicationContext() : c;
+            this.on = on;
+            p.setColor(Color.BLACK);
+        }
         @Override public void draw(Canvas c) {
             android.graphics.Rect b = getBounds();
+            int st = stroke(ctx);
+            if (hardShadow(ctx)) {
+                int sh = Math.max(2, dp(ctx, 2));
+                int l = b.left, t = b.top, r = b.right - sh, bt = b.bottom - sh;
+                p.setAntiAlias(false);
+                p.setColor(Color.BLACK);
+                p.setStyle(Paint.Style.FILL);
+                c.drawRect(l + sh, bt, b.right, b.bottom, p);
+                c.drawRect(r, t + sh, b.right, bt, p);
+                if (on) {
+                    c.drawRect(l, t, r, bt, p);
+                } else {
+                    p.setColor(Color.WHITE);
+                    c.drawRect(l, t, r, bt, p);
+                    p.setColor(Color.BLACK);
+                    c.drawRect(l, t, r, t + st, p);
+                    c.drawRect(l, bt - st, r, bt, p);
+                    c.drawRect(l, t, l + st, bt, p);
+                    c.drawRect(r - st, t, r, bt, p);
+                }
+                return;
+            }
+            p.setAntiAlias(true);
             float r = Math.min(b.width(), b.height()) / 2f;
+            p.setColor(Color.BLACK);
             p.setStyle(on ? Paint.Style.FILL : Paint.Style.STROKE);
             p.setStrokeWidth(st);
             c.drawCircle(b.exactCenterX(), b.exactCenterY(), on ? r : r - st / 2f, p);
@@ -522,13 +678,35 @@ final class Blocks {
         return t;
     }
 
-    /** 两头半圆的细框（小标签用）。 */
+    /** 两头半圆的细框（小标签用）；硬块阴影模式下为纯黑直角框。 */
     static final class Pill extends android.graphics.drawable.Drawable {
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Context ctx;
         private final int st;
-        Pill(Context c) { st = hairline(c) + 1; p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(st); p.setColor(Color.BLACK); }
+        Pill(Context c) {
+            ctx = c.getApplicationContext() != null ? c.getApplicationContext() : c;
+            st = hairline(c) + 1;
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(st);
+            p.setColor(Color.BLACK);
+        }
         @Override public void draw(Canvas c) {
             android.graphics.Rect b = getBounds();
+            if (hardShadow(ctx)) {
+                int sw = Math.max(2, stroke(ctx));
+                p.setAntiAlias(false);
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(Color.BLACK);
+                c.drawRect(b.left, b.top, b.right, b.top + sw, p);
+                c.drawRect(b.left, b.bottom - sw, b.right, b.bottom, p);
+                c.drawRect(b.left, b.top, b.left + sw, b.bottom, p);
+                c.drawRect(b.right - sw, b.top, b.right, b.bottom, p);
+                return;
+            }
+            p.setAntiAlias(true);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(st);
+            p.setColor(Color.BLACK);
             float h = st / 2f, r = (b.height() - st) / 2f;
             c.drawRoundRect(new android.graphics.RectF(b.left + h, b.top + h, b.right - h, b.bottom - h), r, r, p);
         }
@@ -600,10 +778,11 @@ final class Blocks {
         LinearLayout r = new LinearLayout(c);
         r.setOrientation(LinearLayout.HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(dp(c, 16), dp(c, 8), dp(c, 12), dp(c, 8));
-        r.setMinimumHeight(dp(c, 60));
+        r.setPadding(dp(c, 16), dp(c, 10), dp(c, 12), dp(c, 10));
+        r.setMinimumHeight(dp(c, 58));
         LinearLayout left = new LinearLayout(c);
         left.setOrientation(LinearLayout.VERTICAL);
+        left.setPadding(0, 0, control != null ? dp(c, 12) : 0, 0);
         // 行标题用常规字重（规范：粗体只给页标题、分组标题、卡片标题和数字；以前每一行都是粗体，整页发黑、没有层次）
         TextView t = Ui.text(c, zh, 17, false);
         left.addView(t);
@@ -720,8 +899,8 @@ final class Blocks {
         LinearLayout r = new LinearLayout(c);
         r.setOrientation(LinearLayout.HORIZONTAL);
         r.setGravity(Gravity.CENTER_VERTICAL);
-        r.setPadding(dp(c, 16), dp(c, 9), dp(c, 12), dp(c, 9));
-        r.setMinimumHeight(dp(c, 60));
+        r.setPadding(dp(c, 16), dp(c, 10), dp(c, 12), dp(c, 10));
+        r.setMinimumHeight(dp(c, 58));
         if (icon != null) {
             LinearLayout.LayoutParams ilp = lp(dp(c, 22), dp(c, 22));
             ilp.rightMargin = dp(c, 16);
@@ -730,6 +909,7 @@ final class Blocks {
         LinearLayout mid = new LinearLayout(c);
         mid.setOrientation(LinearLayout.VERTICAL);
         mid.setGravity(Gravity.LEFT);
+        mid.setPadding(0, 0, dp(c, 12), 0);
         TextView t = Ui.text(c, zh, 17, false);
         t.setGravity(Gravity.LEFT);
         mid.addView(t);
@@ -767,7 +947,7 @@ final class Blocks {
 
     /** 文字按钮：直角黑框，filled = 黑底白字。 */
     static TextView button(Context c, String s, boolean filled, View.OnClickListener l) {
-        TextView t = Ui.text(c, s, Ui.BTN, filled);   // 第八轮：描边按钮常规字重，只有主按钮粗体
+        TextView t = Ui.text(c, L.t(s, "按钮"), Ui.BTN, filled);   // 第八轮：描边按钮常规字重，只有主按钮粗体
         t.setGravity(Gravity.CENTER);
         t.setTextColor(filled ? Color.WHITE : Color.BLACK);
         t.setBackground(filled ? plainFilled(c) : plain(c));
@@ -1125,13 +1305,17 @@ final class Blocks {
         headInto(a, page, en, zh, extra);
     }
 
-    /** 把几个控件从原来的父布局里拿出来，放进一个带投影的双线框（方块风格的主卡片）。 */
+    /** 把几个控件从原来的父布局里拿出来，放进主卡片（线框方格：开放式上下细线；硬块阴影：2.0.88 双线框 + 实黑硬阴影）。 */
     static LinearLayout boxed(Context c, View... views) {
         LinearLayout l = new LinearLayout(c);
         l.setOrientation(LinearLayout.VERTICAL);
-        // 2026-12 重建：不再是带投影的双线框，上下各一条细线夹住（和首页“继续阅读”、我的页同一套开放式版面）
-        l.setBackground(new Open(hairline(c), hairline(c)));
-        l.setPadding(0, dp(c, 14), 0, dp(c, 14));
+        if (hardShadow(c)) {
+            l.setBackground(frameDouble(c));
+            framePad(l, 14);
+        } else {
+            l.setBackground(new Open(hairline(c), hairline(c)));
+            l.setPadding(0, dp(c, 14), 0, dp(c, 14));
+        }
         for (View v : views) { if (v.getParent() != null) ((ViewGroup) v.getParent()).removeView(v); l.addView(v, match()); }
         return l;
     }
@@ -1143,9 +1327,11 @@ final class Blocks {
             LinearLayout.LayoutParams lp = match();
             lp.bottomMargin = dp(c, 2);
             h.setLayoutParams(lp);
+            h.setTag("grouphead");   // 翻页时不让栏目标题一个人留在页底（“使用统计”第 1 页底只剩“阅读档案”四个字，内容在第 2 页）
             return h;
         }
         TextView h = Ui.text(c, s, Ui.T_SUB, true);   // 经典风格的小节标题统一 18（以前各页传 15 / 16 / 20 / 22）
+        h.setTag("grouphead");
         h.setPadding(0, dp(c, 10), 0, dp(c, 4));
         return h;
     }
@@ -1305,6 +1491,26 @@ final class Blocks {
         int st = stroke(ctx);
         float ph = dp(ctx, 28), pw = Math.min(w, dp(ctx, 52));
         float l = w - pw, t = (h - ph) / 2f, r = w, b = t + ph, rad = ph / 2f;
+        if (hardShadow(ctx)) {
+            int il = Math.round(l), it = Math.round(t), ir = Math.round(r), ib = Math.round(b);
+            p.setAntiAlias(false);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(Color.BLACK);
+            if (on) {
+                c.drawRect(il, it, ir, ib, p);
+            } else {
+                c.drawRect(il, it, ir, it + st, p);
+                c.drawRect(il, ib - st, ir, ib, p);
+                c.drawRect(il, it, il + st, ib, p);
+                c.drawRect(ir - st, it, ir, ib, p);
+            }
+            int pad = dp(ctx, 4) + st, ks = Math.max(dp(ctx, 10), Math.round(ph) - pad * 2);
+            int kl = on ? (ir - pad - ks) : (il + pad);
+            int kt = it + (Math.round(ph) - ks) / 2;
+            p.setColor(on ? Color.WHITE : Color.BLACK);
+            c.drawRect(kl, kt, kl + ks, kt + ks, p);
+            return;
+        }
         p.setAntiAlias(true);
         p.setColor(Color.BLACK);
         android.graphics.RectF rf = new android.graphics.RectF(l + st / 2f, t + st / 2f, r - st / 2f, b - st / 2f);
@@ -1343,7 +1549,7 @@ final class Blocks {
         private int index;
         private final TextView value;
         private Listener listener;
-        private boolean wrap;
+        private boolean wrap, stopEnds;
 
         Stepper(Context c, String[] labels, int index, Listener l) {
             super(c);
@@ -1352,17 +1558,16 @@ final class Blocks {
             listener = l;
             setOrientation(HORIZONTAL);
             setGravity(Gravity.CENTER_VERTICAL);
-            int h = dp(c, 44);
-            // 一整个细框胶囊“‹ │ 值 │ ›”：以前中间的值是 136dp 宽的实心黑块，设置页一排下来全是大黑块（墨水屏上又重又容易留残影）
+            int h = dp(c, 40);
+            // 一整个细框胶囊“‹ │ 值 │ ›”：紧凑宽度 + 单行省略，防止长选项折行撑歪行高
             setBackground(plain(c));
-            addView(arrow(c, Icons.Kind.BACK, -1), new LinearLayout.LayoutParams(dp(c, 44), h));
-            addView(sepLine(c), new LinearLayout.LayoutParams(hairline(c), dp(c, 24)));
-            value = Ui.text(c, labels[this.index], 15, true);
+            addView(arrow(c, Icons.Kind.BACK, -1), new LinearLayout.LayoutParams(dp(c, 38), h));
+            addView(sepLine(c), new LinearLayout.LayoutParams(hairline(c), dp(c, 20)));
+            value = Ui.text(c, labels[this.index], 14, true);
             value.setGravity(Gravity.CENTER);
-            value.setSingleLine(false);
-            value.setMaxLines(2);
+            value.setSingleLine(true);
             value.setMinHeight(h);
-            value.setPadding(dp(c, 4), dp(c, 2), dp(c, 4), dp(c, 2));
+            value.setPadding(dp(c, 6), dp(c, 2), dp(c, 6), dp(c, 2));
             value.setEllipsize(TextUtils.TruncateAt.END);
             value.setTextColor(Color.BLACK);
             value.setClickable(true);
@@ -1379,14 +1584,23 @@ final class Blocks {
                 }
             } });
             Blocks.fast(value);
-            LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(dp(c, 136), ViewGroup.LayoutParams.WRAP_CONTENT);
+            LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(dp(c, 120), ViewGroup.LayoutParams.WRAP_CONTENT);
             addView(value, vp);
-            addView(sepLine(c), new LinearLayout.LayoutParams(hairline(c), dp(c, 24)));
-            addView(arrow(c, Icons.Kind.CHEV_R, 1), new LinearLayout.LayoutParams(dp(c, 44), h));
+            addView(sepLine(c), new LinearLayout.LayoutParams(hairline(c), dp(c, 20)));
+            addView(arrow(c, Icons.Kind.CHEV_R, 1), new LinearLayout.LayoutParams(dp(c, 38), h));
+        }
+
+        /** 只改显示到第 i 档，不通知监听（别处已经把设置改了，或者这次改动被拒绝要退回去时用）。 */
+        void show(int i) {
+            index = Math.max(0, Math.min(labels.length - 1, i));
+            value.setText(L.t(labels[index]));
         }
 
         /** 走到头以后从另一头接着（选项不分大小时用，比如字体、开关类）。 */
         Stepper wrap() { wrap = true; return this; }
+
+        /** 走到头就停住，不从另一头接着（字号这种有大小顺序的：调到最大时多按一下，字会突然变成最小）。 */
+        Stepper stopAtEnds() { stopEnds = true; return this; }
 
         /** 点中间的值：给“字体”这种选项多的打开一张选择表。 */
         Stepper onValueTap(View.OnClickListener l) { value.setClickable(true); value.setOnClickListener(l); Blocks.fast(value); return this; }
@@ -1403,7 +1617,7 @@ final class Blocks {
             f.addView(new Icons.IconView(c, k), new FrameLayout.LayoutParams(dp(c, 16), dp(c, 16), Gravity.CENTER));
             f.setClickable(true);
             f.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { step(dir); } });
-            Blocks.fast(f);
+            Blocks.fast(f, true);
             return f;
         }
 
@@ -1420,6 +1634,7 @@ final class Blocks {
 
         void step(int dir) {
             int n = index + dir;
+            if (stopEnds && (n < 0 || n >= labels.length)) return;
             // 走到头接着从另一头开始（#218：选项多的时候不用一路点回去）
             n = (n + labels.length) % labels.length;
             if (n < 0 || n >= labels.length || n == index) return;
@@ -1479,18 +1694,30 @@ final class Blocks {
         }
 
         @Override protected void onDraw(Canvas c) {
-            // 2026-12 重建：一条细框圆角轨道 + 黑色填充（以前一排 24 个小方块，像一堵墙）。点哪里到哪里的逻辑不变（按格子换算）
+            // 2026-12 重建：线框方格用圆角轨道 + 黑色填充；硬块阴影用直角纯黑轨道 + 实心填充（零抗锯齿残影）
             int w = getWidth() - labelW(), h = getHeight();
             int th = dp(getContext(), 14), st = stroke(getContext());
             float top = (h - th) / 2f, rad = th / 2f;
             int filled = Math.round(level * blocks / (float) max);
             float fx = w * filled / (float) blocks;
-            p.setAntiAlias(true);
-            p.setColor(Color.BLACK);
-            if (fx > 0) { p.setStyle(Paint.Style.FILL); c.drawRoundRect(new android.graphics.RectF(0, top, Math.max(th, fx), top + th), rad, rad, p); }
-            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(st);
-            c.drawRoundRect(new android.graphics.RectF(st / 2f, top + st / 2f, w - st / 2f, top + th - st / 2f), rad, rad, p);
-            p.setAntiAlias(false);
+            if (hardShadow(getContext())) {
+                int it = Math.round(top), ib = it + th, ifx = Math.round(fx);
+                p.setAntiAlias(false);
+                p.setColor(Color.BLACK);
+                p.setStyle(Paint.Style.FILL);
+                if (ifx > 0) c.drawRect(0, it, Math.min(w, Math.max(st * 2, ifx)), ib, p);
+                c.drawRect(0, it, w, it + st, p);
+                c.drawRect(0, ib - st, w, ib, p);
+                c.drawRect(0, it, st, ib, p);
+                c.drawRect(w - st, it, w, ib, p);
+            } else {
+                p.setAntiAlias(true);
+                p.setColor(Color.BLACK);
+                if (fx > 0) { p.setStyle(Paint.Style.FILL); c.drawRoundRect(new android.graphics.RectF(0, top, Math.max(th, fx), top + th), rad, rad, p); }
+                p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(st);
+                c.drawRoundRect(new android.graphics.RectF(st / 2f, top + st / 2f, w - st / 2f, top + th - st / 2f), rad, rad, p);
+                p.setAntiAlias(false);
+            }
             if (labelMode != 0) {
                 p.setStyle(Paint.Style.FILL);
                 String s = labelMode == 2 ? String.valueOf(level) : ((level * 100 / max) + "%");
@@ -1585,13 +1812,24 @@ final class Blocks {
         }
     }
 
-    /** 分段条里选中的那格：离外框内缩 3dp 的黑色圆角块（像 iOS 的分段控件），不再整格涂满到边。 */
+    /** 分段条里选中的那格：线框方格为内缩 3dp 黑色圆角块；硬块阴影为内缩纯黑直角块（零抗锯齿）。 */
     static final class Knob extends android.graphics.drawable.Drawable {
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final int in, rad;
-        Knob(Context c) { in = dp(c, 3); rad = 0; p.setColor(Color.BLACK); }
+        private final Context ctx;
+        private final int in;
+        Knob(Context c) {
+            ctx = c.getApplicationContext() != null ? c.getApplicationContext() : c;
+            in = dp(c, 3);
+            p.setColor(Color.BLACK);
+        }
         @Override public void draw(Canvas c) {
             android.graphics.Rect b = getBounds();
+            if (hardShadow(ctx)) {
+                p.setAntiAlias(false);
+                c.drawRect(b.left + in, b.top + in, b.right - in, b.bottom - in, p);
+                return;
+            }
+            p.setAntiAlias(true);
             float r = (b.height() - 2f * in) / 2f;   // 胶囊形，和外框一样
             c.drawRoundRect(new android.graphics.RectF(b.left + in, b.top + in, b.right - in, b.bottom - in), r, r, p);
         }
@@ -1611,17 +1849,19 @@ final class Blocks {
             listener = l;
             setOrientation(HORIZONTAL);
             setBackground(new Frame(c, hairline(c), false).pill(c));   // 外框细线胶囊，里面的黑胶囊表示选中
-            int st = stroke(c);
-            setPadding(st, st, st, st);
+            int pad = hairline(c);
+            setPadding(pad, pad, pad, pad);
             cells = new TextView[labels.length];
-            float textSp = labels.length >= 4 ? 14 : 15;
-            int barH = dp(c, 46);
+            int maxLen = 0;
+            for (String lb : labels) if (lb != null && lb.length() > maxLen) maxLen = lb.length();
+            float textSp = (labels.length >= 5 || (labels.length >= 4 && maxLen >= 4)) ? 13 : (labels.length >= 4 ? 14 : 15);
+            int barH = dp(c, 40);
             for (int i = 0; i < labels.length; i++) {
                 final int idx = i;
                 TextView t = Ui.text(c, labels[i], textSp, true);
                 t.setGravity(Gravity.CENTER);
-                t.setSingleLine(false);
-                t.setMaxLines(2);
+                t.setSingleLine(true);
+                t.setEllipsize(TextUtils.TruncateAt.END);
                 t.setPadding(dp(c, 4), dp(c, 2), dp(c, 4), dp(c, 2));
                 t.setClickable(true);
                 t.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { if (idx != selected) { select(idx); if (l != null) l.onPick(idx); } } });
@@ -1655,11 +1895,9 @@ final class Blocks {
          * 页面导航（文件页的“最近 / 书籍 / 图片 / 笔记”）用；设置里的选项仍是胶囊分段条。
          */
         /**
-         * 第十二轮：设置页的选项用“去掉外框”的分段——只有选中的那一档是一颗黑胶囊，其余是普通的字。
-         * 一页好几排时不再是好几条长长的空心胶囊叠在一起；点按区域不变（每档仍是等宽的一格）。
+         * 设置页选项胶囊：保留清晰的细黑线胶囊外框与内缩纯黑选中块，避免无框时选项文字漂浮、边界不清。
          */
         SegBar chips() {
-            setBackground(null);
             return this;
         }
 

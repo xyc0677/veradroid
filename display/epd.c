@@ -15,11 +15,17 @@
  *                             from the picture it announced before: only those rows are converted and compared
  *     D x y w h [A|F|D|G|R]   same, but the caller names the damaged rectangle (no diff)
  *     REDRAW                  redraw the whole buffer (no flash), page 0 or the last page posted
+ *     FULL [T|U]              整屏闪刷（GC16 FULL）最新一帧。T = 用户双指轻点（宿主 action.sh 的 clear 手势），U = 别的手势
+ *                             绑的“整屏刷新”；带 T / U 时先把之前 3 秒的帧通知 / 刷新 / 对账 / 碰撞记录（S23 环形缓冲）、
+ *                             当时的状态和一次 VERIFY 写进日志再刷（用户手动修复时留现场），STATS 计 twofinger= / userfull=
  *     NOFLIP <ms>             for <ms>, large changes are not page turns for the KFB_FLASH count (VeraIME: keyboard coming up)
  *     SETTLE2 <ms>            first settle window (adaptive settle, 40; 0 = always KFB_SETTLE), see settle_first
  *     TEARLOCK <0|1>          1 (default): take fb.lock while a page is converted (see fb.lock below); 0 = old behaviour,
  *                             reads that overlapped a write are still counted (test / A-B)
  *     TEARDUMP <n>            write the next <n> torn reads as /tmp/vd-tear-<k>.pgm (panel orientation, test)
+ *     TORNFIX <0|1>           1（默认）：读到撕裂帧（fb.lock 等超时 / 锁关着 / TEARCHECK）后对同一区域重读一次：
+ *                             每 100 ms 看一次写方画完没有（fb.lock / 帧计数），最多等 1 秒，然后把和面板不同的部分
+ *                             补刷（#422 #423，只补一次）；0 = 只记日志（旧行为）
  *     TEARCHECK <0|1>         also count a read as torn when the page's rows changed while they were read (hashes before
  *                             and after; works without hwcomposer.kindle, costs two passes over the rows: test only)
  *     SCROLLDU <ms>           burst fast mode: DU while large frames keep coming, 16-gray pass <ms> after (0 = off)
@@ -27,9 +33,13 @@
  *     FLIPGAP <ms>            large frames closer together than this are one page flip for the KFB_FLASH count (600; 0 = every
  *                             large frame counts, the old behaviour)
  *     TOL <0|1>               tolerant change detection for the page-flip count / animation (see row_sig), default 1
- *     SET <gamma> <dither> <flash_every> <invert> [mode] [settle] [lightf] [darken]
- *                             display settings; lightf 0..3 / darken 0|1 (light-colour filter, see build_lut) are
- *                             optional: a sender that leaves them out (older host scripts) turns both off
+ *     SET <gamma> <dither> <flash_every> <invert> [mode] [settle] [lightf] [darken] [bleach]
+ *                             display settings; lightf 0..3 / darken 0..3 / bleach 0..3 (see build_lut) are
+ *                             optional: a sender that leaves lightf/darken out turns them off; omitting bleach keeps its current value
+ *     DARKEN <0..3>           live LUT dark-enhance level (0=off, 1=light, 2=medium, 3=strong): deepens mid/dark gray text
+ *                             smoothly without darkening light backgrounds; rebuilds LUT and redraws at once
+ *     BLEACH <0..3>           live LUT background-bleach level (0=off, 1=light, 2=medium, 3=strong): smoothly bleaches
+ *                             light gray/tinted backgrounds to pure white 255 while protecting dark text (skipped in dark/invert mode)
  *     ROT <deg>               change the rotation live, only within the same logical size (0 <-> 180, 90 <-> 270);
  *                             full flashing redraw
  *     PACE <0|1>              1: a frame that mostly lands on a part of the panel that is still refreshing is kept back
@@ -67,7 +77,8 @@
  *     SCROLLSTYLE <1|2>       1 as above; 2 nothing is drawn while the finger drags, the newest picture goes out once (REAGL)
  *                             180 ms after the frames stop (at most 1200 ms after the lift)
  *     GCN <n>                 a full flash (once the picture is still) after <n> refreshes that are not page turns and cover
- *                             >= 3 % of the screen, so UI-heavy apps also lose their ghosts (0 = off)
+ *                             >= 3 % of the screen, so UI-heavy apps also lose their ghosts (0 = off). Below 20 (what the
+ *                             smoothness levels switch on by themselves) it never flashes: see GCN_SOFT_MAX (#661)
  *     NEWWIN                  the app in front changed (host appprof, KFB_NEWWIN=1): the first large frame in the next 3 s
  *                             goes out as a full flashing GC16
  *     MONO <level>            DU refreshes are thresholded to pure black / white at <level> (1..254; 0 = off) with no dithering
@@ -86,7 +97,21 @@
  *     FLIPINPUT <ms>          only large changes within <ms> of an input event count as page turns for KFB_FLASH (1000; 0 = every
  *                             one counts): an animated screen or an ad that changes by itself no longer brings the flash
  *     FLIPCOUNT <0|1>         0 = no page counting at all (the host sends it while the home screen is in front)
+ *     TURNPACE <0|1>          1 (default, MTK): a page turn that lands while the previous page turn is still on the panel waits
+ *                             for it (newest page wins) instead of queueing behind it in the driver; 0 = old behaviour
+ *     FLASHNOW <0|1>          1 (default): when the app's page turns are one frame each (learned), the KFB_FLASH page flashes
+ *                             at once instead of waiting 180 ms for the picture to settle; 0 = always wait (old behaviour)
  *     STATS                   log the refresh counters
+ *     REAGLCOLL <0|1>         S31：4.1 内核的 i.MX EPDC v2 驱动上（自动判断），REAGL 发出去时和还在刷的区域有重叠就改用 GL16
+ *                             （这种驱动遇到碰撞会把整次 REAGL 丢掉，见 g_reagl_coll）；0 = 关（旧行为）
+ *     RECONCILE <0|1>         S17 静默对账（默认 1）：屏幕安静约 0.5 秒后把最新一帧和显示桥记的屏上内容比一次，有差异只补刷
+ *                             差异区域（不闪）；0 = 关（旧行为）
+ *     COLLFIX <0|1>           S20 碰撞补发（默认 1，i.MX）：大块刷新和还在刷的区域重叠时，等那块刷完把重叠区域按屏上内容补发
+ *                             一次 REAGL（不闪）；0 = 关（旧行为）。S23c：还在刷的大块质量波形刷新被 16 灰阶新刷新整个盖住时不补（换页）；DU / 小块照旧补
+ *     DIMFRAME <0|1>          #541 整屏被半透明遮罩盖成中灰的帧原样显示，不加对比度 / 加黑（默认 1）
+ *     DARKFLASH <0|1> [pct]   S25 一大块深色变浅时，这一块用 GC16 FULL 发一次（默认 1，i.MX；pct = 深变浅像素占这块区域的百分比，默认 35）
+ *     CLOSEFIX <0|1>          S23 回到前一屏补刷（默认 1，i.MX）：对账 0 差异，但最近 2 秒内大块变化把屏幕换回了前几屏之一
+ *                             （关掉“想法”/“注”这类二级页面、返回）时，按显示桥记的屏上内容整屏补发一次 REAGL（不闪）；0 = 关
  *     QUIT
  * NEVER send EPDC_FLAG_SCRLL_START/MID/END (0x60/0x20/0x40) to hwtcon_v2: on a real PW6 one START + MID + END sequence
  * left the driver's dispatch thread stuck for good (every later update timed out after 5 s, only a reboot cleared it). Nothing in this file sets flags other than SKIP_CFA / dithering / swipe.
@@ -98,7 +123,7 @@
  *     veradroid-epd run  <shm> <fifo> <ctl> [--w 1272] [--h 1696] [--contrast 1.3] [--dither 3]
  *                        [--anim-mode 0..6] [--anim-dir 0..3] [--anim-steps 12] [--anim-min 60] [--swipe 0|1] [--rotate 0|90|180|270]
  *                        [--vw <visible width>] [--pwrdown <ms>] [--skip-cfa 0|1] [--pace 0|1] [--clean <ms>]
- *                        [--lightf 0..3] [--darken 0|1]
+ *                        [--lightf 0..3] [--darken 0..3] [--bleach 0..3]
  *
  * Waveforms (checked against Amazon's GPL kernel sources):
  *   MediaTek hwtcon (PW5/KT5/KT6/Scribe/PW6/Colorsoft, drivers/misc/mediatek/hwtcon_v2):
@@ -133,6 +158,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <math.h>
 #include <pthread.h>
 #include <sched.h>
@@ -148,10 +174,12 @@
 #include <sys/mman.h>
 #include <sys/select.h>
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "fbink.h"
+#include "epd_lut.h"
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
 #endif
@@ -174,9 +202,16 @@ static const uint8_t *fb2map = NULL;
 static char fb2path[600];
 #define PAGE_Y8 3
 static int g_y8 = 0;               /* --y8 1: Y8 (1B/px) zero-copy direct path from hwcomposer (forced off on color panels) */
-static const char *g_stylus_dev = NULL; /* --stylus /dev/input/eventN: Wacom EMR direct ink overlay (KS3/KSC) */
+static const char *g_stylus_dev = NULL; /* --stylus /dev/input/eventN: Wacom EMR direct ink overlay (KS/KS3/KSC) */
 static int g_stylus_ink = 1;            /* --stylus-ink 0|1 / FIFO STYLUS 0|1 */
 static int g_stylus_active = 0;         /* 1 while pen is actively dragging ink on screen */
+static int g_stylus_mode = 0;           /* 0=fountain(pressure) 1=suppress(eraser/lasso/highlighter/color) 2=ballpoint(fixed) */
+static int g_stylus_fixed_r = 2;        /* ballpoint radius when g_stylus_mode==2 */
+static int g_stylus_clip_on = 0;        /* 1 when STYLUS_RECT restricts direct ink to canvas area */
+static int g_stylus_cx0 = 0, g_stylus_cy0 = 0, g_stylus_cx1 = 0, g_stylus_cy1 = 0;
+static int g_stylus_ink_dirty = 0;      /* 1 when direct ink wrote to prev_y8 without an SF repaint */
+static long long g_stylus_active_since = 0; /* timestamp when g_stylus_active became 1 (anti-hang cap) */
+#define STYLUS_HOLD_MAX_MS 3000         /* max ms a held SF frame may wait on g_stylus_active */
 static const uint8_t *fby8map = NULL;
 static char fby8path[600];
 
@@ -262,6 +297,43 @@ static void runlock_early(void)
         __sync_bool_compare_and_swap(&g_lk[LK_STATE], LOCK_READER, LOCK_FREE);
     }
 }
+/* 撕裂补刷（#422 #423，KPW4 Mini：看完微信读书“想法”返回，屏上还是“想法”列表，只右上角刷了一小块）：读页时
+   fb.lock 等超时（或锁关着 / TEARCHECK 发现行在读的时候变了），读到的是画到一半的一帧。以前只记一笔“torn read”，
+   画出去的就是半帧；而写的一方画完这一帧后不一定再发一次“P”（应用画完就停了），剩下那半帧永远不上屏。
+   现在记下这次读的行和页，TORN_RETRY_MS 后对同一区域重读、按平常的增量逻辑比对补刷（和面板一样就什么都不画）。
+   读到半帧多半是应用画一帧超过 LOCK_WAIT_MS：到点时写方还拿着 fb.lock、或帧计数（LK_WSEQ）还在变，就再等
+   TORN_RETRY_MS，最多等到撕裂后 TORN_WAIT_MAX_MS；画完再读，等到上限也照当前内容补刷一次。
+   只补一次：补刷那次读又撕裂了也不再排第二次（防止循环）。TORNFIX 0 关掉（退回只记日志）。 */
+#define TORN_RETRY_MS 100
+#define TORN_WAIT_MAX_MS 1000
+static int g_tornfix = 1;
+static int lk_torn = 0;                 /* 上一次 runlock() 记了撕裂 */
+static int tr_page = -1, tr_y0 = 0, tr_y1 = 0, tr_in = 0, tr_waits = 0;
+static uint32_t tr_seq = 0;             /* 上次看时的 LK_WSEQ：变了说明写方还在出帧 */
+static long long tr_at = 0, tr_t0 = 0;
+static unsigned long n_tornfix = 0, n_tornfix_drawn = 0;
+static void torn_retry_arm(int page, int y0, int y1)
+{
+    if (!g_tornfix || y1 <= y0) return;
+    if (tr_in) { fprintf(stderr, "[%lld] epd: torn read: the re-read was torn too, no further retry\n", now_ms()); return; }
+    if (tr_page >= 0) {                  /* 已经排了一次：合并行范围，还是一次 */
+        if (y0 < tr_y0) tr_y0 = y0;
+        if (y1 > tr_y1) tr_y1 = y1;
+        tr_page = page;
+        return;
+    }
+    tr_page = page; tr_y0 = y0; tr_y1 = y1; tr_t0 = now_ms(); tr_at = tr_t0 + TORN_RETRY_MS; tr_waits = 0;
+    tr_seq = g_lk ? g_lk[LK_WSEQ] : 0;
+}
+/* 补刷到点时写方是不是还在画：拿着 fb.lock，或从上次看到现在又出过帧（LK_WSEQ 变了）。没有 fb.lock 就不知道，当画完了 */
+static int torn_writer_busy(void)
+{
+    if (!g_lk) return 0;
+    uint32_t sq = g_lk[LK_WSEQ];
+    int busy = g_lk[LK_STATE] == LOCK_WRITER || sq != tr_seq;
+    tr_seq = sq;
+    return busy;
+}
 /* after reading: give the word back; a read that overlapped a write (lock off / timed out) is counted */
 static void runlock(int changed)
 {
@@ -272,6 +344,7 @@ static void runlock(int changed)
         __sync_bool_compare_and_swap(&g_lk[LK_STATE], LOCK_READER, LOCK_FREE);
     } else if (g_lk && !lk_early && (lk_w0 || g_lk[LK_WSEQ] != lk_s0 || g_lk[LK_STATE] == LOCK_WRITER)) torn |= 2;
     lk_early = 0;
+    lk_torn = torn != 0;
     if (torn) {
         n_torn++;
         if (g_lk) g_lk[LK_TORN]++;
@@ -280,6 +353,96 @@ static void runlock(int changed)
                 !g_lk ? "none" : !g_tearlock ? "off" : held ? "held" : "timed out", n_torn);
         if (g_teardump > 0) { g_teardump--; tear_dump(); }
     }
+}
+/* S17 静默对账（#422 #423 #438 #439，KPW4 Mini：看完微信读书“想法”/“注”返回，约 3–5 次有一次整屏或一块没刷新，
+   双指整屏刷新能恢复 = 共享内存里的新画面是对的，只是没上屏）。0.4.90 的撕裂补刷没对上：用户新日志“读到半帧”0 次。
+   不管通知是怎么丢的：屏幕安静 RC_QUIET_MS（没有新帧、没有触摸、面板上没有在刷的）以后，把最新一帧整页转换一次，
+   和 prev_y8（显示桥自己记的屏上内容）比；有差异就只补刷差异区域（REAGL，不闪；反色 / 暗页由 set_wfm 降成 GL16 局部），
+   记一行日志（区域、像素差、距上次帧多久、最后一次通知的行和处理方式）。每次安静只对一次，补刷本身不再触发对账；
+   两次对账至少隔 RC_GAP_MS。屏保（ctl/sleep）、FREEZE、启动保持、有被扣着的帧、手势角标在屏上、笔迹在画时不做。
+   省电：比对按行做 128 位哈希缓存：上次核对过、源行哈希没变、prev_y8 这一行也没被改过（rc_touch）的行只算哈希不转换。
+   RECONCILE 0 关掉。 */
+#define RC_QUIET_MS 500
+#define RC_GAP_MS 1000
+static int g_reconcile = 1;
+static int rc_pending = 0, rc_tries = 0, rc_in = 0, rc_inp = 0;
+static long long rc_act = 0, rc_last_run = -100000, rc_at = 0;   /* 最后一次动静（帧 / 刷新 / 触摸）、上次对账、重试时间 */
+static unsigned long n_rc = 0, n_rc_fix = 0, n_rc_px = 0, n_coll_big = 0;
+static long long rc_us_max = 0, rc_us_sum = 0;
+static uint64_t *rc_h = NULL;          /* 每行源数据的哈希（两个 64 位），rc_g[y] == rc_gen 时有效 */
+static uint32_t *rc_g = NULL, rc_gen = 1;
+static uint8_t *rc_buf = NULL, *rc_cv = NULL;
+static char rc_scene[80] = "start", rc_rows[40] = "-";
+/* S20 碰撞补发（#422，KPW4 Mini 0.4.91 日志：对账 82 次 0 次补刷 = 显示桥记的屏上内容是对的，但有 9 次 collision，最后一次
+   在用户双指整屏刷新前 4 秒）：i.MX EPDC 遇到和还在刷的区域重叠的大块刷新时，重叠部分没更新，而显示桥以为已经上屏，
+   对账也就看不出来。现在大块刷新发出去时（和 S17 collision 日志同一判断）记下重叠区域；等这块上的刷新都做完
+   （等待线程的完成 / i.MX 估计，busy_overlap 为 0），把这块按显示桥记的屏上内容补发一次 REAGL（FULL：每个像素都驱动，
+   不闪；4 灰阶面板 GL16 FULL；反色 / 暗页由 set_wfm 降成 GL16 局部）。只补一次：补发本身不再记碰撞、不武装对账；
+   补发前又来了一次不碰撞的 FULL 大刷新整个盖住这块，就不用补了。FIFO 命令 COLLFIX 0 关掉，STATS 有 collfix 行。 */
+static int g_collfix = 1;
+static int cf_valid = 0, cf_x0, cf_y0, cf_x1, cf_y1, cf_wfm = 0, cf_gc16 = 0;
+static long long cf_t = 0;
+static unsigned long n_cf = 0, n_cf_gc16 = 0, n_cf_px = 0, n_cf_sup = 0, n_cf_merge = 0, n_cf_cov = 0;   /* n_cf_cov：S23b 整个盖住、不补的碰撞 */
+/* S23 现场记录（#422 #446 #451 #452，同一台 KPW4 Mini 0.4.93：关掉“想法”/“注”后阅读页一部分不刷新，双指整屏刷新能恢复；
+   S17 对账、S20 碰撞补发都在正常工作，原因仍不明）：最近的帧通知 / 刷新 / 对账 / 碰撞 / 触摸 / 几条命令记进一个固定大小的
+   环形缓冲（EV_N 条，每条一次 clock_gettime + 几个整数，不分配内存、不写日志）。宿主发 FULL T（双指轻点）/ FULL U（别的手势
+   绑的整屏刷新）时，把之前 EV_WIN_MS 毫秒的记录、当时的状态和一次 VERIFY（最新一帧和显示桥记的屏上内容比）写进 epd 日志，
+   下次用户手动修复时就有现场：VERIFY 一样 = 显示桥以为已经上屏（面板 / 驱动没执行），不一样 = 显示桥漏了这一帧。 */
+#define EV_N 512
+#define EV_WIN_MS 3000
+#define EV_DUMP_MAX 240
+struct ev { long long t; const char *s; int x, y, w, h, v; char k; };
+static struct ev ev_ring[EV_N];
+static unsigned ev_n = 0;                /* 一共记过多少条（下标 ev_n % EV_N） */
+static unsigned long n_twofinger = 0, n_userfull = 0;
+static void ev_add(char k, int x, int y, int w, int h, int v, const char *s)
+{
+    struct ev *e = &ev_ring[ev_n % EV_N];
+    e->t = now_ms(); e->k = k; e->x = x; e->y = y; e->w = w; e->h = h; e->v = v; e->s = s;
+    ev_n++;
+}
+/* S23 回到前一屏补刷（CLOSEFIX，默认 1，只在 i.MX 上）。显示桥认不出“二级页面关了”：宿主只在换了前台应用（包名）时发
+   NEWWIN，微信读书的“想法”/“注”关掉还是同一个应用；帧通知（P / Y）只带页号和行，没有窗口 / 图层信息。退而求其次：
+   每次静默对账时按行哈希（64 位）记下显示桥认为的屏上内容，保留最近 CZ_N 个“屏”（和上一屏相比 >= 1/4 的行变了才算新的一屏，
+   小变化只更新当前这一屏）。对账 0 差异、而这一次的大变化把屏幕换回了前几屏之一（变了、有内容的行 >= 80% 和那一屏一样，且至少 1/10 屏高：关掉
+   二级页面 / 返回），并且最近 CZ_WIN_MS 内确实有过一次 >= 1/3 屏的非翻页正常刷新（排除 DIR 2/3/12/13 触发的正常往返翻页，
+   #519/#522）、离上次补发至少 CZ_GAP_MS（S23b：模拟器上微信读书登录页中间一块在两种画面之间来回换，每次都被当成“回到前一屏”补了整屏），
+   就把显示桥记的屏上内容补发一次局部无闪 REAGL（M_REAGL_PART：WFM_REAGL + UPDATE_MODE_PARTIAL，full=0 / flash=0；
+   避免老 i.MX6 上 UPDATE_MODE_FULL 导致物理白屏闪一下，#516/#519/#522；4 灰阶面板 GL16 PARTIAL；反色 / 暗页降成 GL16 局部）。
+   只补一次：补发不武装对账，补完这一屏就是当前屏。 */
+#define CZ_N 4
+#define CZ_WIN_MS 2000
+#define CZ_GAP_MS 3500
+static int g_closefix = 1;
+static uint64_t *cz_cur = NULL, *cz_scr = NULL;   /* 当前屏上每行的哈希 / 最近 CZ_N 屏 */
+static uint8_t *cz_dirty = NULL;                  /* prev_y8 这一行改过，cz_cur 要重算 */
+static uint8_t *cz_uni = NULL;                    /* 这一行整行一个颜色（空白 / 实心）：认不出是哪一屏，不算 */
+static int cz_nscr = 0, cz_base = 0;
+static long long cz_big_t = -100000;              /* 最近一次 >= 1/3 屏的正常刷新 */
+static int cz_big_turn = 0;                       /* 最近一次 >= 1/3 屏刷新是正常翻页（DIR 2/3/12/13 + frame_big）：往回翻页不补 */
+static int cz_page_push = 0;                      /* S23d：正在推的是“整页变化交给翻页动画”那条分支的一帧（见 cz_is_turn） */
+static long long cz_turn_t = 0;                   /* 最近一次横向翻页/两侧点按/翻页键时间（不被动画清零；NOFLIP/SCROLL 清零） */
+static long long cz_fix_t = -100000;              /* 上次补发 */
+static unsigned long n_cz = 0, n_cz_ret = 0;
+static void rc_touch(int y0, int y1)    /* prev_y8 的这些行改了：缓存作废 */
+{
+    if (y0 < 0) y0 = 0;
+    if (y1 > H) y1 = H;
+    if (y1 <= y0) return;
+    if (rc_g) for (int y = y0; y < y1; y++) rc_g[y] = 0;
+    if (cz_dirty) memset(cz_dirty + y0, 1, (size_t)(y1 - y0));
+}
+static void rc_note(const char *s)      /* s 都是字符串常量：环形缓冲只存指针 */
+{
+    snprintf(rc_scene, sizeof(rc_scene), "%s", s);
+    if (ev_n) { const struct ev *e = &ev_ring[(ev_n - 1) % EV_N]; if (e->k == 'N' && e->s == s) return; }
+    ev_add('N', 0, 0, 0, 0, 0, s);
+}
+static void rc_arm(long long t)
+{
+    if (rc_in) return;                 /* 对账自己的补刷不算动静（不循环） */
+    rc_pending = 1; rc_tries = 0; rc_at = 0;
+    if (t > rc_act) rc_act = t;
 }
 static int fby8_ok(void)
 {
@@ -323,8 +486,9 @@ static const uint8_t *page_base(const uint8_t *shm, int page)
 static double g_gamma = 1.3;
 static int g_invert = 0;      /* 1: invert the picture (white on black) */
 static int g_dark_frame = 0;  /* 1 when g_invert == 0 and current frame is dark-majority (>60% luma < 64) */
-static int g_lightf = 0;      /* 浅色过滤 0 off, 1 weak, 2 medium, 3 strong: light pixels become pure white (build_lut) */
-static int g_darken = 0;      /* 深色加深: 1 = darker curve for everything that is not filtered to white */
+static int g_lightf = 0;      /* 浅色过滤 0 off, 1 weak, 2 medium, 3 strong: light pixels become pure white (lightf_pass) */
+static int g_darken = 0;      /* 深色增强（文字加黑）0=关, 1=轻度, 2=中度, 3=强力 (build_lut) */
+static int g_bleach = 0;      /* 背景漂白（去底灰）0=关, 1=轻度, 2=中度, 3=强力 (build_lut, skipped in dark/invert mode) */
 static int flash_every = 0;   /* full flashing refresh every N page flips, 0 = never by count */
 static int flip_count = 0;
 /* A "page flip" for the KFB_FLASH count is one burst of large changes, not one frame. Apps with a page-turn animation
@@ -340,6 +504,21 @@ static long long last_big_ms = -100000;
    picture has been still for flash_quiet_ms (at most flash_max_ms after the flip began) and the settled picture flashes. */
 static int flash_quiet_ms = 180, flash_max_ms = 1200;
 static long long flash_t0 = 0;           /* when the flip that reached the count began */
+/* Immediate page-count flash (FLASHNOW <0|1>, default 1; docs/perf-weread-flip.md). The 180 ms wait above is only needed
+   for readers that animate a turn over several frames. WeRead (eink) and most readers draw a turn as ONE frame: waiting
+   was pure delay on every KFB_FLASH-th page (PW6 emulator: the flash page went out ~190 ms later than the others; on a
+   real PW6 that page took 180 ms + GC16 252 ms instead of REAGL 205 ms). So the bridge learns it: a counted page turn
+   that no other large frame followed within flip_gap_ms (before the next input) is a one-frame turn; after
+   FLASHNOW_STREAK of those in a row, the turn that reaches the count is flashed at once, in the same refresh. Any large
+   frame right after a turn (an animation) resets the streak and the old wait is back; so does an app / display change
+   (SET, NEWWIN, FLIPCOUNT). */
+#define FLASHNOW_STREAK 2
+static int flash_now_on = 1;
+static int turn1_streak = 0;             /* counted page turns in a row that were one frame */
+static int turn_watch = 0;               /* 1 = the last counted turn has not been followed by another large frame (yet) */
+static unsigned long n_flash_now = 0;
+static int turn_pace_on = 1;             /* TURNPACE <0|1>, see show_page_rows */
+static unsigned long n_turn_paced = 0;
 /* Adaptive settle (SETTLE2 <ms>, --settle-first): the settle merging used to wait settle_ms (KFB_SETTLE, 40..120) for
    every frame that followed a refresh within 350 ms, so the second change of a quick interaction (the checkbox after the
    ripple, a key after a key) waited 120 ms more. Now, when the frames of the batch name their rows (P n y0 y1, from
@@ -385,6 +564,15 @@ static int scroll_recent(long long t)
     return 0;
 }
 static int gc_every = 0, gc_count = 0;   /* GCN: full flash after this many non-page refreshes (0 = off) */
+/* #661（KT5 “点什么都闪”）：顺滑档 1 / 2 / 4 会自己打开 GCN（15 / 18 / 12），打字时候选栏、输入框每次刷新都超过 3 %，
+   十几秒就攒够一次整屏黑白闪；诊断包里近一半的整屏闪刷前面没有几次大刷新。应用设置里用户能选的是 20 / 30 / 50，
+   所以小于 20 的都是档位自动开的：只数超过 GCN_SOFT_PCT % 的刷新，攒够了只记下来（gc_due），等画面安静、对账完，
+   按显示桥记的屏上内容整屏补一次 REAGL（每个像素都驱动，不闪黑）。用户自己选的次数、对账关掉时照旧闪刷。 */
+#define GCN_SOFT_MAX 19
+#define GCN_SOFT_PCT 15
+static int gc_due = 0;
+static unsigned long n_gcn_soft = 0;
+static int gcn_soft(void);
 static unsigned long n_gcn = 0, n_newwin = 0;
 static long long newwin_until = 0;        /* NEWWIN: the first large frame before this time is a full flash */
 static int launch_just_ended = 0;         /* first frame after LAUNCH ends (when KFB_NEWWIN=0): do not trigger M_FULL via flip_count/GCN */
@@ -479,6 +667,7 @@ static int once_dir = -1, once_steps = 0;
    swipe_ok 2 (KFB_SWIPE=2, the Kindle 2024 / KT6 default): page-turn animation (ANIM, the user's switch) allowed, the
    desktop's SWIPE one-shots (the 1-2 step swipes that hung the KT6 emulator) dropped. */
 static int swipe_ok = 1;
+static int g_soft_swipe = 0;   /* #486: software strip-wipe animation on MTK 4.9 panels whose driver silently ignores EPDC_FLAG_ENABLE_SWIPE (e.g. KT5 MT8110) */
 static volatile int swipe_broken = 0, swipe_recover = 0, swipe_strikes = 0;
 static volatile long long swipe_pause_until = 0;
 #define SWIPE_SLOW_MS 2500
@@ -627,6 +816,58 @@ static int pace = 0;          /* PACE: follow the panel (see the header) */
 static int clean_ms = 0;      /* CLEAN: 16-gray clean-up after fast refreshes, 0 = off */
 static int cl_x0, cl_y0, cl_x1, cl_y1, cl_valid = 0;   /* panel area last drawn with DU and not cleaned yet */
 static long long cl_last = 0;
+/* the separate pieces drawn with DU inside cl_x0..cl_y1 (pieces that touch are merged). The CLEAN pass is GL16 FULL, which
+   drives every pixel of its rectangle, unchanged text included (on a KPW5 the text visibly blinks). Two tiny DU changes far
+   apart -- the status bar clock at the top centre and the reader's own clock at the bottom left, both ticking on the minute --
+   used to make one bounding box over the whole left half of the screen: in the balanced mode the left half blinked every
+   minute or so in WeRead while nobody touched the screen, the right half never (#368 #375 #383). Now the 4% rule counts what
+   was really drawn, and pieces far apart are cleaned one by one. cl_rn < 0: more pieces than fit, use the bounding box. */
+#define CL_MAX 8
+static int cl_r[CL_MAX][4], cl_rn = 0;
+static void cl_add(int x0, int y0, int x1, int y1)
+{
+    if (!cl_valid) { cl_x0 = x0; cl_y0 = y0; cl_x1 = x1; cl_y1 = y1; cl_valid = 1; cl_rn = 0; }
+    else {
+        if (x0 < cl_x0) cl_x0 = x0;
+        if (y0 < cl_y0) cl_y0 = y0;
+        if (x1 > cl_x1) cl_x1 = x1;
+        if (y1 > cl_y1) cl_y1 = y1;
+    }
+    if (cl_rn < 0) return;
+    const int GAP = 32;   /* pieces closer than this are one piece (a line of text drawn in two runs) */
+    for (int k = 0; k < cl_rn; k++) {
+        int *r = cl_r[k];
+        if (x0 <= r[2] + GAP && x1 >= r[0] - GAP && y0 <= r[3] + GAP && y1 >= r[1] - GAP) {
+            if (x0 < r[0]) r[0] = x0;
+            if (y0 < r[1]) r[1] = y0;
+            if (x1 > r[2]) r[2] = x1;
+            if (y1 > r[3]) r[3] = y1;
+            /* the grown piece may now touch another one: fold those into it */
+            for (int j = cl_rn - 1; j >= 0; j--) {
+                int *q = cl_r[j];
+                if (j == k || !(q[0] <= r[2] + GAP && q[2] >= r[0] - GAP && q[1] <= r[3] + GAP && q[3] >= r[1] - GAP)) continue;
+                if (q[0] < r[0]) r[0] = q[0];
+                if (q[1] < r[1]) r[1] = q[1];
+                if (q[2] > r[2]) r[2] = q[2];
+                if (q[3] > r[3]) r[3] = q[3];
+                memcpy(q, cl_r[cl_rn - 1], sizeof(cl_r[0]));
+                cl_rn--;
+                if (k == cl_rn) { k = j; r = cl_r[k]; }   /* our piece was the last one and just moved into slot j */
+            }
+            return;
+        }
+    }
+    if (cl_rn == CL_MAX) { cl_rn = -1; return; }
+    cl_r[cl_rn][0] = x0; cl_r[cl_rn][1] = y0; cl_r[cl_rn][2] = x1; cl_r[cl_rn][3] = y1; cl_rn++;
+}
+/* area really drawn with DU since the last clean (the bounding box when the pieces did not fit) */
+static long cl_drawn(void)
+{
+    if (cl_rn <= 0) return (long)(cl_x1 - cl_x0) * (cl_y1 - cl_y0);
+    long a = 0;
+    for (int k = 0; k < cl_rn; k++) a += (long)(cl_r[k][2] - cl_r[k][0]) * (cl_r[k][3] - cl_r[k][1]);
+    return a;
+}
 static int g_cleaning = 0;
 /* CLEAN <ms> controls 16-gray cleanup after DU updates; never override an explicit CLEAN 0 (e.g. Mini KFB_SMOOTH=1)
    just because ui_mode == 2, otherwise every page turn triggers a full-screen M_REAGL/GL16 flash 320 ms later. */
@@ -649,6 +890,10 @@ static const char *timing_flag = NULL;   /* when this file exists, wait for the 
 static int g_noanim = 0;                 /* set around forced whole-screen redraws: no hardware swipe (show_page_rows) */
 static int g_tlog = 0;                   /* cached once per main-loop turn / FIFO batch */
 static int g_is_mtk = 0;      /* swipe animation is a MediaTek hwtcon feature; i.MX EPDC (PW2/PW3/PW4) has none */
+/* #715（PW5）：夜间（反色 / 应用自己的深色页）硬件滑动会整页黑白黑闪，一直是关掉的，结果夜间翻页没有动画。这时改走软件分条：
+   每条按夜间本来的波形（GL16 PARTIAL，只驱动变了的像素，不闪）发。白天照旧用硬件滑动；KFB_SWIPE=0 的机型夜间也不动画。 */
+static int mtk_night_soft(void) { return g_is_mtk && swipe_ok && (g_invert || g_dark_frame); }
+static int use_soft_swipe(void) { return !g_is_mtk || g_soft_swipe || mtk_night_soft(); }
 static int g_rawmtk = 0;      /* MTK hwtcon panel FBInk does not know (e.g. Scribe with an unknown serial code): FBInk would send
                                   i.MX ioctls (dmesg "HWTCON ERR err cmd", nothing refreshes), so we refresh with the MTK ioctl ourselves */
 static unsigned long n_err = 0;    /* refreshes the driver refused (logged, never silent) */
@@ -715,14 +960,14 @@ static int maybe_animate(FBInkConfig *c, int w, int h, int flash)
     return 1;
 }
 
-/* Software strip-wipe page-turn animation for i.MX EPDC panels (!g_is_mtk).
+/* Software strip-wipe page-turn animation for i.MX EPDC panels (!g_is_mtk) and MTK panels with --swipe soft / --soft-swipe 1 (#486, e.g. KT5 MT8110 4.9.77).
    Splits (x, y, w, h) into N = clamp(anim_steps / 2, 4, 8) non-overlapping strips along the
    rotated sweep axis and pushes each strip with is_flashing = false (no wait_for_complete
    between strips, 18 ms pacing) so i.MX's 16 hardware LUTs are never exhausted and strips
    never collide. Returns: 1 = animated (drawn), 0 = not triggered, <0 = fbink error. */
 static int imx_swipe_draw(const uint8_t *gray_src, int x, int y, int w, int h, FBInkConfig *c, int flash)
 {
-    if (g_is_mtk || flash || anim_mode <= 0) return 0;
+    if (!use_soft_swipe() || flash || anim_mode <= 0) return 0;
     if (vswipe_block()) return 0;   /* #141: a vertical swipe / scroll is never a page turn */
     if (now_ms() < noflip_until) return 0;   /* #244: a middle tap (comments / menu) or the keyboard coming up is not a page turn either */
     if (!turn_recent()) return 0;
@@ -751,20 +996,26 @@ static int imx_swipe_draw(const uint8_t *gray_src, int x, int y, int w, int h, F
     b[n] = axis_len;
     for (int i = 1; i < n; i++) {
         int cut = (axis_len * i) / n;
-        if (horiz) cut &= ~7;
-        if (cut <= b[i - 1]) cut = b[i - 1] + (horiz ? 8 : 1);
+        /* 两个方向都切在 8 的倍数上：4.1 的 EPDC v2 驱动把每块的宽高按 8 对齐放大（mxc_epdc_v2_fb.c 的 ALIGN(…, 8)），上下分条切在
+           别处时相邻两条会叠几行，而 REAGL 碰到还在刷的像素会把整条丢掉（见 g_reagl_coll） */
+        cut &= ~7;
+        if (cut <= b[i - 1]) cut = b[i - 1] + 8;
         if (cut >= axis_len) cut = axis_len - 1;
         b[i] = cut;
     }
 
     FBInkConfig sc = *c;
-    sc.is_flashing = false;
+    /* #642（KPW3 开着翻页动画翻几页就有残影、字粗细不匀）：以前每条都强制 PARTIAL，只驱动值变了的像素，没变的像素上的残影要等到
+       按页数闪刷才清；不开动画时同一屏翻页发的是 REAGL FULL（每个像素都驱动，不闪）。i.MX 上每条跟随整页本来该用的方式
+       （set_wfm / reagl_coll_guard 定好的 c->is_flashing；GC16 的真闪刷不走动画，flash 时前面已经返回）。MTK 的软件分条不变。 */
+    int keep_full = !g_is_mtk && c->is_flashing && (c->wfm_mode == WFM_REAGL || c->wfm_mode == WFM_GL16);
+    sc.is_flashing = keep_full;
     sc.is_animated = false;
-    sc.no_refresh = false;
-    c->is_flashing = false;
+    sc.no_refresh = (g_cfa || g_rawmtk) ? true : false;
+    c->is_flashing = keep_full;
     c->is_animated = true;
 
-    fprintf(stderr, "epd: imx-swipe mode=%d dir=%d strips=%d\n", anim_mode, dir, n);
+    fprintf(stderr, "epd: %s mode=%d dir=%d strips=%d\n", g_is_mtk ? "soft-swipe" : "imx-swipe", anim_mode, dir, n);
 
     static uint8_t *strip_buf = NULL;
     static size_t strip_cap = 0;
@@ -785,10 +1036,12 @@ static int imx_swipe_draw(const uint8_t *gray_src, int x, int y, int w, int h, F
             for (int j = 0; j < h; j++)
                 memcpy(strip_buf + (size_t)j * sw, gray_src + (size_t)j * w + sx, (size_t)sw);
             rc = fbink_print_raw_data(fbfd, strip_buf, sw, h, need, (short)(x + sx), (short)y, &sc);
+            if ((g_cfa || g_rawmtk) && rc >= 0) rc = refresh_cfa(x + sx, y, sw, h, &sc);
         } else {
             int sy = b[idx], sh = b[idx + 1] - b[idx];
             if (sh <= 0) continue;
             rc = fbink_print_raw_data(fbfd, gray_src + (size_t)sy * w, w, sh, (size_t)w * sh, (short)x, (short)(y + sy), &sc);
+            if ((g_cfa || g_rawmtk) && rc >= 0) rc = refresh_cfa(x, y + sy, w, sh, &sc);
         }
         if (rc < 0) return rc;
         if (s + 1 < n) usleep(18000);
@@ -824,6 +1077,13 @@ static uint8_t lf_ct = 255, lf_cd = 255;   /* curve value of the threshold / of 
 static int lut_is_id = 0;             /* 1 when lut[i] == i for all i (skip redundant second-pass LUT in NEON) */
 static int rgba_sig_valid = 0;
 static uint8_t lut_day[256], lut_dark[256];
+/* #541 遮罩帧（DIMFRAME，默认 1；PW6 长佩看段评“黑屏”）：应用弹出浮层时在页面上盖一层半透明黑遮罩，整屏变成均匀的中灰。
+   对比度曲线（gamma 1.6）加“文字加黑”把这层中灰压到接近黑（0x80 -> 约 0x44），浮层内容还没画出来时用户看到的就是黑屏。
+   转换表是逐像素的，分不出“字边缘的灰”和“遮罩的灰”，所以按帧判断：采样里中灰（64..175）超过 55%、亮（>= 176）不到 25%
+   就是遮罩帧，这一帧用原样的表（不加对比度 / 加黑 / 漂白），遮罩还是灰的；中灰降到 45% 以下恢复。整屏照片也会走这里：原样显示。 */
+static int g_dimfix = 1, g_dim_frame = 0;
+static uint8_t lut_idn[256];
+static const uint8_t *lut_pick(void) { return g_dark_frame ? lut_dark : (g_dim_frame && g_dimfix) ? lut_idn : lut_day; }
 
 static void lut_update_id(void)
 {
@@ -835,25 +1095,23 @@ static void lut_update_id(void)
 
 static void build_lut(double gamma)
 {
+    rc_gen++;                          /* S17：换了转换表，对账的行缓存全部作废 */
     if (gamma < 1.0) gamma = 1.0;
     if (gamma > 2.5) gamma = 2.5;
     if (g_lightf < 0 || g_lightf > 3) g_lightf = 0;
-    /* 深色加深: one more power on top of the contrast curve (light grey text #999 -> about #4D at contrast 1.3), capped (see
-       above) */
-    double e = gamma * (g_darken ? 1.8 : 1.0);
-    if (e > DARKEN_MAX_EXP) e = DARKEN_MAX_EXP;
-    for (int i = 0; i < 256; i++) {
-        lut_day[i] = (uint8_t)(pow(i / 255.0, e) * 255.0 + 0.5);
-        lut_dark[i] = (uint8_t)(255.0 - pow((255 - i) / 255.0, e) * 255.0 + 0.5);
-    }
+    g_darken = epd_clamp_level(g_darken);
+    g_bleach = epd_clamp_level(g_bleach);
+    /* Safe dark/invert handling: skip LUT background bleach when inverted (and lut_dark skips it internally) */
+    epd_build_lut_tables(gamma, g_darken, g_invert ? 0 : g_bleach, lut_day, lut_dark);
     int t = lightf_t[g_lightf];
     lf_on = t <= 255;
     if (lf_on) { lf_ct = lut_day[t]; lf_cd = lut_day[t - LIGHTF_EDGE]; }
+    for (int i = 0; i < 256; i++) lut_idn[i] = (uint8_t)i;
     if (g_invert) {
-        g_dark_frame = 0;
+        g_dark_frame = 0; g_dim_frame = 0;
         for (int i = 0; i < 256; i++) lut[i] = (uint8_t)(255 - lut_day[i]);
     } else {
-        memcpy(lut, g_dark_frame ? lut_dark : lut_day, 256);
+        memcpy(lut, lut_pick(), 256);
     }
     lut_update_id();
 }
@@ -863,15 +1121,17 @@ static void build_lut(double gamma)
 static int detect_dark_frame(const uint8_t *shm, int page, int is_y8)
 {
     if (g_invert) {
-        if (g_dark_frame) { g_dark_frame = 0; build_lut(g_gamma); return 1; }
+        if (g_dark_frame || g_dim_frame) { g_dark_frame = 0; g_dim_frame = 0; build_lut(g_gamma); return 1; }
         return 0;
     }
-    long dark = 0, tot = 0;
+    long dark = 0, bright = 0, tot = 0, mid = 0, hi = 0;
     if (is_y8 && fby8map) {
         for (int y = 8; y < LH; y += 16) {
             const uint8_t *r = fby8map + (size_t)y * LW;
             for (int x = 8; x < LW; x += 16) {
                 if (r[x] < 64) dark++;
+                else if (r[x] >= 128) bright++;
+                if (r[x] >= 176) hi++; else if (r[x] >= 64) mid++;
                 tot++;
             }
         }
@@ -883,14 +1143,24 @@ static int detect_dark_frame(const uint8_t *shm, int page, int is_y8)
                 const uint8_t *p = r + (size_t)x * 4;
                 int y8 = (77 * p[0] + 150 * p[1] + 29 * p[2]) >> 8;
                 if (y8 < 64) dark++;
+                else if (y8 >= 128) bright++;
+                if (y8 >= 176) hi++; else if (y8 >= 64) mid++;
                 tot++;
             }
         }
     }
     int is_dark = (tot > 0 && dark * 100 > tot * 60);
-    if (is_dark != g_dark_frame) {
-        g_dark_frame = is_dark;
-        memcpy(lut, g_dark_frame ? lut_dark : lut_day, 256);
+    /* #500: do not flip into dark-mode full-screen black on blank black Activity/WebView transition frames */
+    if (is_dark && !g_dark_frame && dark * 100 > tot * 96 && bright == 0) return 0;
+    int is_dim = g_dimfix && !is_dark && tot > 0 &&
+                 (g_dim_frame ? mid * 100 > tot * 45 : (mid * 100 > tot * 55 && hi * 100 < tot * 25));
+    if (is_dark != g_dark_frame || is_dim != g_dim_frame) {
+        if (is_dim != g_dim_frame)
+            fprintf(stderr, "[%lld] epd: dim frame %s (mid %ld%% bright %ld%% of the samples): %s\n", now_ms(), is_dim ? "on" : "off",
+                    tot ? mid * 100 / tot : 0, tot ? hi * 100 / tot : 0, is_dim ? "picture shown as is" : "contrast table back");
+        g_dark_frame = is_dark; g_dim_frame = is_dim;
+        rc_gen++;
+        memcpy(lut, lut_pick(), 256);
         lut_update_id();
         return 1;
     }
@@ -1518,6 +1788,21 @@ static int waiter_on = 0;
 static int wait_marker(uint32_t marker);
 static uint32_t last_marker(void);
 
+/* i.MX EPDC (mxc_epdc_fb: PW2/PW3/PW4/Voyage/Oasis/KT4, every mtk=0 panel): the kernel's fb_ioctl() holds the fb_info
+   mutex across the driver's ioctl, so while this thread sits in MXCFB_WAIT_FOR_UPDATE_COMPLETE the main thread's next
+   MXCFB_SEND_UPDATE (any region) waits until the panel has finished the refresh we are waiting for. 150 user diagnostics
+   (2026-12): on every mtk=0 model 30-54 % of the refreshes the bridge sent blocked the main loop, median 110-410 ms, so a
+   tap answered one whole refresh late and nothing else (FIFO, holds, clean-up) ran meanwhile. A push right after the
+   previous one returned was mostly free (the thread was not in the ioctl yet), one 4-200 ms later blocked 88 % of the time.
+   So on i.MX this thread only calls WAIT when the refresh is about done: it sleeps until IMX_EST_PCT % of the measured
+   duration of that kind of refresh (per class, learned here) and does not go in while the main loop is handling a frame
+   (main_hot). What is left is the tail of a refresh that runs longer than expected. MTK hwtcon: unchanged. */
+#define IMX_EST_PCT 85
+static int imx_est_ms[4] = { 300, 340, 480, 650 };   /* DU / A2, DU4, gray, flashing GC16 */
+static volatile int main_hot = 0;                   /* main loop is converting / sending a frame */
+static unsigned long n_imx_defer = 0, n_imx_tail = 0;
+static int imx_paced(void) { return !g_is_mtk && !g_cfa && !g_rawmtk && !getenv("VD_EPD_IMX_WAITLOCK"); }
+
 static void *waiter_main(void *arg)
 {
     (void)arg;
@@ -1532,9 +1817,32 @@ static void *waiter_main(void *arg)
         uint32_t m = busyq[i].marker;
         int m_anim = busyq[i].anim;      /* kept here: busy_add drops entries older than 3 s while we wait */
         long long m_t0 = busyq[i].t0;
+        int m_cls = busyq[i].wfm_cls & 3;
         pthread_mutex_unlock(&busy_mu);
+        int imx = imx_paced();
+        long long t_in = 0;
+        if (imx) {   /* see imx_est_ms: do not hold the fb mutex for the whole refresh */
+            long long due = m_t0 + (long long)imx_est_ms[m_cls] * IMX_EST_PCT / 100;
+            int deferred = 0;
+            for (;;) {
+                long long nw = now_ms();
+                if (nw < due) { long long d = due - nw; usleep((useconds_t)(d > 50 ? 50 : d) * 1000); continue; }
+                if (__atomic_load_n(&main_hot, __ATOMIC_ACQUIRE) && nw - due < 1500) { deferred = 1; usleep(2000); continue; }
+                break;
+            }
+            if (deferred) n_imx_defer++;
+            t_in = now_ms();
+        }
         int wr = wait_marker(m);
         long long t = now_ms();
+        if (imx && wr >= 0) {
+            /* blocked in the ioctl: t is when the panel finished. Returned at once: it finished earlier, somewhere before
+               t_in - pull the estimate down a little so it does not only ever grow */
+            int blocked = t - t_in >= 3;
+            long long smp = blocked ? t - m_t0 : (t_in - m_t0) * 9 / 10;
+            if (blocked) n_imx_tail++;
+            if (smp >= 40 && smp <= 3000) imx_est_ms[m_cls] = (int)((imx_est_ms[m_cls] * 3 + smp) / 4);
+        }
         int was_struck = 0;
         if (m_anim) {
             pthread_mutex_lock(&swipe_mu);
@@ -1547,7 +1855,7 @@ static void *waiter_main(void *arg)
         for (i = 0; i < nbusy; i++)
             if (busyq[i].marker == m && !busyq[i].done) {
                 busyq[i].done = 1;
-                if (wr >= 0) {
+                if (wr >= 0 && (!imx || t - t_in >= 3)) {
                     long long dt = t - busyq[i].t0;
                     if (dt >= 40 && dt <= 2000) {
                         if (busyq[i].wfm_cls == 0) ema_du_ms = (ema_du_ms * 3 + (int)dt) / 4;
@@ -1601,6 +1909,89 @@ static long busy_overlap_ex(int x0, int y0, int x1, int y1, long long now, int s
 static long busy_overlap(int x0, int y0, int x1, int y1, long long now)
 {
     return busy_overlap_ex(x0, y0, x1, y1, now, 0);
+}
+/* S31（#667 / #668，KPW4 Mini 0.4.125：微信读书想法页点右下角“下一屏”，按钮按下的小块 DU 还没刷完，整页 REAGL 就发了出去，
+   屏上只有按钮那一小块变了，整页内容没换，双指整屏刷新后才出来；用户的视频和 epd.log 里三次都是同一个顺序，对账都是 match）。
+   4.1 内核的 EPDC v2 驱动（mxc_epdc_v2_fb.c：PW4 / KT4 / Oasis 2 / Oasis 3）里 REAGL / REAGL-D 要 PxP 做两段处理，
+   epdc_working_buffer_update() 在第一段发现有碰撞像素时直接返回（"collision detected, can not do REAGl/-D"），第二段不做：
+   这次刷新只剩碰撞外框稍后按 AUTO 波形重发，不碰撞的那些像素（整页）就丢了，而显示桥以为已经上屏。S20 的碰撞补发补的是
+   重叠那一块，正好不是丢掉的部分。GL16 / GC16 / DU 没有第二段，碰撞时不碰撞的像素照常驱动。
+   所以在这种驱动上，REAGL 发出去时只要和还在刷的区域有重叠，就改用 GL16（FULL / PARTIAL 不变，不闪，不等）。
+   3.0 内核的旧驱动（PW2 / PW3 / Voyage / KT3 / Oasis 1）没有这一段，不改（#509：KV 上整页盖住 DU 小框时页面是正常的）。
+   -1 = 开机按驱动判断；环境变量 VD_EPD_REAGLCOLL=0|1、FIFO 命令 REAGLCOLL 0|1 可以改；STATS 有 reaglcoll 行。 */
+static int g_reagl_coll = -1;
+static unsigned long n_reagl_coll = 0;
+static int epdc_v2_reagl_drop(void)
+{
+    /* 平台驱动名 imx_epdc_v2_fb；看不到 /sys 时按内核版本（i.MX 的 Kindle 只有 3.0.35 和 4.1.15 两种内核） */
+    if (access("/sys/bus/platform/drivers/imx_epdc_v2_fb", F_OK) == 0) return 1;
+    struct utsname u;
+    if (uname(&u) == 0 && !strncmp(u.release, "4.1.", 4)) return 1;
+    return 0;
+}
+static void reagl_coll_guard(FBInkConfig *c, int x, int y, int w, int h, long long now)
+{
+    if (g_reagl_coll <= 0 || g_is_mtk) return;
+    if (c->wfm_mode != WFM_REAGL && c->wfm_mode != WFM_REAGLD) return;
+    long ov = busy_overlap(x, y, x + w, y + h, now);
+    if (ov <= 0) return;
+    c->wfm_mode = WFM_GL16;
+    if (++n_reagl_coll <= 200)
+        fprintf(stderr, "[%lld] epd: reagl -> gl16: %dx%d+%d+%d overlaps a refresh still on the panel (%ld px, estimate); this EPDC drops a whole REAGL update on a collision #%lu\n",
+                now, w, h, x, y, ov, n_reagl_coll);
+}
+/* S20：矩形和还在刷的刷新重叠部分的外框（没有重叠返回 0）。
+   S23b/S23c：new_fast == 0（新刷新是 16 灰阶波形）时，还在刷的那块如果本身也是大块质量波形刷新（两帧整屏换页的上一帧）
+   并且被新刷新整个盖住，不算：新刷新把它的像素重新驱动一遍，两帧整屏换页一直如此，没有用户报过翻页花屏。
+   还在刷的是 DU / A2 / DU4 快波形或小块局部刷新时照旧算，哪怕被盖住 93%：#446 第 33 轮那次就是用户刚点的小框（DU）还在刷，
+   被整页 REAGL 盖住 93%，重叠的那块没刷上，4 秒后用户手动清屏（S23b 的“>= 90% 就不补”会漏掉它）。
+   新刷新是 DU / A2 / DU4 这类快波形时照旧全算。 */
+#define CF_COVER_SLACK 16
+static int busy_overlap_box(int x0, int y0, int x1, int y1, long long now, int new_fast, int *ox0, int *oy0, int *ox1, int *oy1, int *hit_1bit)
+{
+    int n = 0, onebit = 0;
+    pthread_mutex_lock(&busy_mu);
+    for (int i = 0; i < nbusy; i++) {
+        const struct busy *b = &busyq[i];
+        if (b->done || now - b->t0 >= 3000) continue;
+        int ax = x0 > b->x0 ? x0 : b->x0, ay = y0 > b->y0 ? y0 : b->y0;
+        int bx = x1 < b->x1 ? x1 : b->x1, by = y1 < b->y1 ? y1 : b->y1;
+        if (bx <= ax || by <= ay) continue;
+        /* S23c：只有还在刷的那块本身是大块（>= reagl_min% 屏）质量波形刷新（连续翻页的上一页），新刷新也是质量波形、
+           并且整个盖住它（每边最多差 CF_COVER_SLACK 行/列：两帧的变化外框常差几行）时才不算。DU / A2 / DU4 或小块的还在刷，
+           哪怕被盖住 93%（#446 第 33 轮、#451）也照旧算，只补重叠那块。
+           #482（KO3 / Oasis 2 Zelda EPDC，g_no_hwdither=1）：185 ms 内连发两帧近全屏 REAGL 碰撞后画面会永久重叠，
+           Zelda 上不豁免，让 collfix 在旧刷新结束后补刷一次 */
+        if (!g_no_hwdither && !new_fast && b->wfm_cls >= 2 &&
+            (long long)(b->x1 - b->x0) * (b->y1 - b->y0) * 100 >= (long long)W * H * reagl_min &&
+            b->x0 >= x0 - CF_COVER_SLACK && b->y0 >= y0 - CF_COVER_SLACK &&
+            b->x1 <= x1 + CF_COVER_SLACK && b->y1 <= y1 + CF_COVER_SLACK) continue;
+        /* S25（#473）：记录被盖住的那块是否由 1-bit 波形（WFM_DU / WFM_A2，wfm_cls == 0）画过 */
+        if (b->wfm_cls == 0) onebit = 1;
+        if (!n++) { *ox0 = ax; *oy0 = ay; *ox1 = bx; *oy1 = by; continue; }
+        if (ax < *ox0) *ox0 = ax;
+        if (ay < *oy0) *oy0 = ay;
+        if (bx > *ox1) *ox1 = bx;
+        if (by > *oy1) *oy1 = by;
+    }
+    pthread_mutex_unlock(&busy_mu);
+    if (hit_1bit) *hit_1bit = onebit;
+    return n > 0;
+}
+/* the same, only refreshes of at least min_area pixels (a page turn still on the panel, TURNPACE) */
+static long busy_overlap_big(int x0, int y0, int x1, int y1, long long now, long min_area)
+{
+    long sum = 0;
+    pthread_mutex_lock(&busy_mu);
+    for (int i = 0; i < nbusy; i++) {
+        const struct busy *b = &busyq[i];
+        if (b->done || now - b->t0 >= 3000 || (long)(b->x1 - b->x0) * (b->y1 - b->y0) < min_area) continue;
+        int ax = x0 > b->x0 ? x0 : b->x0, ay = y0 > b->y0 ? y0 : b->y0;
+        int bx = x1 < b->x1 ? x1 : b->x1, by = y1 < b->y1 ? y1 : b->y1;
+        if (bx > ax && by > ay) sum += (long)(bx - ax) * (by - ay);
+    }
+    pthread_mutex_unlock(&busy_mu);
+    return sum;
 }
 static int busy_any(long long now)
 {
@@ -1663,22 +2054,24 @@ static inline int wfm_to_cls(int wfm)
     return 2;
 }
 
-enum { M_AUTO, M_FULL, M_DU, M_GC16, M_REAGL, M_CLEAN, M_QPASS };
+enum { M_AUTO, M_FULL, M_DU, M_GC16, M_REAGL, M_CLEAN, M_QPASS, M_REAGL_PART };
 static int mode_rank(int m)
 {
     switch (m) {
     case M_FULL:  return 4;
     case M_GC16:  return 3;
-    case M_REAGL: return 2;
+    case M_REAGL:
+    case M_REAGL_PART: return 2;
     case M_DU:    return 1;
     default:      return 0;
     }
 }
 static int mode_max(int a, int b) { return mode_rank(a) >= mode_rank(b) ? a : b; }
 
-/* waveform + update mode for one refresh. FBInk maps is_flashing to UPDATE_MODE_FULL. REAGL is always FULL (see the
-   header: that is what the driver and the Kindle UI do, and it does not flash). WFM_AUTO stays PARTIAL so the driver
-   decides; it also gets no dithering, which would hide the gray levels the driver's histogram looks at. */
+/* waveform + update mode for one refresh. FBInk maps is_flashing to UPDATE_MODE_FULL. REAGL is FULL by default (see the
+   header: that is what the driver and the Kindle UI do), except M_REAGL_PART which stays UPDATE_MODE_PARTIAL (full=0,
+   flash=0) for i.MX6 CLOSEFIX so closing popups never white-flashes the panel (#516/#519/#522). WFM_AUTO stays PARTIAL
+   so the driver decides; it also gets no dithering, which would hide the gray levels the driver's histogram looks at. */
 static void set_wfm(FBInkConfig *c, int mode, WFM_MODE_INDEX_T auto_wfm)
 {
     int use_color_wfm = g_color && !g_cfa;
@@ -1687,7 +2080,8 @@ static void set_wfm(FBInkConfig *c, int mode, WFM_MODE_INDEX_T auto_wfm)
     case M_FULL:  c->is_flashing = true; c->wfm_mode = use_color_wfm ? WFM_GCC16 : WFM_GC16; break;
     case M_DU:    c->wfm_mode = WFM_DU; break;
     case M_GC16:  c->wfm_mode = use_color_wfm ? WFM_GCC16 : WFM_GC16; break;
-    case M_REAGL: c->wfm_mode = use_color_wfm ? WFM_GLRC16 : WFM_REAGL; break;
+    case M_REAGL:
+    case M_REAGL_PART: c->wfm_mode = use_color_wfm ? WFM_GLRC16 : WFM_REAGL; break;
     /* FULL: every pixel of the area is driven. PARTIAL only drives pixels whose value changed, and after a DU refresh the
        driver remembers the gray value it was given (Y4; only Y1 dithering stores 1-bit), so a GL16 PARTIAL of the same
        picture changed nothing: the edges DU drew in black / white stayed that way (hwtcon_pipeline_config.c:1031 / mxc_epdc
@@ -1702,14 +2096,15 @@ static void set_wfm(FBInkConfig *c, int mode, WFM_MODE_INDEX_T auto_wfm)
         if (c->wfm_mode == WFM_REAGL || c->wfm_mode == WFM_GL16) c->wfm_mode = WFM_GLRC16;
         else if (c->wfm_mode == WFM_GC16) c->wfm_mode = WFM_GCC16;
     }
-    if (c->wfm_mode == WFM_REAGL) c->is_flashing = true;
+    if (c->wfm_mode == WFM_REAGL && mode != M_REAGL_PART) c->is_flashing = true;
     /* KFB_INVERT (we invert the picture, the driver keeps its day waveforms): a 16-gray FULL update (REAGL / GLR16, the GL16
        clean-up) drives every pixel of the area except white -> white. On a normal page that is the text only; on an
        inverted page the background is black, so the whole area went black -> white -> black: a full-screen flash on every
        page turn even with KFB_FLASH=0 (PW6 field report 2026-11-26; the KFB_SMOOTH=2 default since the 11-22 versions also
        adds a GL16 FULL clean-up 350 ms after every DU change). Inverted, these go out PARTIAL (GL16 / GLRC16: only the pixels
        that changed are driven, no flash); a real flash (M_FULL: KFB_FLASH count, manual refresh, NEWWIN) stays a flash. */
-    if ((g_invert || g_dark_frame) && mode != M_FULL && c->is_flashing &&
+    if ((g_invert || g_dark_frame) && mode != M_FULL &&
+        (c->is_flashing || c->wfm_mode == WFM_REAGL) &&
         (c->wfm_mode == WFM_REAGL || c->wfm_mode == WFM_GL16 || c->wfm_mode == WFM_GC16 ||
          c->wfm_mode == WFM_GLRC16 || c->wfm_mode == WFM_GCC16)) {
         if (!use_color_wfm) c->wfm_mode = WFM_GL16;
@@ -1793,7 +2188,8 @@ static int push(const uint8_t *rgba, int x, int y, int w, int h, int mode)
     int anim = maybe_animate(&c, w, h, flash);
     long long t0 = now_ms();
     int rc = 0;
-    if (!g_is_mtk && !use_color && anim_mode > 0) {
+    if (!use_color) reagl_coll_guard(&c, x, y, w, h, t0);    /* S31 */
+    if (use_soft_swipe() && !use_color && anim_mode > 0) {
         int imx_rc = imx_swipe_draw(buf, x, y, w, h, &c, flash);
         if (imx_rc != 0) {
             anim = imx_rc > 0 ? 1 : 0;
@@ -1810,6 +2206,8 @@ push_done:;
     fprintf(stderr, "epd: %dx%d+%d+%d mode=%d wfm=%d full=%d anim=%d -> %d (%lld ms)\n", w, h, x, y, mode, c.wfm_mode, c.is_flashing, anim, rc, now_ms() - t0);
     if (rc >= 0) {
         busy_add(x, y, w, h, t0, c.is_animated, wfm_to_cls(c.wfm_mode));
+        rc_arm(t0);
+        ev_add('S', x, y, w, h, c.wfm_mode | (c.is_flashing ? 0x100 : 0) | (mode << 12), "D");
     }
     free(buf);
     free(rbuf);
@@ -1868,6 +2266,11 @@ static int open_fb(void)
         uint32_t wt = 0;
         if (ioctl(fbfd, _IOR('F', 0x39, uint32_t), &wt) == 0 && wt == 1) no_reagl = 1;
         fprintf(stderr, "epd: waveform type %u%s\n", wt, no_reagl ? " (4-bit: REAGL -> GL16)" : "");
+        if (g_reagl_coll < 0) {    /* S31 */
+            const char *e = getenv("VD_EPD_REAGLCOLL");
+            g_reagl_coll = e ? (atoi(e) != 0) : (!no_reagl && epdc_v2_reagl_drop());
+            fprintf(stderr, "epd: reagl collision guard %s\n", g_reagl_coll ? "on (this EPDC driver drops a REAGL update that collides)" : "off");
+        }
     }
     if (!st.is_mtk && strstr(st.device_platform, "Zelda")) {
         g_no_hwdither = 1;
@@ -1875,7 +2278,7 @@ static int open_fb(void)
     }
     fprintf(stderr, "epd: %s (%s/%s) %ux%u %ubpp mtk=%d\n", st.device_name, st.device_codename, st.device_platform,
             st.screen_width, st.screen_height, st.bpp, st.is_mtk);
-    fprintf(stderr, "epd: anim_mode=%d dir=%d steps=%d min=%d%% swipe=%d\n", anim_mode, anim_dir, anim_steps, anim_min_pct, swipe_ok);
+    fprintf(stderr, "epd: anim_mode=%d dir=%d steps=%d min=%d%% swipe=%d soft_swipe=%d\n", anim_mode, anim_dir, anim_steps, anim_min_pct, swipe_ok, g_soft_swipe);
     if (g_rot) fprintf(stderr, "epd: rotate %d: logical %dx%d on panel %dx%d (visible width %d)\n", g_rot, LW, LH, W, H, VW);
     return 0;
 }
@@ -2069,10 +2472,11 @@ static long long qp_at(void) { long long d = qp_last + qpass_ms; return d > qp_d
 static int region_has_chroma(const uint8_t *rgba, int stride_px, int w, int h)
 {
     if (!rgba || w <= 0 || h <= 0) return 0;
+    int step = (w < 128 || h < 128) ? 2 : 8;
     long n = 0, ch = 0;
-    for (int j = 0; j < h; j += 8) {
+    for (int j = 0; j < h; j += step) {
         const uint8_t *row = rgba + (size_t)j * stride_px * 4;
-        for (int i = (j & 7); i < w; i += 8) {
+        for (int i = (j & (step - 1)); i < w; i += step) {
             const uint8_t *p = row + (size_t)i * 4;
             int r = p[0], g = p[1], b = p[2];
             int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
@@ -2081,16 +2485,46 @@ static int region_has_chroma(const uint8_t *rgba, int stride_px, int w, int h)
             if (mx - mn >= 24) ch++;
         }
     }
+    if (w < 128 || h < 128) return ch > 0;
     return n > 0 && ch * 250 >= n;
 }
 
+/* S25 DARKFLASH（默认 1，只在 i.MX 上；#451 / #473 KPW4：关掉微信读书“想法”/“注”后那一块像没刷新）。双指记录两次都确认
+   显示桥发出去的就是 Android 最新画面：是面板没换干净——不闪的波形（REAGL / DU / GL16 局部）把一大块深色刷成浅色时会留残影。
+   事后整屏补刷走不通：GC16 整屏闪老机型嫌闪（#495 / #497 / #499），REAGL FULL 在老 i.MX6 上白闪一下（#516 / #519 / #522），
+   REAGL PARTIAL 同一幅画面再发一次驱动什么都不做（现在的 CLOSEFIX）。所以在源头处理：这一次刷新的区域里，屏上原来是深色
+   （<= df_dark）、现在要变浅（>= df_light）的像素 >= 1/8 屏、且占这块区域 >= df_pct%（实心的气泡 / 面板 / 遮罩；一页字翻到
+   另一页字只有笔画，几个百分点），这一块就用 GC16 FULL 发：只有这一块闪一下，刷得干净。翻页（DIR 2/3/12/13 之后的动画窗口）、
+   滚动、手写、连刷、反色 / 暗页、清理和对账补发都不算；DF_GAP_MS 内只做一次。DARKFLASH <0|1> [pct] 开关。 */
+#define DF_GAP_MS 3000
+static int g_darkflash = 1, df_dark = 0x50, df_light = 0xB0, df_pct = 35;
+static long long df_last_t = 0;
+static unsigned long n_df = 0;
+static int dark_to_light(const uint8_t *buf, int x, int y, int w, int h)
+{
+    long n = 0, dl = 0;
+    for (int j = 0; j < h; j += 4) {
+        const uint8_t *o = prev_y8 + (size_t)(y + j) * W + x, *nw = buf + (size_t)j * w;
+        for (int i = 0; i < w; i += 4) { n++; dl += o[i] <= df_dark && nw[i] >= df_light; }
+    }
+    return n > 0 && dl * 16 * 8 >= (long)W * H && dl * 100 >= n * df_pct;
+}
 static int push_y8(const uint8_t *buf, const uint8_t *rgba_buf, int x, int y, int w, int h, int mode)
 {
+    int large = frame_big || (long)w * h > (long)W * H * 85 / 100;
     int use_color = rgba_buf != NULL;
     int bw_fast_cfa = 0;
-    if (use_color && mode != M_FULL && !region_has_chroma(rgba_buf, w, w, h)) {
-        use_color = 0;
-        bw_fast_cfa = 1;
+    /* TOPIC #94 (Colorsoft IME corruption): only take the SKIP_CFA B&W fast path on large full-page
+       flips where neither the new page nor the previous CFA pixels on screen have chroma. Small partial
+       updates (IME keystrokes, candidate bar, cursor) must stay on the CFA pipeline (WFM_GLRC16) so
+       hwtcon_v2 never interleaves SKIP_CFA and CFA working-buffer updates on overlapping regions. */
+    if (use_color && large && mode != M_FULL && !region_has_chroma(rgba_buf, w, w, h)) {
+        int prev_chroma = (prev_valid && prev_rgba && x >= 0 && y >= 0 && x + w <= W && y + h <= H)
+            ? region_has_chroma(prev_rgba + ((size_t)y * W + x) * 4, W, w, h) : 0;
+        if (!prev_chroma) {
+            use_color = 0;
+            bw_fast_cfa = 1;
+        }
     }
     /* inverted (see set_wfm): the clean-up / quality pass exist to re-drive what is already there with 16 grays, which only
        a FULL update does - and FULL flashes an inverted (black) page. Skip them; the picture is already on the panel. */
@@ -2103,7 +2537,6 @@ static int push_y8(const uint8_t *buf, const uint8_t *rgba_buf, int x, int y, in
     c.is_flashing = false;
     /* the slow, pretty waveform only for changes that cover nearly the whole screen (a page turn); everything else
        uses the fast one, otherwise a tap that touches the header and the list queues several slow refreshes */
-    int large = frame_big || (long)w * h > (long)W * H * 85 / 100;
     int flash = mode == M_FULL;
     WFM_MODE_INDEX_T aw = ui_mode == 1 ? WFM_GL16 : ui_mode == 2 ? WFM_DU : ui_mode == 3 ? WFM_AUTO : (large ? WFM_REAGL : frame_sheet ? WFM_GL16 : WFM_DU);
     if ((g_scroll || g_stylus_active) && scroll_a2 && mode == M_AUTO && !g_color) aw = WFM_A2;      /* touch scroll / stylus ink: A2 locked */
@@ -2111,13 +2544,25 @@ static int push_y8(const uint8_t *buf, const uint8_t *rgba_buf, int x, int y, in
     else if (img_gray_pct > 0 && mode == M_AUTO && ui_mode == 0 && aw == WFM_DU && w >= 48 && h >= 48 && !g_cleaning &&
              gray_share(buf, w, h) >= img_gray_pct) aw = WFM_GL16;         /* a picture: 16 grays instead of a 1-bit dot pattern */
     if (use_color && aw == WFM_DU && mode == M_AUTO && !g_scroll && ui_mode != 2) aw = WFM_GLRC16;
+    int df = 0;                                    /* S25 DARKFLASH，见 g_darkflash */
+    if (g_darkflash && (mode == M_AUTO || mode == M_REAGL) && !g_is_mtk && !use_color && !g_color && !bw_fast_cfa && !g_invert && !g_dark_frame &&
+        ui_mode <= 1 && !g_scroll && !g_stylus_active && !g_burst && !g_cleaning && !rc_in && prev_valid &&
+        x >= 0 && y >= 0 && x + w <= W && y + h <= H && (long)w * h * 8 >= (long)W * H) {
+        long long dfn = now_ms();
+        if (dfn - df_last_t >= DF_GAP_MS && !(cz_turn_t && dfn - cz_turn_t < TURN_ANIM_MS && !vswipe_block()) &&
+            dark_to_light(buf, x, y, w, h)) {
+            df = 1; df_last_t = dfn; n_df++;
+            fprintf(stderr, "[%lld] epd: dark flash: %dx%d+%d+%d turns a large dark area light: GC16 FULL on this area once\n", dfn, w, h, x, y);
+        }
+    }
     if (bw_fast_cfa) {
         int saved_cfa = g_cfa;
         g_cfa = 1;
         set_wfm(&c, mode, aw);
         g_cfa = saved_cfa;
     } else {
-        set_wfm(&c, mode, aw);
+        set_wfm(&c, df ? M_GC16 : mode, aw);
+        if (df) c.is_flashing = true;
     }
     if (use_color) c.dithering_mode = HWD_PASSTHROUGH;
     /* Compute img_box() once and reuse for both text_no_dither and qp_note */
@@ -2132,7 +2577,7 @@ static int push_y8(const uint8_t *buf, const uint8_t *rgba_buf, int x, int y, in
             n_text_nodither++;
         }
     }
-    int anim = (g_cleaning || g_scroll || g_noanim || g_stylus_active) ? 0 : maybe_animate(&c, w, h, flash);      /* the clean-up pass / a scroll / stylus ink is never animated */
+    int anim = (g_cleaning || g_scroll || g_noanim || g_stylus_active || df) ? 0 : maybe_animate(&c, w, h, flash);      /* the clean-up pass / a scroll / stylus ink is never animated */
     long long t0 = now_ms();
     int color_du_skip = (color_active() && c.wfm_mode == WFM_DU) || bw_fast_cfa;
     if (g_cfa || g_rawmtk || color_du_skip) c.no_refresh = true;
@@ -2201,7 +2646,8 @@ static int push_y8(const uint8_t *buf, const uint8_t *rgba_buf, int x, int y, in
     const uint8_t *gray_src = mono ? mono : buf;
     int rc;
     int saved_cfa = g_cfa;
-    if (!g_is_mtk && !g_cleaning && !g_scroll && !g_noanim && !use_color && !g_color_bpp32 && anim_mode > 0) {
+    if (!use_color) reagl_coll_guard(&c, x, y, w, h, t0);    /* S31 */
+    if (use_soft_swipe() && !g_cleaning && !g_scroll && !g_noanim && !use_color && !g_color_bpp32 && anim_mode > 0) {
         int imx_rc = imx_swipe_draw(gray_src, x, y, w, h, &c, flash);
         if (imx_rc != 0) {
             anim = imx_rc > 0 ? 1 : 0;
@@ -2209,7 +2655,7 @@ static int push_y8(const uint8_t *buf, const uint8_t *rgba_buf, int x, int y, in
             goto after_draw;
         }
     }
-    if (use_color) {
+    if (use_color && !color_du_skip) {
         rc = fbink_print_raw_data(fbfd, rgba_buf, w, h, (size_t)w * h * 4, (short)x, (short)y, &c);
     } else if (g_color_bpp32) {
         /* Colorsoft B&W mode (COLOR 0 / SKIP_CFA): expand gray directly to opaque (Y,Y,Y,255) so FBInk skips
@@ -2242,10 +2688,18 @@ after_draw:;
     /* flash=1 only for the GC16 / GCC16 full refresh that really flashes (REAGL / GLRC16 is also sent FULL but does not flash) */
     int fl = c.is_flashing && (c.wfm_mode == WFM_GC16 || c.wfm_mode == WFM_GCC16);
     if (fl && rc >= 0) n_flash++;
-    fprintf(stderr, "[%lld] epd: %dx%d+%d+%d mode=%d wfm=%d full=%d flash=%d anim=%d -> %d (%lld ms)%s\n", t0, w, h, x, y, mode, c.wfm_mode,
-            c.is_flashing, fl, anim, rc, now_ms() - t0, fl ? " FLASH" : "");
+    /* in=N（#614）：大面积刷新（>= 1/3 屏）开始推送时，距最近一次手指落下 / 翻页手势过了多少毫秒。诊断包里以前只有每帧
+       推了多久，看不出“点了以后多久才出画面”，用户说翻页卡时分不清是应用出帧慢还是面板刷得慢。10 秒以上不写。 */
+    char inb[24] = "";
+    {
+        long long din = t0 - last_input_ms;
+        if (din >= 0 && din < 10000 && (long)w * h * 3 >= (long)W * H) snprintf(inb, sizeof inb, " in=%lld", din);
+    }
+    fprintf(stderr, "[%lld] epd: %dx%d+%d+%d mode=%d wfm=%d full=%d flash=%d anim=%d -> %d (%lld ms)%s%s\n", t0, w, h, x, y, mode, c.wfm_mode,
+            c.is_flashing, fl, anim, rc, now_ms() - t0, fl ? " FLASH" : "", inb);
     if (rc >= 0) {
         n_sent++;
+        ev_add('S', x, y, w, h, c.wfm_mode | (c.is_flashing ? 0x100 : 0) | (mode << 12), rc_in ? "fix" : g_cleaning ? "clean" : NULL);
         /* sent while an earlier refresh of the same pixels is still running on the panel: the driver merges the two
            (collision) and the partial waveforms leave pixels between the two pictures */
         int coll = !g_cleaning && qpass_ms > 0 && busy_overlap(x, y, x + w, y + h, t0) > 0;
@@ -2258,7 +2712,47 @@ after_draw:;
                on monochrome/SKIP_CFA MTK panels ignore in-flight swipes (b->anim) because hwtcon_v2 serializes GL16 cleanly behind them */
             pic_coll = ib_nt > 0 ? (busy_overlap_ex(x + ib_x0, y + ib_y0, x + ib_x1, y + ib_y1, t0, g_is_mtk && !is_color_cfa) > 0) : 0;
         }
-        busy_add(x, y, w, h, t0, c.is_animated, wfm_to_cls(c.wfm_mode));
+        /* S17 诊断（i.MX）：大块刷新发出去时，和它重叠的上一次刷新按估计还在面板上（EPDC 要合并 / 排队处理碰撞）。只计数、记一行，
+           如果以后“没刷上”又出现而对账没找到差异，看这里有没有碰撞。S20 起同一判断也记下碰撞区域补发一次（g_collfix） */
+        int big_coll = 0;
+        if (!g_is_mtk && waiter_on && !rc_in && (long)w * h * 100 >= (long)W * H * reagl_min) {
+            long ov = busy_overlap(x, y, x + w, y + h, t0);
+            if (ov > 0) ev_add('C', x, y, w, h, ov > 0x7fffffffL ? 0x7fffffff : (int)ov, NULL);
+            if (ov > 0 && ++n_coll_big <= 200) {
+                fprintf(stderr, "[%lld] epd: collision: %dx%d+%d+%d wfm=%d sent while an overlapping refresh is still on the panel (%ld px, estimate) #%lu\n",
+                        t0, w, h, x, y, c.wfm_mode, ov, n_coll_big);
+            }
+            /* S20：记下重叠的那块，等它上面的刷新做完补发一次（见 g_collfix）。S23b/S23c：还在刷的是大块质量波形刷新、
+               被 16 灰阶的新刷新整个盖住（两帧整屏换页）时不补（每页多补一次整屏 ~450 ms），见 busy_overlap_box */
+            int ox0, oy0, ox1, oy1, hit_1bit = 0;
+            if (ov > 0 && g_collfix && !color_active() &&
+                busy_overlap_box(x, y, x + w, y + h, t0, wfm_to_cls(c.wfm_mode) < 2, &ox0, &oy0, &ox1, &oy1, &hit_1bit)) {
+                big_coll = 1;
+                /* #509（KV 微信读书翻页完再闪一下）：正常整页翻页（DIR 2/3/12/13 窗口内且 frame_big）盖住点按位置的 1-bit DU 反馈小框时，
+                   降级为无闪 REAGL 补刷，不再升级为 GC16 FULL 局部黑闪；非翻页点击 / 弹窗仍保留 S25 的 GC16 FULL（#446 / #473） */
+                int use_cf_gc16 = hit_1bit && !(frame_big && turn_recent());
+                if (cf_valid) {
+                    n_cf_merge++;
+                    if (ox0 < cf_x0) cf_x0 = ox0;
+                    if (oy0 < cf_y0) cf_y0 = oy0;
+                    if (ox1 > cf_x1) cf_x1 = ox1;
+                    if (oy1 > cf_y1) cf_y1 = oy1;
+                    if (use_cf_gc16) cf_gc16 = 1;
+                } else { cf_x0 = ox0; cf_y0 = oy0; cf_x1 = ox1; cf_y1 = oy1; cf_gc16 = use_cf_gc16; }
+                cf_valid = 1; cf_t = t0; cf_wfm = c.wfm_mode;
+            } else if (ov > 0 && g_collfix && !color_active()) {
+                n_cf_cov++;
+                if (g_tlog) fprintf(stderr, "[%lld] epd: collision fix: the new refresh covers what is still on the panel, not needed\n", t0);
+            }
+        }
+        /* S20：补发还没做，又来了一次不碰撞的 FULL 刷新（每个像素都驱动）整个盖住了那块：不用补了（S25：1-bit 碰撞需真正闪刷才能免补） */
+        if (cf_valid && !big_coll && !rc_in && c.is_flashing && (!cf_gc16 || fl) && x <= cf_x0 && y <= cf_y0 && x + w >= cf_x1 && y + h >= cf_y1 &&
+            busy_overlap(x, y, x + w, y + h, t0) == 0) {
+            cf_valid = 0; cf_gc16 = 0; n_cf_sup++;
+            if (g_tlog) fprintf(stderr, "[%lld] epd: collision fix: covered by a later full refresh, not needed\n", t0);
+        }
+        busy_add(x, y, w, h, t0, c.is_animated, fl ? 3 : wfm_to_cls(c.wfm_mode));
+        rc_arm(t0);
         if (color_du_skip) g_cfa = saved_cfa;
         {   /* quality pass bookkeeping: REAGL / GLRC16 / GC16 / GCC16 FULL, GL16 FULL (i.MX REAGL stand-in), and unobstructed
                monochrome/SKIP_CFA MTK hardware swipes (GLR16 + P2SW, overriding DU/AUTO unless mono-thresholded) are full quality.
@@ -2272,13 +2766,7 @@ after_draw:;
             qp_note(buf, x, y, w, h, full_qp, lowq, t0, ib_done, ib_nt, ib_x0, ib_y0, ib_x1, ib_y1);
         }
         if ((c.wfm_mode == WFM_DU || c.wfm_mode == WFM_A2) && mode != M_CLEAN) {          /* remember what was drawn 1-bit, for CLEAN */
-            if (!cl_valid) { cl_x0 = x; cl_y0 = y; cl_x1 = x + w; cl_y1 = y + h; cl_valid = 1; }
-            else {
-                if (x < cl_x0) cl_x0 = x;
-                if (y < cl_y0) cl_y0 = y;
-                if (x + w > cl_x1) cl_x1 = x + w;
-                if (y + h > cl_y1) cl_y1 = y + h;
-            }
+            cl_add(x, y, x + w, y + h);
             cl_last = t0;
         } else if (cl_valid && x <= cl_x0 && y <= cl_y0 && x + w >= cl_x1 && y + h >= cl_y1) cl_valid = 0;   /* a gray refresh covered it */
     } else if (color_du_skip) {
@@ -2343,7 +2831,18 @@ static void push_region_src(const uint8_t *src_y8, int x0, int y0, int x1, int y
             rbuf = reg_rgba;
         }
     }
+    /* S23d（#589，PW4 0.9.186 诊断：283 次翻页里 51 次翻完约半秒又补了一次整屏）：开着翻页动画时，整页变化走上面
+       “交给滑动动画”的分支提前返回，那时这一帧的 frame_big 还没算（是上一帧清掉的 0），带动画的翻页就永远不算
+       “正常翻页”，往回翻到前几屏看过的页每次都被当成“关掉浮层回到前一屏”补一次整屏。那条分支本身就是整页变化，
+       用 cz_page_push 告诉这里；是不是翻页仍然要看最近有没有翻页手势（cz_turn_t）。 */
+    int cz_is_turn = !rc_in && !g_cleaning && (frame_big || cz_page_push) && cz_turn_t &&
+                     (now_ms() - cz_turn_t < TURN_ANIM_MS) && !vswipe_block();
     if (push_y8(buf, rbuf, x0, y0, w, h, mode) == 0) {
+        rc_touch(y0, y0 + h);
+        if (!rc_in && !g_cleaning && (long)w * h * 3 >= (long)W * H) {
+            cz_big_t = now_ms();   /* S23 CLOSEFIX */
+            cz_big_turn = cz_is_turn;
+        }
         for (int j = 0; j < h; j++)
             memcpy(prev_y8 + (size_t)(y0 + j) * W + x0, buf + (size_t)j * w, (size_t)w);
         if (rbuf) {
@@ -2447,11 +2946,40 @@ static int show_page(const uint8_t *shm, int page, int mode, int force_full, int
     int r = show_page_rows(shm, page, mode, force_full, may_hold, may_pace, ly0, ly1, py0, py1);
     runlock_early();      /* takes the TEARCHECK hash if show_page_rows() did not give the word back itself */
     runlock(tc_changed);
+    if (lk_torn) torn_retry_arm(page, ly0, ly1);     /* 撕裂补刷: TORN_RETRY_MS 后重读这些行 */
     tc_on = 0;
     g_scroll = 0;
     need_full = 0;
     if (r) { pend_y0 = ly0; pend_y1 = ly1; } else pend_y0 = -1;
     return r;
+}
+/* 撕裂补刷：torn_retry_arm() 排的那次重读到点、且没有被扣着的帧时执行。同一页的同一些行按普通 AUTO 帧走 show_page()
+   （只发和面板不同的部分），但不算翻页（不计 KFB_FLASH 页数、不放翻页动画），也不改下一帧带来的行范围。 */
+static void torn_retry_run(const uint8_t *shm)
+{
+    /* 读现在的最新一页，不是撕裂时的那一页：等写方画完的几百毫秒里，GLES 双缓冲多半已经翻到另一页、新帧也画上屏了。
+       以前重读旧页，把刚上屏的内容又擦掉（#740，PW6：连续打字，最后一个字母不出来、键停在按下的样子，再按一下才好），
+       还把 last_page 改回旧页，后面的静默对账也拿旧页比、永远“一致” */
+    int p = last_page, tp = tr_page, y0 = tr_y0, y1 = tr_y1;
+    long long t = now_ms();
+    tr_page = -1;
+    if (!prev_valid) return;             /* 反正要整屏重画 */
+    int sry0 = req_y0, sry1 = req_y1;
+    long long snf = noflip_until;
+    unsigned long s0 = n_sent;
+    req_y0 = y0; req_y1 = y1;
+    noflip_until = LLONG_MAX;
+    g_noanim = 1; tr_in = 1;
+    int rc = show_page(shm, p, M_AUTO, 0, 0, 0);
+    tr_in = 0; g_noanim = 0;
+    noflip_until = snf;
+    req_y0 = sry0; req_y1 = sry1; pend_y0 = -1;
+    n_tornfix++;
+    if (n_sent != s0) n_tornfix_drawn++;
+    fprintf(stderr, "[%lld] epd: torn read: re-read rows %d-%d of page %d%s %lld ms later (waited for the writer %d times%s) -> %s (rc %d)\n",
+            now_ms(), y0, y1, p, p != tp ? " (newer than the torn one)" : "", t - tr_t0, tr_waits, t - tr_t0 >= TORN_WAIT_MAX_MS ? ", gave up waiting: drawing what is there" : "",
+            n_sent != s0 ? "redrawn" : "nothing left to draw", rc);
+    rc_note(n_sent != s0 ? "torn re-read drawn" : "torn re-read, nothing left");
 }
 static int show_page_rows(const uint8_t *shm, int page, int mode, int force_full, int may_hold, int may_pace, int ly0, int ly1, int py0, int py1)
 {
@@ -2690,6 +3218,21 @@ static int show_page_rows(const uint8_t *shm, int page, int mode, int force_full
         for (int i = 0; i < nc; i++) ov += busy_overlap(cx0[i], cy0[i], cx1[i], cy1[i], t_now);
         if (ov * 2 >= total) return 2;
     }
+    /* TURNPACE (docs/perf-weread-flip.md): a page turn that lands while the previous page turn is still on the panel.
+       Page turns skip PACE (fast_page) so they never wait for a clock / page-number refresh. But the hwtcon driver makes an
+       update that overlaps a running one wait for it anyway (collision), and a third quick press then waits for the second:
+       pressing the page key three times within one REAGL (205 ms) showed the last page only after three refreshes. Kept
+       back here instead, the newest page replaces the one waiting and goes out the moment the panel is free: the same time
+       for two presses, one refresh (205 ms) less for every further one. MTK only (the i.MX waiter only estimates). */
+    if ((fast_page || adapt_fp) && turn_pace_on && g_is_mtk && waiter_on && may_pace && mode != M_FULL) {
+        long ov = 0;
+        for (int i = 0; i < nc; i++) ov += busy_overlap_big(cx0[i], cy0[i], cx1[i], cy1[i], t_now, (long)W * H * page_pct / 100);
+        if (ov * 2 >= total) {
+            n_turn_paced++;
+            if (g_tlog) fprintf(stderr, "[%lld] epd: page turn waits for the previous one on the panel\n", t_now);
+            return 2;
+        }
+    }
     /* a small change: let the caller wait a moment for the frame that usually follows (prev_y8 is untouched, so the next
        call diffs against what is really on the panel) */
     if (!fast_page && !adapt_fp && !adapt_tap && may_hold && hold_ms > 0 && mode == M_AUTO && !g_scroll && total < (long)W * H * hold_pct / 100) return 1;
@@ -2704,7 +3247,7 @@ static int show_page_rows(const uint8_t *shm, int page, int mode, int force_full
     int from_launch = launch_just_ended;
     launch_just_ended = 0;
     int flipped = 0;
-    if (mode == M_FULL) { flip_count = 0; gc_count = 0; }
+    if (mode == M_FULL) { flip_count = 0; gc_count = 0; gc_due = 0; }
     else if (post_scroll || from_launch) { if (is_big) last_big_ms = t_now; }   /* scroll / app-open settle never triggers black flash */
     else if (flash_every > 0 && is_big &&
              (!flip_count_on || (flip_input_ms > 0 && t_now - last_input_ms >= flip_input_ms))) {
@@ -2713,6 +3256,7 @@ static int show_page_rows(const uint8_t *shm, int page, int mode, int force_full
             fprintf(stderr, "[%lld] epd: flip not counted (%s)\n", t_now, flip_count_on ? "no input before it" : "FLIPCOUNT 0");
     }
     else if (flash_every > 0 && is_big && !page_like(vbx0, vby0, vbx1, vby1, vrows)) {
+        if (turn_watch && t_now - last_big_ms < flip_gap_ms) { turn1_streak = 0; turn_watch = 0; }   /* FLASHNOW: the turn went on */
         last_big_ms = t_now;       /* not a page, but still a large frame: SCROLLDU's burst detection needs it */
         if (g_tlog)
             fprintf(stderr, "[%lld] epd: flip not counted (%dx%d+%d+%d, rows %d: not a page%s)\n", t_now, vbx1 - vbx0, vby1 - vby0, vbx0, vby0, vrows,
@@ -2720,9 +3264,27 @@ static int show_page_rows(const uint8_t *shm, int page, int mode, int force_full
     }
     else if (flash_every > 0 && is_big) {
         int newflip = flip_gap_ms <= 0 || t_now - last_big_ms >= flip_gap_ms;
+        /* FLASHNOW learning: another large frame of the same turn = the app animates its turns */
+        if (!newflip) { turn1_streak = 0; turn_watch = 0; }
+        else { if (turn_watch && turn1_streak < 1000) turn1_streak++; turn_watch = 1; }
         last_big_ms = t_now;
         flipped = 1;
-        if (newflip && ++flip_count >= flash_every) { flip_count = 0; gc_count = 0; g_burst = 0; return 3; }   /* the caller flashes the settled picture */
+        if (newflip && ++flip_count >= flash_every) {
+            flip_count = 0; gc_count = 0; gc_due = 0; g_burst = 0;
+            if (flash_now_on && turn1_streak >= FLASHNOW_STREAK && (fast_page || adapt_fp) && mode == M_AUTO && !g_scroll) {
+                /* one-frame turns: flash this page now instead of waiting flash_quiet_ms for frames that never come */
+                n_flash_now++;
+                if (g_tlog) fprintf(stderr, "[%lld] epd: page-count flash now (%d one-frame turns in a row)\n", t_now, turn1_streak);
+                g_noanim = 1;
+                cz_page_push = 1;     /* S23e：这也是一次整页翻页（和 S23d 同理，frame_big 这时还没算）：往回翻正好轮到全刷时，全刷完不再补一次 */
+                push_region_src(y8_zerocopy ? fby8map : cur_y8, 0, 0, W, H, M_FULL);
+                cz_page_push = 0;
+                g_noanim = 0;
+                fr_valid = 0; bg_dirty = 0; frame_big = 0; frame_sheet = 0;
+                return 0;
+            }
+            return 3;    /* the caller flashes the settled picture */
+        }
         if (g_tlog)
             fprintf(stderr, "[%lld] epd: flip %s %d/%d\n", t_now, newflip ? "new" : "same", flip_count, flash_every);
     }
@@ -2730,10 +3292,16 @@ static int show_page_rows(const uint8_t *shm, int page, int mode, int force_full
         last_big_ms = t_now;       /* KFB_FLASH=0 still tracks large frames so SCROLLDU burst detection works */
     }
     /* GCN: refreshes that are not page turns, counted per drawn (already merged) frame, also get a full flash now and then */
-    if (gc_every > 0 && mode == M_AUTO && !post_scroll && !from_launch && !flipped && total * 100 >= (long)W * H * 3 && ++gc_count >= gc_every) {
+    if (gc_every > 0 && mode == M_AUTO && !post_scroll && !from_launch && !flipped &&
+        total * 100 >= (long)W * H * (gcn_soft() ? GCN_SOFT_PCT : 3) && ++gc_count >= gc_every) {
+        if (gcn_soft()) {
+            gc_count = 0; gc_due = 1; n_gcn_soft++;
+            if (g_tlog) fprintf(stderr, "[%lld] epd: GCN %d reached: clean without a flash once the screen is quiet\n", now_ms(), gc_every);
+        } else {
         gc_count = 0; flip_count = 0; g_burst = 0; n_gcn++;
         if (g_tlog) fprintf(stderr, "[%lld] epd: GCN %d reached: flash when still\n", now_ms(), gc_every);
         return 3;
+        }
     }
     long anim_bbox_area = 0;
     if (nc > 0) {
@@ -2746,15 +3314,20 @@ static int show_page_rows(const uint8_t *shm, int page, int mode, int force_full
         }
         anim_bbox_area = (long)(abx1 - abx0) * (aby1 - aby0);
     }
-    if ((g_is_mtk || anim_mode > 0) && !(g_is_mtk && (g_invert || g_dark_frame)) && mode != M_FULL && !g_scroll &&
-        ((g_is_mtk && anim_next && once_dir >= 0) || (anim_mode > 0 && flip_count_on && t_now >= noflip_until && !vswipe_block() &&
+    if ((g_is_mtk || anim_mode > 0) && !(g_is_mtk && !use_soft_swipe() && (g_invert || g_dark_frame)) && mode != M_FULL && !g_scroll &&
+        ((!use_soft_swipe() && anim_next && once_dir >= 0) || (anim_mode > 0 && flip_count_on && t_now >= noflip_until && !vswipe_block() &&
                        page_like(vbx0, vby0, vbx1, vby1, vrows) &&
                        (flip_total > (long)W * H * anim_min_pct / 100 ||
                         (anim_bbox_area > (long)W * H * anim_min_pct / 100 &&
                          flip_total * 100 >= (long)W * H * 15))))) {
-        /* 整页变化交给滑动动画（MTK 硬件 / i.MX 分条渐进）；到 KFB_FLASH 页数时上面已经改成停下来以后整屏闪刷 */
-        if (g_is_mtk) anim_next = 1;
-        push_region_src(y8_zerocopy ? fby8map : cur_y8, 0, 0, W, H, M_AUTO);
+        /* 整页变化交给滑动动画（MTK 硬件 / i.MX 与 --swipe soft 分条渐进）；到 KFB_FLASH 页数时上面已经改成停下来以后整屏闪刷 */
+        if (!use_soft_swipe()) anim_next = 1;
+        cz_page_push = 1;
+        /* #642：i.MX 上带动画的翻页也用正常翻页的波形（REAGL FULL，见下面 "A page turn is one refresh"）。以前固定 M_AUTO：灰度最准档
+           （ui_mode 1）下是 GL16 PARTIAL，不清残影。最快档（2）保持 DU；快速连翻（g_burst）照旧。 */
+        push_region_src(y8_zerocopy ? fby8map : cur_y8, 0, 0, W, H,
+                        (!g_is_mtk && mode == M_AUTO && !g_burst && (ui_mode == 0 || ui_mode == 1 || ui_mode == 3)) ? M_REAGL : M_AUTO);
+        cz_page_push = 0;
         fr_valid = 0; bg_dirty = 0;
         return 0;
     }
@@ -2818,7 +3391,7 @@ static int show_page_rows(const uint8_t *shm, int page, int mode, int force_full
 }
 
 /* ---- gesture badge (BADGE command, docs/gesture-hint.md) ------------------------------------------------------------
-   A small "方块" box (white, black double frame, offset shadow, line icon, small English caps over a bold Chinese label,
+   A small minimalist "方块" pill/card (white, thin 2px rounded black frame, no shadow, line icon, bold Chinese label,
    optional second line) that the host shows for a gesture. Drawn here, by the bridge, so it shows even when Android or
    the app in front hangs. 1-bit pixels, sent with DU (fast, no flash); the panel under it is not recorded in prev_y8,
    and when the time is up the rectangle is drawn again from the current Android picture (GL16, only changed pixels).
@@ -2874,48 +3447,59 @@ static void bg_text(const struct bg_font *f, const char *s, int x, int y, int ma
         x += g->adv;
     }
 }
-static void bg_fill(int x0, int y0, int x1, int y1, uint8_t v)
-{
-    for (int y = y0; y < y1; y++) memset(bg_log + (size_t)y * bg_lw + x0, v, (size_t)(x1 - x0));
-}
 /* lay the badge out in the logical picture; text = "caps|label|line 2" */
 static void bg_build(const char *pos, const char *icon, char *text)
 {
     char *caps = text, *label = strchr(text, '|'), *sub = NULL;
     if (label) { *label++ = 0; sub = strchr(label, '|'); if (sub) *sub++ = 0; } else { label = caps; caps = ""; }
-    const int FR = 3, GAP = 4, IN = 2, PAD = 20, SH = 8, ICG = 18;   /* outer frame, gap, inner frame, padding, shadow, icon gap */
+    /* Modern minimalist Blocks style: thin 2px rounded black frame, no drop shadow, no redundant uppercase English tag. */
+    if (!label[0] && caps[0]) label = caps;
+    const int FR = 2, PAD_X = 24, PAD_Y = 16, ICG = 14;
     int vlw = g_rot % 180 ? H : VW, vlh = g_rot % 180 ? VW : H;      /* visible logical size */
-    int tw = bg_text_w(&bg_label, label), cw = bg_text_w(&bg_cap, caps), sw = sub ? bg_text_w(&bg_sub, sub) : 0;
-    int colw = tw > cw ? tw : cw;
-    int toph = (caps[0] ? bg_cap.h + 2 : 0) + bg_label.h;
+    int tw = bg_text_w(&bg_label, label), sw = sub ? bg_text_w(&bg_sub, sub) : 0;
+    int toph = bg_label.h;
     if (toph < BG_ICON) toph = BG_ICON;
-    int innerw = BG_ICON + ICG + colw;
+    const uint8_t *ib = NULL;
+    for (size_t k = 0; k < sizeof(bg_icons) / sizeof(bg_icons[0]); k++) if (!strcmp(bg_icons[k].name, icon)) ib = bg_icons[k].bits;
+    int innerw = (ib ? BG_ICON + ICG : 0) + tw;
     if (sw > innerw) innerw = sw;
     int innerh = toph + (sub ? 10 + bg_sub.h : 0);
-    int edge = FR + GAP + IN + PAD;
-    int bw = innerw + 2 * edge, bh = innerh + 2 * edge;
-    if (bw + SH > vlw - 32) bw = vlw - 32 - SH;
-    bg_lw = bw + SH; bg_lh = bh + SH;
+    int ex = FR + PAD_X, ey = FR + PAD_Y;
+    int bw = innerw + 2 * ex, bh = innerh + 2 * ey;
+    if (bw > vlw - 32) bw = vlw - 32;
+    bg_lw = bw; bg_lh = bh;
     free(bg_log);
     bg_log = malloc((size_t)bg_lw * bg_lh);
     if (!bg_log) { bg_on = 0; return; }
     memset(bg_log, BG_TRANSP, (size_t)bg_lw * bg_lh);
-    bg_fill(SH, SH, bg_lw, bg_lh, 0);                     /* shadow */
-    bg_fill(0, 0, bw, bh, 0);                             /* outer frame */
-    bg_fill(FR, FR, bw - FR, bh - FR, 255);
-    bg_fill(FR + GAP, FR + GAP, bw - FR - GAP, bh - FR - GAP, 0);   /* inner frame */
-    bg_fill(FR + GAP + IN, FR + GAP + IN, bw - FR - GAP - IN, bh - FR - GAP - IN, 255);
-    const uint8_t *ib = NULL;
-    for (size_t k = 0; k < sizeof(bg_icons) / sizeof(bg_icons[0]); k++) if (!strcmp(bg_icons[k].name, icon)) ib = bg_icons[k].bits;
-    int ix = edge, iy = edge + (toph - BG_ICON) / 2, rb = (BG_ICON + 7) / 8;
+    int rad = 14;
+    if (rad > bh / 2 - 1) rad = bh / 2 - 1;
+    if (rad > bw / 2 - 1) rad = bw / 2 - 1;
+    if (rad < FR + 1) rad = FR + 1;
+    int r2_out = rad * rad;
+    int r2_in = (rad - FR) * (rad - FR);
+    for (int y = 0; y < bh; y++) {
+        int dy = (y < rad) ? (rad - y) : (y >= bh - rad ? y - (bh - 1 - rad) : 0);
+        uint8_t *row = bg_log + (size_t)y * bg_lw;
+        for (int x = 0; x < bw; x++) {
+            int dx = (x < rad) ? (rad - x) : (x >= bw - rad ? x - (bw - 1 - rad) : 0);
+            if (dx > 0 && dy > 0) {
+                int d2 = dx * dx + dy * dy;
+                if (d2 > r2_out) continue;
+                row[x] = (d2 > r2_in) ? 0 : 255;
+            } else {
+                row[x] = (x < FR || x >= bw - FR || y < FR || y >= bh - FR) ? 0 : 255;
+            }
+        }
+    }
+    int ix = ex, iy = ey + (toph - BG_ICON) / 2, rb = (BG_ICON + 7) / 8;
     if (ib)
         for (int j = 0; j < BG_ICON; j++)
             for (int i = 0; i < BG_ICON; i++)
                 if (ib[j * rb + i / 8] & (0x80 >> (i & 7))) bg_log[(size_t)(iy + j) * bg_lw + ix + i] = 0;
-    int tx = ix + (ib ? BG_ICON + ICG : 0), ty = edge + (toph - ((caps[0] ? bg_cap.h + 2 : 0) + bg_label.h)) / 2;
-    if (caps[0]) { bg_text(&bg_cap, caps, tx, ty, bw - edge); ty += bg_cap.h + 2; }
-    bg_text(&bg_label, label, tx, ty, bw - edge);
-    if (sub) bg_text(&bg_sub, sub, edge, edge + toph + 10, bw - edge);
+    int tx = ix + (ib ? BG_ICON + ICG : 0), ty = ey + (toph - bg_label.h) / 2;
+    bg_text(&bg_label, label, tx, ty, bw - ex);
+    if (sub) bg_text(&bg_sub, sub, ex, ey + toph + 10, bw - ex);
     /* near the edge / corner the gesture started from, clear of the status bar and of a finger held in a corner */
     const int M = 28, TOPY = 96, CORNER = 200;
     int cx = (vlw - bg_lw) / 2, cy = (vlh - bg_lh) / 2;
@@ -3025,6 +3609,8 @@ static void bg_draw(void)
     if (rc < 0) { if (bg_cfa_tmp) g_cfa = saved_cfa; return; }
     n_sent++;
     busy_add(x0, y0, w, h, t0, 0, 0);
+    rc_arm(t0);
+    ev_add('S', x0, y0, w, h, 0, "badge");
     if (bg_cfa_tmp) g_cfa = saved_cfa;
     bg_sent = n_sent;
     bg_px0 = x0; bg_py0 = y0; bg_px1 = x1; bg_py1 = y1; bg_drawn = 1;
@@ -3180,15 +3766,319 @@ static void verify_page(const uint8_t *shm)
     free(t);
 }
 
+/* S17 静默对账（见 RC_QUIET_MS）：什么时候该做。-1 = 不用做 / 现在有别的事挡着（它们结束时会刷新面板，重新武装）。 */
+static long long last_frame_ms_g = 0;   /* cmd_run 的 last_frame_ms（最后一帧通知到达的时间），日志用 */
+static long long rc_due(long long now, int held)
+{
+    if (!g_reconcile || !rc_pending) return -1;
+    if (held || !prev_valid || tr_page >= 0 || scroll_dirty || (clean_active() && cl_valid) || qp_due() ||
+        bg_on || bg_drawn || fr_valid || launch_until || g_stylus_active || color_active() || (freeze_until && now < freeze_until))
+        return -1;
+    long long d = rc_act + RC_QUIET_MS;
+    if (d < rc_last_run + RC_GAP_MS) d = rc_last_run + RC_GAP_MS;
+    if (d < rc_at) d = rc_at;
+    if (scroll_on || scroll_active(now)) { if (d < now + 250) d = now + 250; }
+    else if (d <= now && busy_any(now)) d = now + 1000;     /* 面板还在刷：刷完等待线程会叫醒主循环 */
+    return d;
+}
+static void rc_unlock(void)
+{
+    if (g_lk && lk_held) {
+        lk_held = 0;
+        __sync_synchronize();
+        __sync_bool_compare_and_swap(&g_lk[LK_STATE], LOCK_READER, LOCK_FREE);
+    }
+}
+static int fifo_ready(int fd)       /* 帧通知已经在 FIFO 里等着了 */
+{
+    if (fd < 0) return 0;
+    fd_set r; FD_ZERO(&r); FD_SET(fd, &r);
+    struct timeval tv = {0, 0};
+    return select(fd + 1, &r, NULL, NULL, &tv) > 0;
+}
+/* S23 CLOSEFIX（见 g_closefix）：对账以后记下当前屏；matched = 对账 0 差异。返回前可能整屏补发一次 */
+static int cz_on(void) { return g_closefix && !g_is_mtk && prev_valid && !color_active(); }
+static void cz_after_reconcile(int matched)
+{
+    if (!cz_on()) return;
+    if (!cz_cur) {
+        cz_cur = calloc((size_t)H, sizeof(uint64_t)); cz_scr = calloc((size_t)H * CZ_N, sizeof(uint64_t));
+        cz_dirty = malloc((size_t)H); cz_uni = calloc((size_t)H, 1);
+        if (!cz_cur || !cz_scr || !cz_dirty || !cz_uni) {
+            free(cz_cur); free(cz_scr); free(cz_dirty); free(cz_uni); cz_cur = cz_scr = NULL; cz_dirty = cz_uni = NULL;
+            g_closefix = 0; fprintf(stderr, "epd: closefix: out of memory, off\n");
+            return;
+        }
+        memset(cz_dirty, 1, (size_t)H);
+    }
+    for (int y = 0; y < H; y++) {                  /* 只重算 prev_y8 改过的行 */
+        if (!cz_dirty[y]) continue;
+        uint64_t h0, h1;
+        const uint8_t *row = prev_y8 + (size_t)y * W;
+        rgba_row_hash128(row, W, &h0, &h1);
+        cz_cur[y] = h0 ^ (h1 * 0x9e3779b97f4a7c15ULL);
+        cz_uni[y] = !memcmp(row, row + 1, (size_t)W - 1);
+        cz_dirty[y] = 0;
+    }
+    if (!cz_nscr) { memcpy(cz_scr, cz_cur, (size_t)H * sizeof(uint64_t)); cz_nscr = 1; cz_base = 0; return; }
+    uint64_t *base = cz_scr + (size_t)cz_base * H;
+    int changed = 0;
+    for (int y = 0; y < H; y++) changed += cz_cur[y] != base[y];
+    if (changed * 4 < H) {                         /* 小变化：还是这一屏 */
+        if (changed) memcpy(base, cz_cur, (size_t)H * sizeof(uint64_t));
+        return;
+    }
+    /* 前几屏里哪一屏和现在最像：只看这次变了、而且有内容（不是整行一个颜色）的行——空白行每一屏都一样，算进来的话
+       行距相同的两页字也会“像”（模拟器上合成的条纹翻页每 5 页补一次） */
+    int best = 0, bk = 0, nu = 0;
+    for (int y = 0; y < H; y++) nu += cz_cur[y] != base[y] && !cz_uni[y];
+    for (int i = 1; i < cz_nscr && nu * 10 >= H; i++) {
+        const uint64_t *o = cz_scr + (size_t)((cz_base - i + CZ_N) % CZ_N) * H;
+        int m = 0;
+        for (int y = 0; y < H; y++) m += cz_cur[y] != base[y] && !cz_uni[y] && cz_cur[y] == o[y];
+        if (m > best) { best = m; bk = i; }
+    }
+    cz_base = (cz_base + 1) % CZ_N;                /* 新的一屏 */
+    if (cz_nscr < CZ_N) cz_nscr++;
+    memcpy(cz_scr + (size_t)cz_base * H, cz_cur, (size_t)H * sizeof(uint64_t));
+    if (nu * 10 < H || best * 100 < nu * 80) return;
+    n_cz_ret++;
+    long long now = now_ms();
+    if (!matched || cz_big_turn || now - cz_big_t > CZ_WIN_MS || now - cz_fix_t < CZ_GAP_MS) {
+        if (g_tlog) fprintf(stderr, "[%lld] epd: close fix: back to the screen %d before (%d of %d changed rows with content), %s: not needed\n",
+                            now, bk, best, nu, !matched ? "the reconcile redrew the difference" :
+                            cz_big_turn ? "normal page turn" :
+                            now - cz_big_t > CZ_WIN_MS ? "no refresh of 1/3 of the screen lately" : "fixed a moment ago");
+        return;
+    }
+    cz_fix_t = now;
+    /* S23（#451 / #452 / #495 / #497 / #499 / #516 / #519 / #522）：回到前几屏（含关掉“想法”/“注”浮层、
+       进出设置子页、收起下拉面板）使用局部无闪 REAGL（M_REAGL_PART：WFM_REAGL + UPDATE_MODE_PARTIAL，
+       full=0 / flash=0），彻底消除 i.MX6 老机型 UPDATE_MODE_FULL 导致的白屏闪一下，同时保留 CZ_GAP_MS = 3500
+       兼顾连续查看想法返回清灰 */
+    fprintf(stderr, "[%lld] epd: close fix: back to the screen %d before (%d of %d changed rows with content match it), %lld ms after the last large refresh, "
+                    "panel matched: partial REAGL once\n", now, bk, best, nu, now - cz_big_t);
+    int sfb = frame_big, sfs = frame_sheet;
+    frame_big = 0; frame_sheet = 0;
+    rc_in = 1; g_cleaning = 1; g_noanim = 1;      /* 不算翻页、不放动画、不记碰撞、不武装对账 */
+    unsigned long s0 = n_sent;
+    push_region_src(prev_y8, 0, 0, W, H, M_REAGL_PART);
+    rc_in = 0; g_cleaning = 0; g_noanim = 0;
+    frame_big = sfb; frame_sheet = sfs;
+    if (n_sent != s0) n_cz++;
+    ev_add('Z', 0, 0, W, H, best, NULL);
+    rc_note("close fix");
+    for (int y = 0; y < H; y++) cz_dirty[y] = 0;   /* 补发的就是 prev_y8 自己：哈希没变 */
+}
+static int gcn_soft(void) { return gc_every > 0 && gc_every <= GCN_SOFT_MAX && g_reconcile; }
+/* 自动档的 GCN 攒够了（见 GCN_SOFT_MAX）：对账刚核对完、屏幕安静，整屏补一次不闪的 REAGL */
+static void gcn_soft_run(void)
+{
+    if (!gc_due || !prev_valid) return;
+    gc_due = 0;
+    if (color_active() || g_invert || g_dark_frame) return;   /* 彩屏 / 反色下 REAGL 会降成局部，等于没补 */
+    int sfb = frame_big, sfs = frame_sheet;
+    frame_big = 0; frame_sheet = 0;
+    rc_in = 1; g_cleaning = 1; g_noanim = 1;
+    push_region_src(prev_y8, 0, 0, W, H, M_REAGL);
+    rc_in = 0; g_cleaning = 0; g_noanim = 0;
+    frame_big = sfb; frame_sheet = sfs;
+    rc_note("GCN clean");
+}
+static void rc_run(const uint8_t *shm, long long now, int ffd)
+{
+    if (fifo_ready(ffd)) return;      /* 有通知要处理：先处理，处理完再说 */
+    rc_last_run = now;
+    int page = last_page, is_y8 = page == PAGE_Y8;
+    if ((is_y8 && !fby8_ok()) || !prev_valid) { rc_pending = 0; return; }
+    if (!rc_buf) {
+        rc_buf = malloc((size_t)W * H); rc_cv = malloc((size_t)H);
+        rc_h = calloc((size_t)H * 2, sizeof(uint64_t)); rc_g = calloc((size_t)H, sizeof(uint32_t));
+        if (!rc_buf || !rc_cv || !rc_h || !rc_g) {
+            free(rc_buf); free(rc_cv); free(rc_h); free(rc_g); rc_buf = rc_cv = NULL; rc_h = NULL; rc_g = NULL;
+            g_reconcile = 0; fprintf(stderr, "epd: reconcile: out of memory, off\n");
+            return;
+        }
+    }
+    struct timespec ts0, ts1;
+    clock_gettime(CLOCK_MONOTONIC, &ts0);
+    rlock();
+    if (g_lk && g_tearlock && !lk_held) {          /* 写方一直拿着锁：新帧正在来，过一会儿再对（最多 5 次） */
+        if (++rc_tries <= 5) rc_at = now + 200; else rc_pending = 0;
+        ev_add('R', 0, 0, 0, 0, -1, "writer busy");
+        return;
+    }
+    uint32_t seq0 = g_lk ? g_lk[LK_WSEQ] : 0;
+    const uint8_t *src = is_y8 ? fby8map : page_base(shm, page);
+    int cache = !g_rot && !lf_on;                  /* 浅色过滤看上下行、旋转按列：整页转换，不用行缓存 */
+    memset(rc_cv, cache ? 0 : 1, (size_t)H);
+    if (!cache) {
+        if (g_rot) {
+            memset(rc_buf, 0xff, (size_t)W * H);   /* 和 cur_y8 一样：VW 以外的列永远是白 */
+            if (is_y8) y8_to_y8_rot(src, 0, 0, g_rot == 180 ? VW : LW, LH, rc_buf);
+            else rgba_to_y8_rot(src, 0, 0, g_rot == 180 ? VW : LW, LH, rc_buf);
+        } else if (is_y8) y8_apply_lut_rows(src, W, 0, H, rc_buf);
+        else rgba_to_y8_opaque(src, W * 4, 0, 0, W, H, rc_buf);
+        lightf_pass(rc_buf, W, W, H, 0, H);
+    }
+    int cy0[MAXCL + 1], cy1[MAXCL + 1], cx0[MAXCL + 1], cx1[MAXCL + 1], nc = 0, hashed = 0;
+    long px = 0;
+    for (int y = 0; y < H; y++) {
+        uint64_t h0 = 0, h1 = 0;
+        uint8_t *a = rc_buf + (size_t)y * W;
+        if (cache) {
+            const uint8_t *sr = is_y8 ? src + (size_t)y * W : src + (size_t)y * W * 4;
+            rgba_row_hash128(sr, is_y8 ? W : W * 4, &h0, &h1);
+            if (is_y8) h0 ^= 0x59385938ULL;         /* Y8 页和 RGBA 页转换不同：哈希分开 */
+            if (rc_g[y] == rc_gen && rc_h[y * 2] == h0 && rc_h[y * 2 + 1] == h1) { hashed++; continue; }
+            if (is_y8) y8_apply_lut_rows(src, W, y, y + 1, rc_buf);
+            else rgba_to_y8_opaque(src, W * 4, 0, y, W, 1, a);
+            rc_cv[y] = 1;
+        }
+        int st_masked = g_stylus_ink_dirty && g_stylus_clip_on && y >= g_stylus_cy0 && y < g_stylus_cy1;
+        if (st_masked)
+            memcpy(a + g_stylus_cx0, prev_y8 + (size_t)y * W + g_stylus_cx0, (size_t)(g_stylus_cx1 - g_stylus_cx0));
+        int xa, xb;
+        if (!diff_row_y8(a, prev_y8 + (size_t)y * W, W, &xa, &xb)) {
+            if (cache && !st_masked) { rc_g[y] = rc_gen; rc_h[y * 2] = h0; rc_h[y * 2 + 1] = h1; }
+            continue;
+        }
+        if (cache) rc_g[y] = 0;
+        const uint8_t *b = prev_y8 + (size_t)y * W;
+        for (int x = xa; x <= xb; x++) px += a[x] != b[x];
+        if (nc > 0 && y - cy1[nc - 1] <= CLGAP) {
+            cy1[nc - 1] = y + 1;
+            if (xa < cx0[nc - 1]) cx0[nc - 1] = xa;
+            if (xb + 1 > cx1[nc - 1]) cx1[nc - 1] = xb + 1;
+        } else if (nc < MAXCL) {
+            cy0[nc] = y; cy1[nc] = y + 1; cx0[nc] = xa; cx1[nc] = xb + 1; nc++;
+        } else {
+            cy1[nc - 1] = y + 1;
+            if (xa < cx0[nc - 1]) cx0[nc - 1] = xa;
+            if (xb + 1 > cx1[nc - 1]) cx1[nc - 1] = xb + 1;
+        }
+    }
+    int torn = g_lk && (g_lk[LK_WSEQ] != seq0 || g_lk[LK_STATE] == LOCK_WRITER);
+    rc_unlock();
+    clock_gettime(CLOCK_MONOTONIC, &ts1);
+    long long us = (ts1.tv_sec - ts0.tv_sec) * 1000000LL + (ts1.tv_nsec - ts0.tv_nsec) / 1000;
+    n_rc++; rc_us_sum += us; if (us > rc_us_max) rc_us_max = us;
+    if (torn) {                                    /* 读的时候写方出了新帧：这次的结果不可信，缓存作废，过一会儿再对 */
+        ev_add('R', 0, 0, 0, 0, -1, "torn");
+        rc_gen++;
+        if (++rc_tries <= 5) rc_at = now_ms() + 200; else rc_pending = 0;
+        return;
+    }
+    /* 对账读页的这几十毫秒里新帧的通知到了（写方先写共享内存、后发通知）：差异多半就是这一帧，交给正常流程画
+       （模拟器 kv-5136 实测：通知比画面晚到约 50 ms，对账先画了一遍，通知来时已经没有变化）。这次不算，帧处理完会重新武装 */
+    if (nc > 0 && fifo_ready(ffd)) {
+        ev_add('R', 0, 0, 0, 0, -1, "frame notice came meanwhile");
+        if (g_tlog) fprintf(stderr, "[%lld] epd: reconcile: a frame notice came in meanwhile, leaving it to the frame\n", now_ms());
+        return;
+    }
+    rc_pending = 0;
+    if (nc == 0) {
+        ev_add('R', 0, 0, 0, 0, 0, "match");
+        if (g_tlog) fprintf(stderr, "[%lld] epd: reconcile: panel matches (%d of %d rows by hash only, %lld us)\n", now_ms(), hashed, H, us);
+        cz_after_reconcile(1);
+        gcn_soft_run();
+        return;
+    }
+    /* 差异区域里没转换的行（哈希核对过，和 prev_y8 一样）从 prev_y8 拷，整块一起发 */
+    long area = 0;
+    int bx0 = W, by0 = H, bx1 = 0, by1 = 0;
+    for (int i = 0; i < nc; i++) {
+        for (int y = cy0[i]; y < cy1[i]; y++)
+            if (!rc_cv[y]) memcpy(rc_buf + (size_t)y * W, prev_y8 + (size_t)y * W, (size_t)W);
+        area += (long)(cx1[i] - cx0[i]) * (cy1[i] - cy0[i]);
+        if (cx0[i] < bx0) bx0 = cx0[i];
+        if (cy0[i] < by0) by0 = cy0[i];
+        if (cx1[i] > bx1) bx1 = cx1[i];
+        if (cy1[i] > by1) by1 = cy1[i];
+    }
+    long long tn = now_ms();
+    fprintf(stderr, "[%lld] epd: reconcile: %ld px differ in %dx%d+%d+%d (%d area%s, %ld%% of the screen), %lld ms after the last frame "
+                    "(last notice: %s; then: %s; %lld us) -> redraw\n",
+            tn, px, bx1 - bx0, by1 - by0, bx0, by0, nc, nc > 1 ? "s" : "", area * 100 / ((long)W * H), tn - last_frame_ms_g,
+            rc_rows, rc_scene, us);
+    int sfb = frame_big, sfs = frame_sheet;
+    frame_big = 0; frame_sheet = 0;
+    rc_in = 1; g_cleaning = 1; g_noanim = 1;
+    unsigned long s0 = n_sent;
+    /* REAGL：16 灰、不闪（i.MX / MTK 都是 FULL 但不闪）；反色 / 暗页 set_wfm 改成 GL16 局部；不算翻页、不放动画 */
+    for (int i = 0; i < nc; i++) push_region_src(rc_buf, cx0[i], cy0[i], cx1[i], cy1[i], M_REAGL);
+    rc_in = 0; g_cleaning = 0; g_noanim = 0;
+    frame_big = sfb; frame_sheet = sfs;
+    if (n_sent != s0) { n_rc_fix++; n_rc_px += (unsigned long)px; }
+    ev_add('R', bx0, by0, bx1 - bx0, by1 - by0, px > 0x7fffffffL ? 0x7fffffff : (int)px, "redraw");
+    rc_note("reconcile redraw");
+    cz_after_reconcile(0);                         /* 只记屏（补刷过差异了，不再整屏补） */
+    gcn_soft_run();
+}
+
+/* S20 碰撞补发（见 g_collfix）：什么时候做。-1 = 没有要补的 / 现在有别的事挡着（结束时会再看） */
+static long long cf_due(long long now, int held)
+{
+    if (!cf_valid || !g_collfix) return -1;
+    if (held || !prev_valid || bg_on || bg_drawn || g_stylus_active || color_active() || (freeze_until && now < freeze_until))
+        return -1;
+    if (scroll_on || scroll_active(now)) return now + 250;
+    if (busy_overlap(cf_x0, cf_y0, cf_x1, cf_y1, now) > 0) return now + 1000;   /* 这块还在刷：刷完等待线程会叫醒主循环 */
+    return now;
+}
+static void cf_run(long long now, int ffd)
+{
+    if (fifo_ready(ffd)) return;      /* 有通知要处理：先处理（新帧画到这块上也照样要补，下次再看） */
+    int x0 = cf_x0, y0 = cf_y0, x1 = cf_x1, y1 = cf_y1, use_gc16 = cf_gc16;
+    cf_valid = 0; cf_gc16 = 0;
+    long area = (long)(x1 - x0) * (y1 - y0);
+    /* S25（#473 / #451）：被盖住的是 1-bit（WFM_DU / WFM_A2）深色按下态时，REAGL 仍可能留残影，改用 GC16 FULL 闪刷；其余保留 REAGL */
+    int fm = use_gc16 ? M_FULL : M_REAGL;
+    fprintf(stderr, "[%lld] epd: collision fix: %dx%d+%d+%d (%ld%% of the screen), %lld ms after the collision (wfm=%d then%s), resent %s once\n",
+            now, x1 - x0, y1 - y0, x0, y0, area * 100 / ((long)W * H), now - cf_t, cf_wfm,
+            use_gc16 ? ", over 1-bit" : "", use_gc16 ? "GC16" : "REAGL");
+    int sfb = frame_big, sfs = frame_sheet;
+    frame_big = 0; frame_sheet = 0;
+    rc_in = 1; g_cleaning = 1; g_noanim = 1;     /* 不算翻页、不放动画、不再记碰撞、不武装对账 */
+    unsigned long s0 = n_sent;
+    push_region_src(prev_y8, x0, y0, x1, y1, fm);
+    rc_in = 0; g_cleaning = 0; g_noanim = 0;
+    frame_big = sfb; frame_sheet = sfs;
+    if (n_sent != s0) { n_cf++; n_cf_px += (unsigned long)area; if (use_gc16) n_cf_gc16++; }
+    ev_add('X', x0, y0, x1 - x0, y1 - y0, use_gc16, NULL);
+    rc_note("collision fix");
+}
+
 /* Wacom EMR Direct Ink Overlay (KS3 / KSC): opens the stylus evdev node read-only (no grab, so Android
    still receives all pressure/tilt/eraser events), coalesces 200-240 Hz EMR segments per poll batch into a single
    EPDC A2/DU update (OpenInkBridge-style), writes ink into prev_y8 so consecutive segments never notch/erase
    each other and Android's post-pen-up vector canvas self-heals via normal diff, and scales nib radius by pressure. */
 static int stylus_fd = -1;
+static char g_stylus_ready_path[600] = "";
 static int st_xmin = 0, st_xmax = 1, st_ymin = 0, st_ymax = 1, st_pmin = 0, st_pmax = 0;
 static int st_raw_x = 0, st_raw_y = 0, st_raw_p = 0, st_down = 0, st_rubber = 0;
 static int st_has_prev = 0, st_moved = 0, st_x0 = 0, st_y0 = 0, st_px = 0, st_py = 0;
+static unsigned long n_st_flush = 0, st_flush0 = 0, n_st_strokes = 0;   /* direct ink: panel updates / strokes, for the log */
+static long long st_t0 = 0;
 struct st_seg { int x0, y0, x1, y1, r; };
+
+static void stylus_write_ready(int ready)
+{
+    if (!g_stylus_ready_path[0]) return;
+    char tmp[620];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", g_stylus_ready_path);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    const char *val = ready ? "1\n" : "0\n";
+    ssize_t wr = write(fd, val, 2);
+    (void)wr;
+    fchmod(fd, 0644);
+    close(fd);
+    if (rename(tmp, g_stylus_ready_path) == 0)
+        chmod(g_stylus_ready_path, 0644);
+    else
+        unlink(tmp);
+}
 
 static void stylus_open(void)
 {
@@ -3214,18 +4104,27 @@ static void stylus_open(void)
         st_pmin = ap.minimum; st_pmax = ap.maximum;
     }
     stylus_fd = fd;
+    stylus_write_ready(g_stylus_ink ? 1 : 0);
     fprintf(stderr, "epd: stylus direct ink ready on %s (X:%d..%d Y:%d..%d P:%d..%d, ink=%d)\n",
             g_stylus_dev, st_xmin, st_xmax, st_ymin, st_ymax, st_pmin, st_pmax, g_stylus_ink);
 }
 
 static int stylus_nib_radius(void)
 {
-    if (st_pmax <= st_pmin) return 2;
+    int hi_dpi = (W >= 1600) ? 1 : 0;   /* KS / KS3 / KSC 1860x2480 (300PPI): r=1 太细易发虚断线 */
+    if (g_stylus_mode == 2) return (g_stylus_fixed_r > 0 ? g_stylus_fixed_r : 2) + hi_dpi;
+    if (st_pmax <= st_pmin) return 2 + hi_dpi;
     int p = st_raw_p - st_pmin;
     int span = st_pmax - st_pmin;
-    if (p * 3 < span) return 1;
-    if (p * 3 > span * 2) return 3;
-    return 2;
+    if (p * 3 < span) return 1 + hi_dpi;
+    if (p * 3 > span * 2) return 3 + hi_dpi;
+    return 2 + hi_dpi;
+}
+
+static int stylus_in_clip(int x, int y)
+{
+    if (!g_stylus_clip_on) return 1;
+    return x >= g_stylus_cx0 && x < g_stylus_cx1 && y >= g_stylus_cy0 && y < g_stylus_cy1;
 }
 
 static void stylus_flush_box(const struct st_seg *segs, int nseg)
@@ -3247,6 +4146,12 @@ static void stylus_flush_box(const struct st_seg *segs, int nseg)
     if (by0 < 0) by0 = 0;
     if (bx1 > W) bx1 = W;
     if (by1 > H) by1 = H;
+    if (g_stylus_clip_on) {
+        if (bx0 < g_stylus_cx0) bx0 = g_stylus_cx0;
+        if (by0 < g_stylus_cy0) by0 = g_stylus_cy0;
+        if (bx1 > g_stylus_cx1) bx1 = g_stylus_cx1;
+        if (by1 > g_stylus_cy1) by1 = g_stylus_cy1;
+    }
     int bw = bx1 - bx0, bh = by1 - by0;
     if (bw <= 0 || bh <= 0) return;
     if (bw > 384 || bh > 384) {
@@ -3257,6 +4162,7 @@ static void stylus_flush_box(const struct st_seg *segs, int nseg)
         }
         return;
     }
+    rc_touch(by0, by1);                /* S17：笔迹直接写进 prev_y8（不武装 rc_arm，避免停笔后静默对账擦除直绘笔迹） */
 
     uint8_t ink = g_invert ? 255 : 0;
     for (int s = 0; s < nseg; s++) {
@@ -3291,7 +4197,7 @@ static void stylus_flush_box(const struct st_seg *segs, int nseg)
     c.is_flashing = false;
     c.dithering_mode = HWD_PASSTHROUGH;
     c.ignore_alpha = !g_color_bpp32;
-    c.wfm_mode = g_color ? WFM_DU : WFM_A2;
+    c.wfm_mode = WFM_DU; /* DU 一次拉实纯黑笔迹，避免 A2 在 300PPI 细线上发虚断线 */
     c.no_refresh = (g_cfa || g_rawmtk || g_color_bpp32);
     if (g_color_bpp32) {
         static uint32_t tile32[384 * 384];
@@ -3310,14 +4216,9 @@ static void stylus_flush_box(const struct st_seg *segs, int nseg)
         refresh_cfa(bx0, by0, bw, bh, &c);
         g_cfa = saved_cfa;
     }
-    if (!cl_valid) { cl_x0 = bx0; cl_y0 = by0; cl_x1 = bx1; cl_y1 = by1; cl_valid = 1; }
-    else {
-        if (bx0 < cl_x0) cl_x0 = bx0;
-        if (by0 < cl_y0) cl_y0 = by0;
-        if (bx1 > cl_x1) cl_x1 = bx1;
-        if (by1 > cl_y1) cl_y1 = by1;
-    }
-    cl_last = now_ms();
+    n_st_flush++;
+    /* Zero-latency final ink: do NOT call cl_add() (no post-stroke KFB_CLEAN secondary flash) */
+    g_stylus_ink_dirty = 1;
 }
 
 static void stylus_poll(const char *sleepf)
@@ -3328,7 +4229,8 @@ static void stylus_poll(const char *sleepf)
     int nseg = 0;
     ssize_t n;
     int sleeping = (sleepf && access(sleepf, F_OK) == 0);
-    while ((n = read(stylus_fd, ev, sizeof(ev))) > 0) {
+    int loops = 0;
+    while (loops++ < 16 && (n = read(stylus_fd, ev, sizeof(ev))) > 0) {
         int cnt = (int)(n / (ssize_t)sizeof(ev[0]));
         for (int i = 0; i < cnt; i++) {
             if (ev[i].type == EV_ABS) {
@@ -3340,30 +4242,46 @@ static void stylus_poll(const char *sleepf)
                     st_down = ev[i].value != 0;
                     if (!st_down) {
                         if (nseg > 0) { stylus_flush_box(segs, nseg); nseg = 0; }
-                        g_stylus_active = 0; st_has_prev = 0; st_moved = 0;
+                        if (st_moved && n_st_flush != st_flush0) {
+                            n_st_strokes++;
+                            if (n_st_strokes <= 20 || n_st_strokes % 50 == 0)
+                                fprintf(stderr, "[%lld] epd: direct ink stroke %lu: %lu updates in %lld ms\n", now_ms(), n_st_strokes,
+                                        n_st_flush - st_flush0, now_ms() - st_t0);
+                        }
+                        st_flush0 = n_st_flush;
+                        g_stylus_active = 0; g_stylus_active_since = 0; st_has_prev = 0; st_moved = 0;
                     }
                 } else if (ev[i].code == BTN_TOOL_RUBBER) {
                     st_rubber = ev[i].value != 0;
                     if (st_rubber) {
                         if (nseg > 0) { stylus_flush_box(segs, nseg); nseg = 0; }
-                        g_stylus_active = 0;
+                        g_stylus_active = 0; g_stylus_active_since = 0;
                     }
                 }
             } else if (ev[i].type == EV_SYN && ev[i].code == SYN_REPORT) {
-                if (sleeping || !st_down || st_rubber || !g_stylus_ink) continue;
+                /* only on a canvas an app has declared (STYLUS_RECT): without one the pen is over a list, a menu or an app that
+                   draws its own strokes, and a direct line there is a scribble nothing would ever wipe */
+                if (sleeping || !st_down || st_rubber || !g_stylus_ink || g_stylus_mode == 1 || !g_stylus_clip_on) continue;
                 int px = (int)((long long)(st_raw_x - st_xmin) * (W - 1) / (st_xmax - st_xmin));
                 int py = (int)((long long)(st_raw_y - st_ymin) * (H - 1) / (st_ymax - st_ymin));
                 if (px < 0) px = 0; else if (px >= W) px = W - 1;
                 if (py < 0) py = 0; else if (py >= H) py = H - 1;
+                if (!stylus_in_clip(px, py)) {
+                    if (nseg > 0) { stylus_flush_box(segs, nseg); nseg = 0; }
+                    st_has_prev = 0; st_moved = 0; g_stylus_active = 0; g_stylus_active_since = 0;
+                    continue;
+                }
                 if (!st_has_prev) {
                     st_x0 = st_px = px; st_y0 = st_py = py;
                     st_has_prev = 1; st_moved = 0;
                 } else {
                     if (!st_moved && (abs(px - st_x0) + abs(py - st_y0) >= 3)) {
-                        st_moved = 1;
+                        st_moved = 1; st_t0 = now_ms();
                         g_stylus_active = 1;
+                        g_stylus_active_since = now_ms();
                     }
                     if (st_moved && (px != st_px || py != st_py)) {
+                        g_stylus_active_since = now_ms();
                         if (nseg >= 64) { stylus_flush_box(segs, nseg); nseg = 0; }
                         segs[nseg++] = (struct st_seg){ st_px, st_py, px, py, stylus_nib_radius() };
                         st_px = px; st_py = py;
@@ -3373,8 +4291,58 @@ static void stylus_poll(const char *sleepf)
         }
     }
     if (nseg > 0) stylus_flush_box(segs, nseg);
+    if (loops <= 16 && (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR))) {
+        fprintf(stderr, "epd: stylus device error/EOF (%s), disabling direct ink fd\n", n == 0 ? "EOF" : strerror(errno));
+        close(stylus_fd);
+        stylus_fd = -1;
+        g_stylus_active = 0;
+        g_stylus_active_since = 0;
+        stylus_write_ready(0);
+    }
 }
 
+/* S23：用户手动整屏刷新（FULL T / FULL U）时把现场写进日志（见 EV_N）。held_* 是 cmd_run 的局部状态 */
+static void ev_dump(const uint8_t *shm, char src, int held_page, int held_why, long long last_frame_ms)
+{
+    long long now = now_ms();
+    unsigned avail = ev_n < EV_N ? ev_n : EV_N, k0 = ev_n;
+    while (k0 > ev_n - avail && now - ev_ring[(k0 - 1) % EV_N].t <= EV_WIN_MS) k0--;
+    unsigned cnt = ev_n - k0, skip = cnt > EV_DUMP_MAX ? cnt - EV_DUMP_MAX : 0;
+    fprintf(stderr, "[%lld] epd: twofinger #%lu (%s): what happened in the %d ms before, %u events%s\n", now,
+            src == 'T' ? n_twofinger : n_userfull, src == 'T' ? "two-finger tap" : "full refresh by a gesture", EV_WIN_MS, cnt,
+            skip ? " (older ones left out)" : "");
+    for (unsigned i = k0 + skip; i < ev_n; i++) {
+        const struct ev *e = &ev_ring[i % EV_N];
+        long long dt = now - e->t;
+        switch (e->k) {
+        case 'F':
+            if (e->s) fprintf(stderr, "  -%lld ms frame D %dx%d+%d+%d mode=%d\n", dt, e->w, e->h, e->x, e->y, e->v);
+            else if (e->y < 0) fprintf(stderr, "  -%lld ms frame %s all rows mode=%d\n", dt, e->x == PAGE_Y8 ? "Y" : e->x == 2 ? "P 2" : "P", e->v);
+            else fprintf(stderr, "  -%lld ms frame %s rows %d-%d mode=%d\n", dt, e->x == PAGE_Y8 ? "Y" : e->x == 2 ? "P 2" : "P", e->y, e->h, e->v);
+            break;
+        case 'S':
+            fprintf(stderr, "  -%lld ms refresh %dx%d+%d+%d wfm=%d full=%d mode=%d%s%s\n", dt, e->w, e->h, e->x, e->y,
+                    e->v & 0xff, (e->v >> 8) & 1, e->v >> 12, e->s ? " " : "", e->s ? e->s : "");
+            break;
+        case 'C': fprintf(stderr, "  -%lld ms collision %dx%d+%d+%d (%d px still on the panel)\n", dt, e->w, e->h, e->x, e->y, e->v); break;
+        case 'X': fprintf(stderr, "  -%lld ms collision fix %dx%d+%d+%d (%s)\n", dt, e->w, e->h, e->x, e->y, e->v ? "GC16" : "REAGL"); break;
+        case 'Z': fprintf(stderr, "  -%lld ms close fix (partial REAGL, %d rows matched an earlier screen)\n", dt, e->v); break;
+        case 'R':
+            if (e->v > 0) fprintf(stderr, "  -%lld ms reconcile: %d px differ in %dx%d+%d+%d -> redraw\n", dt, e->v, e->w, e->h, e->x, e->y);
+            else fprintf(stderr, "  -%lld ms reconcile: %s\n", dt, e->s ? e->s : "?");
+            break;
+        case 'T': fprintf(stderr, "  -%lld ms touch\n", dt); break;
+        case 'K': fprintf(stderr, "  -%lld ms command %s %d\n", dt, e->s ? e->s : "?", e->v); break;
+        case 'N': fprintf(stderr, "  -%lld ms (%s)\n", dt, e->s ? e->s : "?"); break;
+        default: break;
+        }
+    }
+    fprintf(stderr, "[%lld] epd: twofinger state: last frame %lld ms ago (%s, then: %s), held=%d/%d, panel busy=%d, reconcile pending=%d "
+                    "(last %lld ms ago), collfix pending=%d, last large refresh %lld ms ago, prev_valid=%d page=%d\n",
+            now, now - last_frame_ms, rc_rows, rc_scene, held_page, held_why, busy_any(now), rc_pending, now - rc_last_run, cf_valid,
+            now - cz_big_t, prev_valid, last_page);
+    verify_page(shm);      /* 一样 = 显示桥以为早就上屏了（面板 / 驱动没执行）；不一样 = 显示桥这边漏了 */
+}
 static int cmd_run(const char *shm, const char *fifo, const char *ctl)
 {
     int sfd = open(shm, O_RDWR | O_CREAT, 0660);
@@ -3449,9 +4417,32 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
         if (pthread_create(&th, NULL, waiter_main, NULL) == 0) waiter_on = 1;
     }
     int pfd = waiter_on ? busy_pipe[0] : -1;
+    {
+        const char *sl = strrchr(fifo, '/');
+        if (sl && (size_t)(sl - fifo) < sizeof(g_stylus_ready_path) - 16)
+            snprintf(g_stylus_ready_path, sizeof(g_stylus_ready_path), "%.*s/stylus_ready", (int)(sl - fifo), fifo);
+        else
+            snprintf(g_stylus_ready_path, sizeof(g_stylus_ready_path), "%s/stylus_ready", ctl);
+        stylus_write_ready(0);
+    }
     stylus_open();
     while (!quit) {
         bg_tick(sleepf);    /* gesture badge (BADGE) */
+        if (tr_page >= 0) {     /* 撕裂补刷（torn_retry_arm） */
+            long long nt = now_ms();
+            if (access(sleepf, F_OK) == 0) tr_page = -1;          /* 屏保：醒来整屏重画，不用补 */
+            else if (nt >= tr_at) {
+                /* 有被扣着的帧就让它先画（它也会读这些行），补刷排到它之后，到时候只补还不一样的 */
+                if (held_page >= 0) tr_at = held_until > nt ? held_until + 1 : nt + 50;
+                else if (fr_valid) tr_at = nt + 50;                 /* H 提示在等它的帧 */
+                else if (nt - tr_t0 < TORN_WAIT_MAX_MS && torn_writer_busy()) {   /* 应用还在画这一帧：再等，最多到上限 */
+                    tr_waits++;
+                    tr_at = nt + TORN_RETRY_MS;
+                    if (tr_at > tr_t0 + TORN_WAIT_MAX_MS) tr_at = tr_t0 + TORN_WAIT_MAX_MS;
+                }
+                else { __atomic_store_n(&main_hot, 1, __ATOMIC_RELEASE); torn_retry_run(fbmem); }   /* i.MX：等待线程先别进 fb ioctl */
+            }
+        }
         fd_set rf;
         FD_ZERO(&rf);
         FD_SET(ffd, &rf);
@@ -3485,19 +4476,32 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
             if (deadline < 0 || d < deadline) deadline = d;
         }
         if (bg_on && (deadline < 0 || bg_until < deadline)) deadline = bg_until;   /* gesture badge: take it down on time */
+        if (tr_page >= 0 && (deadline < 0 || tr_at < deadline)) deadline = tr_at;   /* 撕裂补刷 */
+        {   /* S17 静默对账 */
+            long long d = rc_due(nowt, held_page >= 0);
+            if (d >= 0 && (deadline < 0 || d < deadline)) deadline = d;
+        }
+        {   /* S20 碰撞补发 */
+            long long d = cf_due(nowt, held_page >= 0);
+            if (d >= 0 && (deadline < 0 || d < deadline)) deadline = d;
+        }
         pthread_mutex_lock(&swipe_mu);
         if (anim_pending && !anim_struck) { long long d = anim_sent + SWIPE_SLOW_MS; if (deadline < 0 || d < deadline) deadline = d; }
         pthread_mutex_unlock(&swipe_mu);
         int sr;
+        __atomic_store_n(&main_hot, 0, __ATOMIC_RELEASE);
         if (deadline >= 0) {
             long long left = deadline - nowt;
             struct timeval tvh = {(long)((left > 0 ? left : 0) / 1000), (long)(((left > 0 ? left : 0) % 1000) * 1000)};
             sr = select(maxfd + 1, &rf, NULL, NULL, &tvh);
         } else { if (g_adaptive) g_adapt_state = AS_IDLE; sr = select(maxfd + 1, &rf, NULL, NULL, NULL); }
         if (sr < 0) { if (errno != EINTR) usleep(1000); continue; }
+        __atomic_store_n(&main_hot, 1, __ATOMIC_RELEASE);   /* i.MX: the waiter keeps out of the fb ioctl meanwhile */
         g_tlog = timing_flag && access(timing_flag, F_OK) == 0;
         int panel_event = 0;
+        int was_st_active = g_stylus_active;
         if (sr > 0 && stylus_fd >= 0 && FD_ISSET(stylus_fd, &rf)) stylus_poll(sleepf);
+        int stylus_lifted = was_st_active && !g_stylus_active;
         if (sr > 0 && pfd >= 0 && FD_ISSET(pfd, &rf)) { char junk[64]; while (read(pfd, junk, sizeof(junk)) > 0) {} panel_event = 1; }
         long long struck_dt = -1;
         pthread_mutex_lock(&swipe_mu);
@@ -3517,15 +4521,42 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
             pthread_mutex_unlock(&swipe_mu);
         }
         if (do_recover) {   /* a swipe hung the panel: one full refresh of the current picture */
-            held_page = -1; prev_valid = 0; cl_valid = 0; req_y0 = -1; once_dir = -1; anim_next = 0; fr_valid = 0;
+            held_page = -1; prev_valid = 0; cl_valid = 0; req_y0 = -1; once_dir = -1; anim_next = 0; fr_valid = 0; cf_valid = 0; cf_gc16 = 0;
             show_page(fbmem, last_page, M_FULL, 1, 0, 0);
             continue;
         }
-        if (sr == 0 || (panel_event && !FD_ISSET(ffd, &rf))) {
+        int deadline_hit = (deadline >= 0 && now_ms() >= deadline);
+        if (sr == 0 || ((panel_event || deadline_hit || stylus_lifted) && !FD_ISSET(ffd, &rf))) {
             nowt = now_ms();
-            if (access(sleepf, F_OK) == 0) { held_page = -1; cl_valid = 0; burst_dirty = 0; need_full = 1; pend_y0 = -1; qp_valid = 0; scroll_dirty = 0; scroll_frames = 0; scroll_on = 0; fr_valid = 0; bg_dirty = 0; g_scroll_vel = 0; g_adapt_state = AS_IDLE; adapt_last_motion_ms = 0; continue; }
+            if (access(sleepf, F_OK) == 0) { rc_pending = 0; cf_valid = 0; cf_gc16 = 0; held_page = -1; cl_valid = 0; burst_dirty = 0; need_full = 1; pend_y0 = -1; qp_valid = 0; scroll_dirty = 0; scroll_frames = 0; scroll_on = 0; fr_valid = 0; bg_dirty = 0; g_scroll_vel = 0; g_adapt_state = AS_IDLE; adapt_last_motion_ms = 0; g_stylus_active = 0; g_stylus_active_since = 0; g_stylus_ink_dirty = 0; continue; }
             if (held_page >= 0) {
                 int expired = nowt >= held_until;
+                if (held_why == 8) {   /* stylus direct ink hold: defer SF frames only while pen is dragging; release as-is on lift (no 120ms settle, no M_REAGL re-flash) */
+                    if (g_stylus_active && g_stylus_active_since > 0 && nowt - g_stylus_active_since >= STYLUS_HOLD_MAX_MS) {
+                        fprintf(stderr, "[%lld] epd: stylus hold timeout (%d ms), releasing stuck active state\n", nowt, STYLUS_HOLD_MAX_MS);
+                        g_stylus_active = 0;
+                        g_stylus_active_since = 0;
+                    }
+                    if (g_stylus_active) {
+                        held_until = nowt + 50;
+                        continue;
+                    }
+                    int hp = held_page, hm = held_mode;
+                    held_page = -1; held_why = 0;
+                    last_draw_ms = nowt;
+                    if (pend_y0 >= 0) { req_y0 = pend_y0; req_y1 = pend_y1; pend_y0 = -1; } else req_y0 = -1;
+                    if (g_rot || !g_stylus_clip_on || req_y0 < 0 || (req_y1 > g_stylus_cy0 && req_y0 < g_stylus_cy1))
+                        g_stylus_ink_dirty = 0;
+                    if (g_tlog)
+                        fprintf(stderr, "[%lld] epd: stylus release: drawing deferred frame mode=%d (rows %d..%d)\n", nowt, hm, req_y0, req_y1);
+                    long long snf = noflip_until;
+                    if (noflip_until < nowt + 1) noflip_until = nowt + 1;
+                    g_noanim = 1;
+                    show_page(fbmem, hp, hm, 0, 0, 0);
+                    g_noanim = 0;
+                    noflip_until = snf;
+                    continue;
+                }
                 if (held_why == 4) {   /* launch hold: the badge after 600 ms, then wait for content / the end of LAUNCH */
                     if (launch_until && nowt < launch_until) {
                         if (!launch_badged) launch_badge();
@@ -3584,11 +4615,16 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
                    (it stays back if another refresh still covers it); after the safety deadline draw it anyway. */
                 if (pend_y0 >= 0) { req_y0 = pend_y0; req_y1 = pend_y1; } else req_y0 = -1;
                 int rc = show_page(fbmem, hp, hm, 0, 0, held_why == 2 && !expired);
+                rc_note(rc == 2 ? "panel busy, frame still kept back" : held_why == 2 ? (expired ? "frame kept back (panel busy) drawn at its deadline" : "frame kept back (panel busy) drawn after a refresh finished")
+                        : "small change drawn after the hold");
                 if (rc == 2) {
                     held_page = hp; held_mode = hm; held_why = 2;   /* keep the first deadline */
                 } else if (rc == 3) {
                     held_page = hp; held_mode = M_FULL; held_why = 3; flash_t0 = nowt; held_until = nowt + flash_quiet_ms;
                 }
+            } else if (cf_valid && cf_due(nowt, 0) >= 0 && cf_due(nowt, 0) <= nowt) {   /* S20 碰撞补发 */
+                __atomic_store_n(&main_hot, 1, __ATOMIC_RELEASE);
+                cf_run(nowt, ffd);
             } else if (scroll_dirty && !scroll_active(nowt) && !cl_valid) {
                 scroll_dirty = 0; scroll_frames = 0;       /* covered by a gray refresh since: nothing to clean */
             } else if (scroll_dirty && cl_valid && !scroll_active(nowt) && !busy_any(nowt) &&
@@ -3616,6 +4652,7 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
                             lightf_pass(cur_y8, W, W, H, cy0, cy1);
                         }
                         runlock(0);
+                        if (lk_torn) torn_retry_arm(last_page, cy0, cy1);   /* 撕裂补刷（这里 g_rot == 0：面板行即逻辑行） */
                     }
                 }
                 if (g_tlog) fprintf(stderr, "[%lld] epd: scroll cleanup %dx%d+%d+%d\n", nowt, x1 - x0, y1 - y0, x0, y0);
@@ -3626,11 +4663,13 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
                 if (big) push_region(0, 0, W, H, cm); else push_region(x0, y0, x1, y1, cm);
                 g_cleaning = 0;
                 if (qp_valid && (big || (qp_x0 >= x0 && qp_y0 >= y0 && qp_x1 <= x1 && qp_y1 <= y1))) { qp_valid = 0; qp_n = 0; qp_lowq = 0; qp_done = nowt; }
+                rc_note(scroll_raw_y8 ? "scroll cleanup" : "scroll cleanup (re-read)");
             } else if (scroll_frames && !scroll_on && !scroll_dirty && !scroll_active(nowt)) {
                 scroll_frames = 0;
             } else if (qp_due() && !scroll_dirty && nowt >= qp_at() && nowt - last_frame_ms >= qpass_ms && !busy_any(nowt) &&
                        !(clean_active() && cl_valid)) {
                 qp_run(nowt);
+                rc_note("quality pass");
             } else if (clean_active() && cl_valid && !scroll_dirty && !scroll_active(nowt) &&
                        nowt - cl_last >= clean_delay_ms() &&
                        nowt - last_frame_ms >= clean_delay_ms() && !busy_any(nowt)) {
@@ -3640,21 +4679,35 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
                 long min_clean_area = (ui_mode == 2 && clean_ms == 0 && !burst_dirty)
                     ? (long)W * H * 15 / 100
                     : (long)W * H * 4 / 100;
+                long drawn = cl_drawn();
                 cl_valid = 0; burst_dirty = 0;
-                if (cl_area < min_clean_area) continue;
+                if (drawn < min_clean_area) continue;   /* what was really drawn 1-bit, not the box around far-apart pieces (#368) */
                 if (g_tlog) fprintf(stderr, "[%lld] epd: 16-gray pass %dx%d+%d+%d\n", nowt, x1 - x0, y1 - y0, x0, y0);
                 /* a picture inside it that is due for the quality pass: the same refresh, sent FULL (one refresh, not two) */
                 int big = cl_area > (long)W * H * 6 / 10;
                 int qin = qp_due() && qp_x0 >= x0 && qp_y0 >= y0 && qp_x1 <= x1 && qp_y1 <= y1;
                 const uint8_t *csrc = (last_page == PAGE_Y8 && !color_active() && prev_valid) ? prev_y8 : cur_y8;
                 g_cleaning = 1;
-                if (big) push_region_src(csrc, 0, 0, W, H, M_REAGL);
+                if (cl_rn > 1 && drawn * 2 < cl_area) {
+                    /* far-apart pieces: clean each one, so the GL16 FULL does not drive the untouched picture between them */
+                    for (int k = 0; k < cl_rn; k++) push_region_src(csrc, cl_r[k][0], cl_r[k][1], cl_r[k][2], cl_r[k][3], M_CLEAN);
+                    big = 0; qin = 0;
+                }
+                else if (big) push_region_src(csrc, 0, 0, W, H, M_REAGL);
                 else push_region_src(csrc, x0, y0, x1, y1, qin ? M_QPASS : M_CLEAN);
                 g_cleaning = 0;
                 if (big || qin) { qp_valid = 0; qp_n = 0; qp_lowq = 0; qp_done = nowt; }
+                rc_note("16-gray pass");
+            } else {
+                long long d = rc_due(nowt, 0);
+                if (d >= 0 && d <= nowt && !busy_any(nowt)) {   /* S17 静默对账 */
+                    __atomic_store_n(&main_hot, 1, __ATOMIC_RELEASE);
+                    rc_run(fbmem, nowt, ffd);
+                }
             }
             continue;
         }
+        if (!FD_ISSET(ffd, &rf)) continue;
         if (alen >= sizeof(acc) - 1) {
             fprintf(stderr, "epd: fifo line too long (%zu bytes), discarding\n", alen);
             alen = 0;
@@ -3666,6 +4719,7 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
 
         /* coalesce every complete line into one bounding box, strongest mode wins */
         int have = 0, bx0 = 0, by0 = 0, bx1 = 0, by1 = 0, mode = M_AUTO, redraw = 0, full = 0, page = -1;
+        char ufull = 0;      /* S23：FULL T / FULL U（用户手势的整屏刷新） */
         int ry0 = LH, ry1 = 0, rall = 0;      /* rows named by "P n y0 y1" lines in this batch; rall: a line without rows */
         long long tstart = 0;
         int merged = 0;      /* the merge loop already waited once in this batch */
@@ -3679,9 +4733,73 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
             if (!strcmp(line, "QUIT")) quit = 1;
             else if (!strcmp(line, "REDRAW")) redraw = 1;
             else if (!strcmp(line, "FULL")) full = 1;
+            else if (!strncmp(line, "FULL ", 5)) { full = 1; ufull = line[5] == 'T' ? 'T' : 'U'; }   /* S23：用户手势（见 ev_dump） */
             else if (!strcmp(line, "VERIFY")) verify_page(fbmem);
             else if (!strncmp(line, "QPASS", 5)) { int v; if (sscanf(line + 5, "%d", &v) == 1 && v >= 0 && v <= 5000) { qpass_ms = v; if (!v) qp_valid = 0; } }
-            else if (!strncmp(line, "STYLUS", 6)) { int v; if (sscanf(line + 6, "%d", &v) == 1) { g_stylus_ink = v != 0; if (!g_stylus_ink) g_stylus_active = 0; fprintf(stderr, "epd: stylus direct ink=%d\n", g_stylus_ink); } }
+            else if (!strncmp(line, "STYLUS_RECT", 11)) {
+                int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+                if (sscanf(line + 11, "%d %d %d %d", &x0, &y0, &x1, &y1) == 4 && x1 > x0 && y1 > y0) {
+                    int maxw = (g_rot == 180) ? VW : LW;
+                    if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0;
+                    if (x1 > maxw) x1 = maxw; if (y1 > LH) y1 = LH;
+                    if (x1 > x0 && y1 > y0) {
+                        int px, py, pw, ph;
+                        rot_rect(x0, y0, x1 - x0, y1 - y0, &px, &py, &pw, &ph);
+                        if (px < 0) { pw += px; px = 0; }
+                        if (py < 0) { ph += py; py = 0; }
+                        if (px + pw > W) pw = W - px;
+                        if (py + ph > H) ph = H - py;
+                        if (pw > 0 && ph > 0) {
+                            g_stylus_cx0 = px; g_stylus_cy0 = py; g_stylus_cx1 = px + pw; g_stylus_cy1 = py + ph;
+                            g_stylus_clip_on = 1;
+                        } else {
+                            g_stylus_clip_on = 0; g_stylus_ink_dirty = 0;
+                        }
+                    } else {
+                        g_stylus_clip_on = 0; g_stylus_ink_dirty = 0;
+                    }
+                } else {
+                    g_stylus_clip_on = 0; g_stylus_ink_dirty = 0;
+                }
+                fprintf(stderr, "epd: stylus clip=%d (%d,%d)-(%d,%d)\n", g_stylus_clip_on, g_stylus_cx0, g_stylus_cy0, g_stylus_cx1, g_stylus_cy1);
+            }
+            else if (!strncmp(line, "STYLUS_TOOL", 11)) {
+                int m = 0, r = 2;
+                int got = sscanf(line + 11, "%d %d", &m, &r);
+                if (got >= 1 && m >= 0 && m <= 2) {
+                    g_stylus_mode = m;
+                    if (got >= 2 && r >= 1 && r <= 6) g_stylus_fixed_r = r;
+                    if (g_stylus_mode == 1) {
+                        g_stylus_active = 0; g_stylus_active_since = 0;
+                        if (held_page >= 0 && held_why == 8) held_until = now_ms();
+                    }
+                    fprintf(stderr, "epd: stylus tool=%d fixed_r=%d\n", g_stylus_mode, g_stylus_fixed_r);
+                }
+            }
+            else if (!strncmp(line, "STYLUS_ACTIVE", 13)) {
+                int v = 0;
+                if (sscanf(line + 13, "%d", &v) == 1) {
+                    int nv = v != 0;
+                    if (nv) { g_stylus_active = 1; g_stylus_active_since = now_ms(); }
+                    else {
+                        g_stylus_active = 0; g_stylus_active_since = 0;
+                        if (held_page >= 0 && held_why == 8) held_until = now_ms();
+                    }
+                    if (tlog) fprintf(stderr, "[%lld] epd: stylus active=%d\n", now_ms(), g_stylus_active);
+                }
+            }
+            else if (!strncmp(line, "STYLUS", 6)) {
+                int v;
+                if (sscanf(line + 6, "%d", &v) == 1) {
+                    g_stylus_ink = v != 0;
+                    if (!g_stylus_ink) {
+                        g_stylus_active = 0; g_stylus_active_since = 0; g_stylus_ink_dirty = 0;
+                        if (held_page >= 0 && held_why == 8) held_until = now_ms();
+                    }
+                    if (stylus_fd >= 0) stylus_write_ready(g_stylus_ink ? 1 : 0);
+                    fprintf(stderr, "epd: stylus direct ink=%d\n", g_stylus_ink);
+                }
+            }
             else if (!strncmp(line, "COLOR", 5)) {
                 int v;
                 if (sscanf(line + 5, "%d", &v) == 1 && v >= 0 && v <= 2) {
@@ -3707,29 +4825,55 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
                     qp_valid = 0; qp_n = 0; qp_lowq = 0;
                     scroll_dirty = 0; scroll_raw_y8 = 0;
                     fr_valid = 0;
+                    g_stylus_ink_dirty = 0;
                 }
             }
             else if (!strncmp(line, "SET ", 4)) {
-                /* SET <gamma> <dither> <flash_every> <invert> [mode] [settle] [lightf] [darken]: display settings from the
-                   desktop, applied at once. lightf / darken missing = off (host scripts from before the filter). */
-                double gm; int dt, fe, iv, um = 0, st = settle_ms, lf = 0, dk = 0;
-                if (sscanf(line + 4, "%lf %d %d %d %d %d %d %d", &gm, &dt, &fe, &iv, &um, &st, &lf, &dk) >= 4) {
-                    /* Only what changes the picture itself (contrast curve, dither, invert, light filter, darken) needs the
+                /* SET <gamma> <dither> <flash_every> <invert> [mode] [settle] [lightf] [darken] [bleach]: display settings from the
+                   desktop, applied at once. lightf / darken missing = off (host scripts from before the filter); bleach missing keeps current. */
+                double gm; int dt, fe, iv, um = 0, st = settle_ms, lf = 0, dk = 0, bl = g_bleach;
+                int sn = sscanf(line + 4, "%lf %d %d %d %d %d %d %d %d", &gm, &dt, &fe, &iv, &um, &st, &lf, &dk, &bl);
+                if (sn >= 4) {
+                    turn1_streak = 0; turn_watch = 0;     /* FLASHNOW: another app / profile, learn its turns again */
+                    int new_lf = (lf >= 0 && lf <= 3) ? lf : 0;
+                    int new_dk = epd_clamp_level(dk);
+                    int new_bl = (sn >= 9) ? epd_clamp_level(bl) : g_bleach;
+                    /* Only what changes the picture itself (contrast curve, dither, invert, light filter, darken, bleach) needs the
                        whole screen redrawn. Switching apps sends SET with the app's own refresh mode / full-flash interval
                        (host appprof.sh): redrawing then put an extra full-screen update on top of the app's first frame. */
                     int lut_changed = gm != g_gamma || (uint8_t)dt != dither || (iv != 0) != g_invert ||
-                                      ((lf >= 0 && lf <= 3) ? lf : 0) != g_lightf || (dk == 1) != g_darken;
+                                      new_lf != g_lightf || new_dk != g_darken || new_bl != g_bleach;
                     settle_ms = st < 0 ? 0 : st > 500 ? 500 : st;
                     g_gamma = gm; dither = (uint8_t)dt; flash_every = fe < 0 ? 0 : fe; g_invert = iv != 0;
                     ui_mode = (um >= 0 && um <= 3) ? um : 0;
-                    g_lightf = (lf >= 0 && lf <= 3) ? lf : 0; g_darken = dk == 1;
+                    g_lightf = new_lf; g_darken = new_dk; g_bleach = new_bl;
                     if (lut_changed) build_lut(g_gamma);
-                    fprintf(stderr, "epd: set contrast=%.2f dither=%d flash=%d invert=%d mode=%d settle=%d lightf=%d darken=%d%s\n",
-                            g_gamma, dither, flash_every, g_invert, ui_mode, settle_ms, g_lightf, g_darken, lut_changed ? "" : " (no redraw)");
+                    fprintf(stderr, "epd: set contrast=%.2f dither=%d flash=%d invert=%d mode=%d settle=%d lightf=%d darken=%d bleach=%d%s\n",
+                            g_gamma, dither, flash_every, g_invert, ui_mode, settle_ms, g_lightf, g_darken, g_bleach, lut_changed ? "" : " (no redraw)");
                     if (lut_changed) redraw = 1;
                 }
             }
-            else if (!strcmp(line, "TOUCH")) last_input_ms = now_ms();
+            else if (!strncmp(line, "DARKEN", 6)) {
+                int v;
+                if (sscanf(line + 6, "%d", &v) == 1) {
+                    v = epd_clamp_level(v);
+                    int changed = (v != g_darken);
+                    g_darken = v;
+                    if (changed) { build_lut(g_gamma); redraw = 1; }
+                    fprintf(stderr, "epd: darken=%d bleach=%d%s\n", g_darken, g_bleach, changed ? "" : " (no redraw)");
+                }
+            }
+            else if (!strncmp(line, "BLEACH", 6)) {
+                int v;
+                if (sscanf(line + 6, "%d", &v) == 1) {
+                    v = epd_clamp_level(v);
+                    int changed = (v != g_bleach);
+                    g_bleach = v;
+                    if (changed) { build_lut(g_gamma); redraw = 1; }
+                    fprintf(stderr, "epd: darken=%d bleach=%d%s\n", g_darken, g_bleach, changed ? "" : " (no redraw)");
+                }
+            }
+            else if (!strcmp(line, "TOUCH")) { last_input_ms = now_ms(); rc_inp = 1; ev_add('T', 0, 0, 0, 0, 0, NULL); }
             else if (line[0] == 'H' && line[1] == ' ') {
                 char c = 'A'; int hx, hy, hw, hh;
                 long long t = now_ms();
@@ -3772,14 +4916,28 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
                     long long t = now_ms();
                     if (v > 10000) v = 10000;
                     freeze_until = v ? t + v : 0;
+                    ev_add('K', 0, 0, 0, 0, (int)v, "FREEZE");
                     if (held_why == 6 && held_page >= 0) held_until = v ? freeze_until : t;
                     if (tlog) fprintf(stderr, "[%lld] epd: freeze %ld ms\n", t, v);
                 }
             }
             else if (!strncmp(line, "FLIPINPUT", 9)) { int v; if (sscanf(line + 9, "%d", &v) == 1 && v >= 0 && v <= 10000) flip_input_ms = v; }
-            else if (!strncmp(line, "FLIPCOUNT", 9)) { int v; if (sscanf(line + 9, "%d", &v) == 1) { flip_count_on = v != 0; flip_count = 0; gc_count = 0; } }
+            /* FLIPCOUNT: only a real switch (home <-> app) starts the count again. The built-in reader repeats FLIPCOUNT 1 just
+               before every page turn (ReaderActivity.turned(), in case the host's FLIPCOUNT 0 for the home package arrives
+               late); resetting the count on each of those kept it at 1/N forever, so KFB_FLASH never flashed in the reader -
+               seen most on inverted / night pages, whose page turns are non-flashing GL16 PARTIAL and pile up ghosting (#404). */
+            else if (!strncmp(line, "FLIPCOUNT", 9)) {
+                int v;
+                if (sscanf(line + 9, "%d", &v) == 1 && (v != 0) != flip_count_on) { flip_count_on = v != 0; flip_count = 0; gc_count = 0; turn1_streak = 0; turn_watch = 0; }
+            }
+            else if (!strncmp(line, "TURNPACE", 8)) { int v; if (sscanf(line + 8, "%d", &v) == 1) turn_pace_on = v != 0; }   /* see show_page_rows */
+            else if (!strncmp(line, "FLASHNOW", 8)) {   /* FLASHNOW <0|1>: page-count flash at once for one-frame turns, see flash_now_on */
+                int v;
+                if (sscanf(line + 8, "%d", &v) == 1) { flash_now_on = v != 0; turn1_streak = 0; turn_watch = 0; }
+            }
             else if (!strncmp(line, "DIR", 3)) {
                 last_input_ms = now_ms();     /* a swipe / tap (veradroid-input) or a page key (vdbtkeys) */
+                rc_inp = 1;
                 /* DIR <dir>: only the direction; the step count comes from ANIM/--anim-steps.
                    Older vinput binaries sent "DIR x 12" and silently overrode the 6-step setting. */
                 int d = anim_dir;
@@ -3788,17 +4946,25 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
                        becomes the direction of the next animated page (mode 1 slid pages up / down, mode 6 / 7
                        turned it into a left / right turn) */
                     if (d == 0 || d == 1) vswipe_t = now_ms();
-                    else if (d == 2 || d == 3) { anim_dir_raw = d; anim_dir = d; vswipe_t = 0; turn_t = now_ms(); turn_win = TURN_ANIM_MS; }
-                    else if (d >= 10 && d <= 13) { anim_dir_raw = d; anim_dir = d - 10; vswipe_t = 0; turn_t = now_ms(); turn_win = TAP_ANIM_MS; }
+                    else if (d == 2 || d == 3) { anim_dir_raw = d; anim_dir = d; vswipe_t = 0; turn_t = now_ms(); turn_win = TURN_ANIM_MS; cz_turn_t = turn_t; }
+                    else if (d >= 10 && d <= 13) { anim_dir_raw = d; anim_dir = d - 10; vswipe_t = 0; turn_t = now_ms(); turn_win = TAP_ANIM_MS; if (d == 12 || d == 13) cz_turn_t = turn_t; }
                 }
             }
             else if (!strncmp(line, "ANIMHOLD", 8)) {   /* ANIMHOLD <ms>: page-slide hold quiet window (0 = off); checked before ANIM */
                 int v;
                 if (sscanf(line + 8, "%d", &v) == 1 && v >= 0 && v <= 500) { anim_quiet_ms = v; if (!v && held_why == 5 && held_page >= 0) held_until = now_ms(); }
             }
-            else if (!strncmp(line, "SWIPEOK", 7)) {    /* SWIPEOK <0|1|2>: hardware swipe allowed (KFB_SWIPE; 2 = page turns only, no one-shots); an automatic switch-off stays */
-                int v;
-                if (sscanf(line + 7, "%d", &v) == 1) { swipe_ok = v == 2 ? 2 : v != 0; if (swipe_ok != 1) { once_dir = -1; anim_next = 0; } }
+            else if (!strncmp(line, "SWIPEOK", 7)) {    /* SWIPEOK <0|1|2|soft>: hardware swipe allowed (2 = page turns only; soft = software strip-wipe on MTK 4.9 like KT5) */
+                char sv[16] = "";
+                if (sscanf(line + 7, "%15s", sv) == 1) {
+                    if (!strcmp(sv, "soft") || !strcmp(sv, "3")) {
+                        g_soft_swipe = 1; swipe_ok = 0; once_dir = -1; anim_next = 0;
+                    } else {
+                        int v = atoi(sv);
+                        g_soft_swipe = 0; swipe_ok = v == 2 ? 2 : v != 0;
+                        if (swipe_ok != 1) { once_dir = -1; anim_next = 0; }
+                    }
+                }
             }
             else if (!strncmp(line, "ANIM", 4)) {
                 /* ANIM <0|1> [dir] [steps] [min_pct]: enable/disable the MTK hardware page-turn animation */
@@ -3815,10 +4981,11 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
                 int v;
                 if (sscanf(line + 7, "%d", &v) == 1 && v >= -1 && v <= 5000) set_pwrdown(v);
             }
-            else if (!strncmp(line, "BADGE ", 6)) bg_command(line + 6);
+            else if (!strncmp(line, "BADGE ", 6)) { ev_add('K', 0, 0, 0, 0, atoi(line + 6), "BADGE"); bg_command(line + 6); }
             else if (!strncmp(line, "LAUNCH", 6)) {
                 int v;
                 if (sscanf(line + 6, "%d", &v) == 1 && v >= 0 && v <= 10000) {
+                    ev_add('K', 0, 0, 0, 0, v, "LAUNCH");
                     if (v == 0) {
                         if (bg_drawn) { if (launch_badged) bg_on = 0; bg_restore(); }
                         launch_end("LAUNCH 0");
@@ -3848,7 +5015,9 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
             else if (!strncmp(line, "SCROLL ", 7)) {
                 int v = atoi(line + 7);
                 long long t = now_ms();
-                if (v) vswipe_t = t;        /* #141: a drag is not a page turn unless a horizontal DIR follows at the lift */
+                rc_inp = 1;
+                ev_add('K', 0, 0, 0, 0, v, "SCROLL");
+                if (v) { vswipe_t = t; cz_turn_t = 0; }        /* #141: a drag is not a page turn unless a horizontal DIR follows at the lift */
                 if (scroll_delay_ms <= 0) { /* off */ }
                 else if (v && !scroll_on) { scroll_on = 1; scroll_t_on = t; scroll_frames = 0; if (tlog) fprintf(stderr, "[%lld] epd: scroll begin\n", t); }
                 else if (!v && scroll_on) {
@@ -3858,8 +5027,8 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
                     if (held_why == 7 && held_page >= 0) held_until = t;
                 }
             }
-            else if (!strncmp(line, "GCN", 3)) { int v; if (sscanf(line + 3, "%d", &v) == 1 && v >= 0 && v <= 1000) { gc_every = v; gc_count = 0; } }
-            else if (!strncmp(line, "NEWWIN", 6)) { int v = 1; sscanf(line + 6, "%d", &v); newwin_until = v ? now_ms() + 3000 : 0; if (v) launch_just_ended = 0; }
+            else if (!strncmp(line, "GCN", 3)) { int v; if (sscanf(line + 3, "%d", &v) == 1 && v >= 0 && v <= 1000) { gc_every = v; gc_count = 0; gc_due = 0; } }
+            else if (!strncmp(line, "NEWWIN", 6)) { int v = 1; sscanf(line + 6, "%d", &v); ev_add('K', 0, 0, 0, 0, v, "NEWWIN"); newwin_until = v ? now_ms() + 3000 : 0; if (v) launch_just_ended = 0; turn1_streak = 0; turn_watch = 0; }
             else if (!strncmp(line, "MONO", 4)) { int v; if (sscanf(line + 4, "%d", &v) == 1 && v >= 0 && v <= 254) mono_level = v; }
             else if (!strncmp(line, "MAXDEFER", 8)) { int v; if (sscanf(line + 8, "%d", &v) == 1 && v >= 0 && v <= 10000) max_defer_ms = v; }
             else if (!strncmp(line, "ADAPTIVE", 8)) {
@@ -3878,15 +5047,34 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
                 pthread_mutex_lock(&busy_mu);
                 ed = ema_du_ms; ed4 = ema_du4_ms; eg = ema_gray_ms;
                 pthread_mutex_unlock(&busy_mu);
-                fprintf(stderr, "[%lld] epd: stats sent=%lu flash=%lu qpass=%lu scroll_frames=%lu scroll_clean=%lu scroll_held=%lu gcn=%lu newwin=%lu text_nodither=%lu tile_dither=%lu adaptive=%d state=%d ema=%d/%d/%d adapt_skip=%lu fastpage=%lu\n",
+                fprintf(stderr, "[%lld] epd: stats sent=%lu flash=%lu qpass=%lu scroll_frames=%lu scroll_clean=%lu scroll_held=%lu gcn=%lu newwin=%lu text_nodither=%lu tile_dither=%lu adaptive=%d state=%d ema=%d/%d/%d adapt_skip=%lu fastpage=%lu flashnow=%lu/%d turnpaced=%lu darken=%d bleach=%d\n",
                         now_ms(), n_sent, n_flash, n_qpass, n_scroll_frames, n_scroll_clean, n_scroll_held, n_gcn, n_newwin, n_text_nodither, n_tile_dither,
-                        g_adaptive, g_adapt_state, ed, ed4, eg, n_adapt_skip, n_adapt_fastpage);
-                fprintf(stderr, "[%lld] epd: fb.lock %s tearlock=%d torn=%lu reader_waits=%lu (max %lld ms) reader_timeouts=%lu writer_waits=%u writer_timeouts=%u\n",
+                        g_adaptive, g_adapt_state, ed, ed4, eg, n_adapt_skip, n_adapt_fastpage, n_flash_now, turn1_streak, n_turn_paced, g_darken, g_bleach);
+                if (imx_paced())
+                    fprintf(stderr, "[%lld] epd: imx wait est=%d/%d/%d/%d ms deferred=%lu tail=%lu\n", now_ms(),
+                            imx_est_ms[0], imx_est_ms[1], imx_est_ms[2], imx_est_ms[3], n_imx_defer, n_imx_tail);
+                fprintf(stderr, "[%lld] epd: fb.lock %s tearlock=%d torn=%lu reader_waits=%lu (max %lld ms) reader_timeouts=%lu writer_waits=%u writer_timeouts=%u tornfix=%d re-read=%lu redrawn=%lu\n",
                         now_ms(), g_lk ? "on" : "none", g_tearlock, n_torn, n_rwait, lk_wait_max, n_rtimeout,
-                        g_lk ? g_lk[LK_WWAIT] : 0u, g_lk ? g_lk[LK_WTIMEOUT] : 0u);
+                        g_lk ? g_lk[LK_WWAIT] : 0u, g_lk ? g_lk[LK_WTIMEOUT] : 0u, g_tornfix, n_tornfix, n_tornfix_drawn);
+                fprintf(stderr, "[%lld] epd: reconcile %s checks=%lu redrawn=%lu px=%lu time avg/max=%lld/%lld us big-collisions=%lu\n",
+                        now_ms(), g_reconcile ? "on" : "off", n_rc, n_rc_fix, n_rc_px, n_rc ? rc_us_sum / (long long)n_rc : 0LL, rc_us_max, n_coll_big);
+                fprintf(stderr, "[%lld] epd: collfix %s fixes=%lu gc16=%lu px=%lu merged=%lu superseded=%lu covered=%lu pending=%d\n",
+                        now_ms(), g_collfix ? "on" : "off", n_cf, n_cf_gc16, n_cf_px, n_cf_merge, n_cf_sup, n_cf_cov, cf_valid);
+                fprintf(stderr, "[%lld] epd: reaglcoll %s gl16=%lu\n", now_ms(), g_reagl_coll > 0 ? "on" : "off", n_reagl_coll);
+                fprintf(stderr, "[%lld] epd: twofinger=%lu userfull=%lu closefix %s fixes=%lu back-to-earlier-screen=%lu\n",
+                        now_ms(), n_twofinger, n_userfull, g_closefix && !g_is_mtk ? "on" : g_closefix ? "on (i.MX only: idle here)" : "off", n_cz, n_cz_ret);
+                fprintf(stderr, "[%lld] epd: darkflash %s fixes=%lu pct=%d\n",
+                        now_ms(), g_darkflash && !g_is_mtk ? "on" : g_darkflash ? "on (i.MX only: idle here)" : "off", n_df, df_pct);
             }
-            else if (!strncmp(line, "NOFLIP", 6)) { int v; if (sscanf(line + 6, "%d", &v) == 1 && v >= 0 && v <= 5000) { noflip_until = now_ms() + v; turn_t = 0; } }
+            else if (!strncmp(line, "NOFLIP", 6)) { int v; if (sscanf(line + 6, "%d", &v) == 1 && v >= 0 && v <= 5000) { noflip_until = now_ms() + v; turn_t = 0; cz_turn_t = 0; fprintf(stderr, "[%lld] epd: NOFLIP %d\n", now_ms(), v); } }
             else if (!strncmp(line, "TEARLOCK", 8)) { int v; if (sscanf(line + 8, "%d", &v) == 1) { g_tearlock = v != 0; fprintf(stderr, "epd: fb.lock %s\n", g_tearlock ? "on" : "off (torn reads only counted)"); } }
+            else if (!strncmp(line, "DIMFRAME", 8)) { int v; if (sscanf(line + 8, "%d", &v) == 1) { g_dimfix = v != 0; if (!g_dimfix && g_dim_frame) { g_dim_frame = 0; build_lut(g_gamma); } fprintf(stderr, "epd: dimframe %s\n", g_dimfix ? "on" : "off"); } }
+            else if (!strncmp(line, "DARKFLASH", 9)) { int v, q = 0; int k = sscanf(line + 9, "%d %d", &v, &q); if (k >= 1) { g_darkflash = v != 0; if (k == 2 && q >= 5 && q <= 100) df_pct = q; fprintf(stderr, "epd: darkflash %s pct=%d\n", g_darkflash ? "on" : "off", df_pct); } }
+            else if (!strncmp(line, "CLOSEFIX", 8)) { int v; if (sscanf(line + 8, "%d", &v) == 1) { g_closefix = v != 0; fprintf(stderr, "epd: closefix %s\n", g_closefix ? "on" : "off"); } }
+            else if (!strncmp(line, "REAGLCOLL", 9)) { int v; if (sscanf(line + 9, "%d", &v) == 1) { g_reagl_coll = v != 0; fprintf(stderr, "epd: reagl collision guard %s\n", g_reagl_coll ? "on" : "off"); } }
+            else if (!strncmp(line, "COLLFIX", 7)) { int v; if (sscanf(line + 7, "%d", &v) == 1) { g_collfix = v != 0; if (!g_collfix) { cf_valid = 0; cf_gc16 = 0; } fprintf(stderr, "epd: collfix %s\n", g_collfix ? "on" : "off"); } }
+            else if (!strncmp(line, "RECONCILE", 9)) { int v; if (sscanf(line + 9, "%d", &v) == 1) { g_reconcile = v != 0; if (!g_reconcile) rc_pending = 0; fprintf(stderr, "epd: reconcile %s\n", g_reconcile ? "on" : "off"); } }
+            else if (!strncmp(line, "TORNFIX", 7)) { int v; if (sscanf(line + 7, "%d", &v) == 1) { g_tornfix = v != 0; if (!g_tornfix) tr_page = -1; fprintf(stderr, "epd: torn-read re-read %s\n", g_tornfix ? "on" : "off"); } }
             else if (!strncmp(line, "TEARCHECK", 9)) { int v; if (sscanf(line + 9, "%d", &v) == 1) g_tearcheck = v != 0; }
             else if (!strncmp(line, "TEARDUMP", 8)) { int v; if (sscanf(line + 8, "%d", &v) == 1) g_teardump = v < 0 ? 0 : v > 50 ? 50 : v; }
             else if (!strncmp(line, "SETTLE2", 7)) { int v; if (sscanf(line + 7, "%d", &v) == 1 && v >= 0 && v <= 400) settle_first = v; }
@@ -3975,7 +5163,7 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
             long long now_s = now_ms();
             int page_band = rall || (ry1 > ry0 && ry0 <= LH * 22 / 100 && ry1 >= LH * 78 / 100 && (ry1 - ry0) * 5 >= LH * 2);
             if (!(have || page >= 0) || settle_ms <= 0 || pace || redraw || full || quit || now_s - last_draw_ms > 350 ||
-                scroll_active(now_s) || (g_adaptive && now_s - last_input_ms < 800) || (launch_until && launch_t0) ||
+                g_stylus_active || scroll_active(now_s) || (g_adaptive && now_s - last_input_ms < 800) || (launch_until && launch_t0) ||
                 (!merged && turn_quiet_ms == 0 && page_band && now_s - last_input_ms < 800)) break;
         }
         {
@@ -3993,7 +5181,8 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
             merged = 1;
             struct timeval tv2 = {0, sw * 1000};
             if (select(ffd + 1, &rf2, NULL, NULL, &tv2) <= 0) break;
-            if (alen >= sizeof(acc) - 1) {
+            if (!FD_ISSET(ffd, &rf)) continue;
+        if (alen >= sizeof(acc) - 1) {
                 fprintf(stderr, "epd: fifo line too long (%zu bytes), discarding\n", alen);
                 alen = 0;
             }
@@ -4006,7 +5195,8 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
 
         if (access(sleepf, F_OK) == 0) {   /* screensaver / boot splash: drop, but remember which page is the newest */
             if (page >= 0) last_page = page;
-            held_page = -1; cl_valid = 0; burst_dirty = 0; need_full = 1; pend_y0 = -1; qp_valid = 0; scroll_dirty = 0; scroll_frames = 0; scroll_on = 0; fr_valid = 0; bg_dirty = 0; g_scroll_vel = 0; g_adapt_state = AS_IDLE; adapt_last_motion_ms = 0;
+            rc_pending = 0;
+            held_page = -1; cl_valid = 0; burst_dirty = 0; need_full = 1; pend_y0 = -1; qp_valid = 0; scroll_dirty = 0; scroll_frames = 0; scroll_on = 0; fr_valid = 0; bg_dirty = 0; g_scroll_vel = 0; g_adapt_state = AS_IDLE; adapt_last_motion_ms = 0; g_stylus_active = 0; g_stylus_active_since = 0; g_stylus_ink_dirty = 0;
             continue;
         }
         /* last_draw_ms arms the settle merging for the frames that follow closely. It used to be set for every frame, also
@@ -4051,15 +5241,72 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
             }
             hint_mode = -1; hr_valid = 0;
         } else if (hint_mode >= 0 && tframe - hint_t > 500) { hint_mode = -1; hr_valid = 0; }
-        if (page >= 0 || have) last_frame_ms = tframe;
+        if (page >= 0) ev_add('F', page, (rall || ry1 <= ry0) ? -1 : ry0, 0, ry1, mode, NULL);
+        else if (have) ev_add('F', bx0, by0, bx1 - bx0, by1 - by0, mode, "D");
+        if (ufull) {         /* S23：先留现场（之前的记录、状态、VERIFY），再整屏刷新 */
+            if (ufull == 'T') n_twofinger++; else n_userfull++;
+            ev_dump(fbmem, ufull, held_page, held_why, last_frame_ms);
+            ev_add('K', 0, 0, 0, 0, 0, ufull == 'T' ? "FULL T" : "FULL U");
+        }
+        if (page >= 0 || have) last_frame_ms = last_frame_ms_g = tframe;
+        if (page >= 0 || have || full || redraw || rc_inp) rc_arm(tframe);    /* S17：新帧 / 触摸之后安静了再对账 */
+        rc_inp = 0;
+        if (page >= 0) {
+            if (rall || ry1 <= ry0) snprintf(rc_rows, sizeof(rc_rows), "%s all rows", page == PAGE_Y8 ? "Y" : "P");
+            else snprintf(rc_rows, sizeof(rc_rows), "%s rows %d-%d", page == PAGE_Y8 ? "Y" : "P", ry0, ry1);
+        }
+        if (full) rc_note("FULL"); else if (redraw) rc_note("REDRAW");
         if (full || redraw || have) last_draw_ms = tframe;
-        if (full) { if (page >= 0) last_page = page; held_page = -1; prev_valid = 0; cl_valid = 0; req_y0 = -1; qp_valid = 0; qp_n = 0; qp_lowq = 0; scroll_dirty = 0; scroll_raw_y8 = 0; fr_valid = 0; show_page(fbmem, last_page, M_FULL, 1, 0, 0); }
-        else if (redraw) { if (page >= 0) last_page = page; held_page = -1; prev_valid = 0; cl_valid = 0; req_y0 = -1; qp_valid = 0; qp_n = 0; qp_lowq = 0; scroll_dirty = 0; scroll_raw_y8 = 0; fr_valid = 0; show_page(fbmem, last_page, (g_invert || no_reagl) ? M_FULL : M_REAGL, 1, 0, 0); }
+        if (full) { if (page >= 0) last_page = page; held_page = -1; g_stylus_active_since = 0; g_stylus_ink_dirty = 0; prev_valid = 0; cl_valid = 0; req_y0 = -1; qp_valid = 0; qp_n = 0; qp_lowq = 0; scroll_dirty = 0; scroll_raw_y8 = 0; fr_valid = 0; show_page(fbmem, last_page, M_FULL, 1, 0, 0); }
+        else if (redraw) { if (page >= 0) last_page = page; held_page = -1; g_stylus_active_since = 0; g_stylus_ink_dirty = 0; prev_valid = 0; cl_valid = 0; req_y0 = -1; qp_valid = 0; qp_n = 0; qp_lowq = 0; scroll_dirty = 0; scroll_raw_y8 = 0; fr_valid = 0; show_page(fbmem, last_page, (g_invert || no_reagl) ? M_FULL : M_REAGL, 1, 0, 0); }
         else if (page >= 0) {
             /* a frame that arrives while a small change is held is drawn at once, whatever its size: it already waited.
                A frame that arrives while another one waits for the panel replaces it (newest picture wins) and keeps
                that one's safety deadline. */
             long long nowt2 = now_ms();
+            if (g_stylus_active && g_stylus_active_since > 0 && nowt2 - g_stylus_active_since >= STYLUS_HOLD_MAX_MS) {
+                fprintf(stderr, "[%lld] epd: stylus hold timeout (%d ms), releasing stuck active state\n", nowt2, STYLUS_HOLD_MAX_MS);
+                g_stylus_active = 0;
+                g_stylus_active_since = 0;
+            }
+            if (mode != M_FULL && g_stylus_active) {
+                /* Direct ink active: yield EPD bandwidth to 240Hz stylus_flush_box only while pen is dragging */
+                if (held_page < 0 || held_why != 8) {
+                    held_mode = (held_page >= 0) ? held_mode : M_AUTO;
+                    held_t0 = nowt2;
+                }
+                held_page = page;
+                held_mode = mode_max(held_mode, mode);
+                held_why = 8;
+                last_page = page;
+                if (rall || ry1 <= ry0) {
+                    pend_y0 = 0; pend_y1 = LH;
+                } else if (pend_y0 < 0) {
+                    pend_y0 = ry0; pend_y1 = ry1;
+                } else {
+                    if (ry0 < pend_y0) pend_y0 = ry0;
+                    if (ry1 > pend_y1) pend_y1 = ry1;
+                }
+                held_until = nowt2 + 50;
+                if (g_tlog)
+                    fprintf(stderr, "[%lld] epd: stylus hold: deferring frame (active=%d, rows %d..%d)\n", nowt2, g_stylus_active, pend_y0, pend_y1);
+                continue;
+            }
+            if (held_why == 8) {
+                if (held_page >= 0) {
+                    mode = mode_max(mode, held_mode);
+                    if (pend_y0 >= 0 && !rall && ry1 > ry0) {
+                        if (pend_y0 < ry0) ry0 = pend_y0;
+                        if (pend_y1 > ry1) ry1 = pend_y1;
+                    } else if (pend_y0 >= 0) {
+                        rall = 1;
+                    }
+                    pend_y0 = -1;
+                }
+                held_page = -1; held_why = 0;
+            }
+            if (g_stylus_ink_dirty && (g_rot || !g_stylus_clip_on || rall || ry1 <= ry0 || (ry1 > g_stylus_cy0 && ry0 < g_stylus_cy1)))
+                g_stylus_ink_dirty = 0;
             if (launch_until) {
                 /* a real first screen that happens to be nearly empty (dark theme, an empty search page) is not held for
                    the whole LAUNCH window: 2.5 s after the first blank frame the app's own picture goes out */
@@ -4161,6 +5408,8 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
             if (r && g_tlog)
                 fprintf(stderr, "[%lld] epd: kept back (%s)\n", now_ms(), r == 1 ? "small change" : r == 3 ? "page-count flash, waiting for the picture to settle" : r == 4 ? "edge strip: page-slide hold" : "panel busy");
             if (r == 2) { held_page = page; held_mode = mode; held_why = 2; if (!was_paced) held_until = nowt2 + 700; }
+            rc_note(r == 1 ? "small change kept back" : r == 2 ? "frame kept back: panel busy" : r == 3 ? "page-count flash waiting" :
+                    r == 4 ? "page-slide hold" : n_sent != sent0 ? (was_paced ? "frame drawn (replaced a kept-back one)" : "frame drawn") : "frame, nothing changed");
             if (n_sent != sent0) {
                 last_draw_ms = tframe;
                 if (g_adaptive) {
@@ -4172,6 +5421,8 @@ static int cmd_run(const char *shm, const char *fifo, const char *ctl)
         }
         else if (have) push(fbmem, bx0, by0, bx1 - bx0, by1 - by0, mode);
     }
+    if (stylus_fd >= 0) { close(stylus_fd); stylus_fd = -1; }
+    stylus_write_ready(0);
     return 0;
 }
 
@@ -4255,7 +5506,15 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--skip-cfa") && i + 1 < argc) skip_cfa = atoi(argv[++i]) != 0;
         else if (!strcmp(argv[i], "--color") && i + 1 < argc) { int v = atoi(argv[++i]); if (v >= 0 && v <= 2) color_mode = v; }
         else if (!strcmp(argv[i], "--anim-min") && i + 1 < argc) anim_min_pct = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "--swipe") && i + 1 < argc) { int v = atoi(argv[++i]); swipe_ok = v == 2 ? 2 : v != 0; }
+        else if (!strcmp(argv[i], "--swipe") && i + 1 < argc) {
+            const char *sv = argv[++i];
+            if (!strcmp(sv, "soft") || !strcmp(sv, "3")) { swipe_ok = 0; g_soft_swipe = 1; }
+            else { int v = atoi(sv); g_soft_swipe = 0; swipe_ok = v == 2 ? 2 : v != 0; }
+        }
+        else if (!strcmp(argv[i], "--soft-swipe") && i + 1 < argc) {
+            g_soft_swipe = atoi(argv[++i]) != 0;
+            if (g_soft_swipe) swipe_ok = 0;
+        }
         else if (!strcmp(argv[i], "--invert") && i + 1 < argc) g_invert = atoi(argv[++i]) != 0;
         else if (!strcmp(argv[i], "--settle-first") && i + 1 < argc) settle_first = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--scroll-du") && i + 1 < argc) burst_du_ms = atoi(argv[++i]);
@@ -4268,7 +5527,8 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--flip-gap") && i + 1 < argc) flip_gap_ms = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--tolerant") && i + 1 < argc) g_tolerant = atoi(argv[++i]) != 0;
         else if (!strcmp(argv[i], "--lightf") && i + 1 < argc) g_lightf = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "--darken") && i + 1 < argc) g_darken = atoi(argv[++i]) == 1;
+        else if (!strcmp(argv[i], "--darken") && i + 1 < argc) g_darken = epd_clamp_level(atoi(argv[++i]));
+        else if (!strcmp(argv[i], "--bleach") && i + 1 < argc) g_bleach = epd_clamp_level(atoi(argv[++i]));
         else if (!strcmp(argv[i], "--rotate") && i + 1 < argc) g_rot = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--vw") && i + 1 < argc) VW = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--rt") && i + 1 < argc) rt_prio = atoi(argv[++i]);

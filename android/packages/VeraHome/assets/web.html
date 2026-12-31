@@ -146,6 +146,7 @@ img.appic{width:40px;height:40px;border-radius:10px;flex:0 0 40px;background:#ff
 .frow.cut{opacity:.5}
 .frow .nm{display:flex;align-items:center;gap:6px;min-width:0}
 .frow .nm .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.frow .nm .fn{color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto;min-width:0}
 .frow .nm input{width:100%}
 .frow .sz,.frow .dt{color:var(--muted);font-size:13px;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .frow .ft{width:28px;height:28px;display:grid;place-items:center;border-radius:7px}
@@ -403,6 +404,25 @@ img.shot{max-width:100%;max-height:75vh;border-radius:10px;border:1px solid var(
  </div>
 </section>
 
+<!-- ================================================================ 微信读书 -->
+<section id="s-weread" data-title="微信读书" hidden>
+ <div class="grid">
+  <div class="card"><div class="h"><svg class="i" data-i="book"></svg>微信读书<span class="sp"></span><span id="wrBadge"></span></div>
+   <div id="wrState"><div class="skel"></div></div>
+   <p class="sub">连接后，Kindle 首页会多一张“微信读书”卡片：本周在微信读书里读了多久（和上周比）、在读的书和进度、最新一条划线；阅读小票上也会单独列一行。只读：不会改你的书架和笔记。数据只存在这台 Kindle 上，最多 6 小时取一次。</p>
+   <input type="password" id="wrKey" placeholder="粘贴 Key（wrk- 开头）" autocomplete="off" spellcheck="false" style="width:100%">
+   <div class="btns" style="margin-top:8px"><button class="btn pri" id="wrSave">保存并测试</button><button class="btn" id="wrTest">测试连接</button><button class="btn dan" id="wrOff">断开</button></div>
+   <div id="wrMsg" class="sub" style="margin-top:8px"></div></div>
+  <div class="card"><div class="h"><svg class="i" data-i="key"></svg>怎么拿到 Key</div>
+   <p class="sub" style="margin-top:0">Key 由微信读书官方提供，绑定你自己的账号：</p>
+   <ol class="sub" style="padding-left:20px;margin:6px 0">
+    <li>手机上打开微信读书 App：我的 → 设置 → 微信读书 Skill，按提示生成 Key 并复制；</li>
+    <li>或者在电脑上打开官方页面 <code>weread.qq.com/r/weread-skills</code>，用微信扫码后复制 Key。</li>
+   </ol>
+   <div class="note">Key 等于你的微信读书账号的读取权限，不要发给别人、不要贴到聊天里。它只存在 Kindle 上 VeraDroid 桌面自己的私有目录，不进设置云备份、诊断日志和问题反馈；网页上只显示前后几位。不用了点“断开”，再到 App 的“微信读书 Skill”里撤销授权。</div></div>
+ </div>
+</section>
+
 <!-- ================================================================ 存储空间 -->
 <section id="s-storage" data-title="存储空间" hidden>
  <div id="stoBody">
@@ -505,7 +525,7 @@ function login(){var b=$('loginBtn');b.disabled=true;
   if(j.ok){$('login').hidden=true;$('pin').value='';$('lmsg').textContent='';init()}else{$('lmsg').textContent=j.msg||'PIN 不对';$('pin').select()}}).catch(function(){b.disabled=false;$('lmsg').textContent='连不上 Kindle：传输是不是关了？'})}
 
 /* =================================================================== navigation */
-var NAV=[['ov','概览','home'],['files','文件','folder'],['up','传书','book'],['apps','应用','grid'],['run','运行','activity'],['sys','系统','settings'],['theme','壁纸与图标','palette'],['ssh','SSH 与诊断','terminal'],['log','日志','list'],['-'],['bt','蓝牙','bluetooth'],['storage','存储空间','drive']];
+var NAV=[['ov','概览','home'],['files','文件','folder'],['up','传书','book'],['apps','应用','grid'],['run','运行','activity'],['sys','系统','settings'],['theme','壁纸与图标','palette'],['ssh','SSH 与诊断','terminal'],['log','日志','list'],['weread','微信读书','book'],['-'],['bt','蓝牙','bluetooth'],['storage','存储空间','drive']];
 var TABS=['ov','files','apps','sys'],cur='ov',timers={};
 function buildNav(){var h='';NAV.forEach(function(n){if(n[0]==='-'){h+='<div class="navsep"></div>';return}h+='<button class="nav" data-go="'+n[0]+'">'+svg(n[2])+'<span>'+n[1]+'</span><span class="badge" id="nb-'+n[0]+'" hidden></span></button>'});$('navList').innerHTML=h;
  var t='';TABS.forEach(function(k){var n=NAV.filter(function(x){return x[0]===k})[0];t+='<button data-go="'+k+'">'+svg(n[2])+'<span>'+n[1]+'</span></button>'});t+='<button id="moreTab">'+svg('more')+'<span>更多</span></button>';$('tabbar').innerHTML=t}
@@ -520,13 +540,14 @@ function show(t){if(!$('s-'+t))t='ov';cur=t;var secs=document.querySelectorAll('
  try{history.replaceState(null,'','#'+t)}catch(e){}
  stopTimers();every('tasks',3000,pollTasks);
  ({ov:function(){loadOv();every('ov',8000,loadOv)},files:function(){fsOpen(FS.root,FS.path)},apps:function(){loadApps();loadCompile();every('comp',4000,loadCompile)},
-   run:function(){loadRun();every('run',5000,function(){if($('runAuto').checked)loadRun()})},log:function(){loadLog()},ssh:function(){loadSsh();loadAdb()},bt:loadBt,storage:loadStorage,sys:loadSys,theme:loadTheme,up:pollTasks}[t]||function(){})();
+   run:function(){loadRun();every('run',5000,function(){if($('runAuto').checked)loadRun()})},log:function(){loadLog()},ssh:function(){loadSsh();loadAdb()},bt:loadBt,storage:loadStorage,weread:loadWeread,sys:loadSys,theme:loadTheme,up:pollTasks}[t]||function(){})();
  window.scrollTo(0,0)}
 function applyTheme(){var m=localStorage.getItem('vd-theme')||'';if(m)document.documentElement.setAttribute('data-theme',m);else document.documentElement.removeAttribute('data-theme');
  var dark=m==='dark'||(!m&&matchMedia('(prefers-color-scheme: dark)').matches);$('themeBtn').innerHTML=svg(dark?'sun':'moon')+'<span>'+(m?(dark?'深色（手动）':'浅色（手动）'):'跟随系统')+'</span>'}
 $('themeBtn').onclick=function(){var m=localStorage.getItem('vd-theme')||'';try{localStorage.setItem('vd-theme',m===''?'dark':m==='dark'?'light':'')}catch(e){}applyTheme()};
 
-function init(){refreshToken().then(function(){return api('/api/state')}).then(function(j){LOGGED=true;
+var TXTMAX=8388608;
+function init(){refreshToken().then(function(){return api('/api/state')}).then(function(j){LOGGED=true;if(j.txtMax>0)TXTMAX=j.txtMax;
  $('sideDev').textContent=(j.name||'')+(j.home?' · 桌面 '+j.home:'');
  var h=(location.hash||'').slice(1);show($('s-'+h)?h:cur)}).catch(function(){})}
 
@@ -583,7 +604,7 @@ function qStart(it){QACT++;it.state='run';it.xhr=null;it.t0=Date.now();it.lastT=
    var rErr=r.ok===false||r.state==='error'||Boolean(r.error);
    if(x.status==401){it.state='err';it.msg='登录过期';sessionExpired()}
    else if(x.status==403&&j.csrf){refreshToken().then(function(){if(it.state==='run')it.state='wait';qRender();qPump()}).catch(function(){it.state='err';it.msg='会话过期，请重新登录';sessionExpired();qRender();qPump()});return}
-   else if(j.ok&&!rErr){it.state='done';it.msg=r.msg||'完成';it.loaded=it.total}
+   else if(j.ok&&!rErr){it.state='done';it.msg=(r.title?'《'+r.title+'》'+(r.author?' '+r.author:'')+' · ':'')+(r.msg||'完成');it.loaded=it.total}
    else{it.state='err';it.msg=r.error||r.msg||j.error||j.msg||('HTTP '+x.status)}
    if(it.after)it.after(it);qRender();qPump()};
   x.onerror=function(){QACT--;it.state='err';it.msg='网络中断（空间不够或传输被关时也会这样）';qRender();qPump()};
@@ -616,14 +637,20 @@ function hasFiles(e){var t=e.dataTransfer&&e.dataTransfer.types;return t&&Array.
 var upTo='books';
 $('upTo').onclick=function(e){var v=e.target.getAttribute('data-v');if(!v)return;upTo=v;var b=this.querySelectorAll('button');for(var i=0;i<b.length;i++)b[i].classList.toggle('on',b[i]===e.target)};
 $('upPick').onclick=function(){$('upFile').click()};
-$('upFile').onchange=function(){sendSimple(this.files,'/api/upload?to='+upTo);this.value=''};
-bindDrop($('upDrop'),function(dt){sendSimple(dt.files,'/api/upload?to='+upTo)});
+$('upFile').onchange=function(){sendBooks(this.files,'/api/upload?to='+upTo);this.value=''};
+bindDrop($('upDrop'),function(dt){sendBooks(dt.files,'/api/upload?to='+upTo)});
 function sendSimple(files,url,after){for(var i=0;i<files.length;i++)qAdd(files[i],url,null,after)}
+/* #399：超过自带阅读器上限的 TXT 先问要不要按章节切成几本（在 Kindle 上切，每本不超过 5 MB），一本一本问 */
+function sendBooks(files,url){var fs=Array.prototype.slice.call(files);(function next(){var f=fs.shift();if(!f)return;
+ if(!/\.txt$/i.test(f.name)||f.size<=TXTMAX){qAdd(f,url);next();return}
+ var n=Math.ceil(f.size/5242880);
+ modal({title:'TXT 太大',body:'<p style="margin:0">「'+esc(f.name)+'」有 '+(f.size/1048576).toFixed(1)+' MB，自带阅读器打不开。要按章节切成几本（约 '+n+' 本，每本不超过 5 MB）吗？</p>',ok:'切开',cancel:'原样保存'}).then(function(ok){
+  qAdd(f,ok?url+'&split=1':url);next()})})()}
 $('linkBtn').onclick=function(){var u=$('link').value.trim();if(!/^https?:\/\//i.test(u)){toast('请输入 http(s) 开头的链接','err');return}
  post('/api/link',{url:u,to:upTo}).then(function(j){if(j.ok){$('link').value='';toast('已开始下载','ok');pollTasks()}else toast(j.msg||'失败','err')})};
 function pollTasks(){api('/api/tasks').then(function(j){var t=(j.tasks||[]).slice().reverse(),h='',running=0;t.forEach(function(x){
  var k=x.kind==='install'?'安装':x.kind==='download'?'下载':'接收';if(x.state==='running')running++;
- h+='<div class="item"><span class="badge '+(x.state==='error'?'err':x.state==='done'?'ok':'acc')+'">'+k+'</span><div class="grow"><div class="ell">'+esc(x.name)+'</div><div class="sub">'+(x.state==='running'&&x.total>0?Math.floor(x.done*100/x.total)+'% · ':'')+esc(x.msg)+'</div></div></div>'});
+ h+='<div class="item"><span class="badge '+(x.state==='error'?'err':x.state==='done'?'ok':'acc')+'">'+k+'</span><div class="grow"><div class="ell">'+esc(x.title?'《'+x.title+'》'+(x.author?' '+x.author:'')+'  '+x.name:x.name)+'</div><div class="sub">'+(x.state==='running'&&x.total>0?Math.floor(x.done*100/x.total)+'% · ':'')+esc(x.msg)+'</div></div></div>'});
  setHTML('tlist',h?'<div class="list">'+h+'</div>':'还没有任务');var nb=$('nb-up');nb.hidden=!running;nb.textContent=running}).catch(function(){})}
 
 /* =================================================================== 文件 */
@@ -632,10 +659,17 @@ try{FS.view=localStorage.getItem('vd-fview')||'list';FS.sort=localStorage.getIte
 $('fSort').value=FS.sort;
 var EXT={img:'jpg jpeg png gif webp bmp',book:'epub pdf mobi azw azw3 kfx txt fb2 djvu cbz cbr',zip:'zip rar 7z gz tgz tar',apk:'apk',txt:'md json conf css opf ncx csv ini xml log yml yaml html htm',font:'ttf otf ttc'};
 var EDIT='txt md json conf css opf ncx csv ini xml log yml yaml'.split(' ');
+var BOOKX='epub pdf mobi azw3 azw prc txt fb2 md markdown docx'.split(' ');
+/* 给一本书上传封面：请求体就是图片本身，Kindle 上裁成书的比例、转灰度，存进 .vdhome（改名、重新扫描都不丢） */
+function coverUp(name){var i=document.createElement('input');i.type='file';i.accept='image/jpeg,image/png,image/webp';i.onchange=function(){var f=i.files[0];if(!f)return;
+ if(f.size>8*1024*1024){toast('图片太大（最多 8 MB）','err');return}var t=toastWait('正在上传封面…');
+ api('/api/fs/cover?'+q({root:FS.root,path:full(name)}),{method:'POST',headers:{'Content-Type':f.type||'application/octet-stream','X-VD-Token':TOKEN},body:f}).then(function(j){t();toast(j.ok?'封面已更换，书库里马上能看到':(j.msg||'上传失败'),j.ok?'ok':'err')},function(){t();toast('上传失败','err')})};i.click()}
 function ext(n){var d=n.lastIndexOf('.');return d<0?'':n.slice(d+1).toLowerCase()}
 function kind(f){if(f.link)return'lnk';if(f.dir)return'dir';var e=ext(f.name);for(var k in EXT)if((' '+EXT[k]+' ').indexOf(' '+e+' ')>=0)return k;return'file'}
 var KIND_IC={dir:'folder',img:'image',book:'book',zip:'archive',apk:'android',txt:'text',font:'font',lnk:'link',file:'file'};
 function full(n){return(FS.path?FS.path+'/':'')+n}
+/* R24：书库读出过书名的书显示《书名》 作者，文件名放在后面小字（Kindle 设置里可关） */
+function bookName(x){return x.title?'《'+x.title+'》'+(x.author?' '+x.author:''):x.name}
 function rootName(r){return r==='kindle'?'Kindle 书库':'Android 存储'}
 function fsOpen(root,path,focusName){FS.root=root;FS.path=path||'';FS.sel={};FS.cur=-1;FS.anchor=-1;$('fFilter').value='';FS.filter='';
  if(!FS.items.length)$('fmList').innerHTML='<div style="padding:12px">'+skel(6)+'</div>';
@@ -650,19 +684,19 @@ function fsOpen(root,path,focusName){FS.root=root;FS.path=path||'';FS.sel={};FS.
 function sortItems(a){var s=FS.sort,m=FS.asc?1:-1;return a.slice().sort(function(x,y){if(x.dir!==y.dir)return x.dir?-1:1;var r=0;
  if(s==='size')r=(x.size||0)-(y.size||0);else if(s==='time')r=(x.time||0)-(y.time||0);else if(s==='type')r=ext(x.name).localeCompare(ext(y.name));
  if(!r)r=x.name.localeCompare(y.name,'zh-CN',{numeric:true});return r*m})}
-function renderFs(){var f=FS.filter.toLowerCase();FS.shown=sortItems(FS.items.filter(function(x){return!f||x.name.toLowerCase().indexOf(f)>=0}));
+function renderFs(){var f=FS.filter.toLowerCase();FS.shown=sortItems(FS.items.filter(function(x){return!f||x.name.toLowerCase().indexOf(f)>=0||(x.title&&x.title.toLowerCase().indexOf(f)>=0)}));
  $('fRo').hidden=!FS.ro;$('fRo').innerHTML=FS.ro?svg('lock')+' '+esc(FS.ro):'';$('fUpBtn').disabled=!!FS.ro;$('fUp').disabled=!FS.path;
  var h='';
  if(!FS.shown.length)h=FS.items.length?empty('search','没有名字里含“'+esc(FS.filter)+'”的文件'):empty('folder','这个文件夹是空的',FS.ro?'':'<div class="sub">把文件或文件夹拖到这里上传，或者 Ctrl/⌘+V 粘贴</div>');
  else if(FS.view==='grid'){h='<div class="fgrid">';FS.shown.forEach(function(x,i){var k=kind(x),thumb=(k==='img'||ext(x.name)==='epub'||ext(x.name)==='pdf')&&!x.link;
   h+='<div class="fcell'+(FS.sel[x.name]?' sel':'')+'" data-i="'+i+'" draggable="'+(!x.locked&&!FS.ro)+'"><div class="th">'+(thumb?'<img loading="lazy" alt="" src="/api/fs/thumb?'+esc(q({root:FS.root,path:full(x.name),w:200}))+'" onerror="this.replaceWith(document.createRange().createContextualFragment(svg(\''+KIND_IC[k]+'\')))">':'<span class="ft '+k+'">'+svg(KIND_IC[k])+'</span>')+'</div>'
-  +'<div class="n" title="'+esc(x.name)+'">'+esc(x.name)+'</div><div class="sz">'+(x.dir?'文件夹':fmt(x.size))+(x.locked?' · 只读':'')+'</div></div>'});h+='</div>'}
+  +'<div class="n" title="'+esc(x.name)+'">'+esc(bookName(x))+'</div><div class="sz">'+(x.dir?'文件夹':fmt(x.size))+(x.locked?' · 只读':'')+'</div></div>'});h+='</div>'}
  else{var ar=function(k){return FS.sort===k?(FS.asc?' ↑':' ↓'):''};
   h='<div class="fhead"><input type="checkbox" id="fAll" aria-label="全选"'+(FS.shown.length&&Object.keys(FS.sel).length===FS.shown.length?' checked':'')+'><span></span><span class="s" data-sort="name">名称'+ar('name')+'</span><span class="s" data-sort="size" style="text-align:right">大小'+ar('size')+'</span><span class="s dt" data-sort="time" style="text-align:right">修改时间'+ar('time')+'</span><span></span></div>';
   FS.shown.forEach(function(x,i){var k=kind(x);
    h+='<div class="frow'+(FS.sel[x.name]?' sel':'')+(i===FS.cur?' cur':'')+(FS.clip&&FS.clip.cut&&FS.clip.root===FS.root&&FS.clip.path===FS.path&&FS.clip.names.indexOf(x.name)>=0?' cut':'')+'" data-i="'+i+'" draggable="'+(!x.locked&&!FS.ro)+'">'
    +(x.locked||FS.ro?'<span title="只读">'+svg('lock')+'</span>':'<input type="checkbox" data-c="'+i+'"'+(FS.sel[x.name]?' checked':'')+' aria-label="选择">')
-   +'<span class="ft '+k+'">'+svg(KIND_IC[k])+'</span><span class="nm"><span class="n" title="'+esc(x.name)+'">'+esc(x.name)+'</span>'+(x.link?'<span class="badge">链接</span>':'')+(x.locked&&!FS.ro?'<span class="badge">只读</span>':'')+'</span>'
+   +'<span class="ft '+k+'">'+svg(KIND_IC[k])+'</span><span class="nm"><span class="n" title="'+esc(x.name)+'">'+esc(bookName(x))+'</span>'+(x.title?'<span class="fn">'+esc(x.name)+'</span>':'')+(x.link?'<span class="badge">链接</span>':'')+(x.locked&&!FS.ro?'<span class="badge">只读</span>':'')+'</span>'
    +'<span class="sz" data-sz="'+esc(x.name)+'">'+(x.dir?(x.du!=null?fmt(x.du):'—'):x.link?'':fmt(x.size))+'</span><span class="dt" title="'+date(x.time)+'">'+rel(x.time)+'</span>'
    +'<button class="btn icon ghost" data-m="'+i+'" aria-label="更多">'+svg('more')+'</button></div>'})}
  $('fmList').innerHTML=h;selUpd();
@@ -777,6 +811,8 @@ function itemMenu(){var ns=selNames(),one=ns.length===1?FS.items.filter(function
  return[one&&one.dir?['open','打开',function(){openItem(one)},0,'Enter']:null,one&&!one.dir?['eye','预览',function(){openItem(one)},0,'Enter']:null,
   one&&!one.dir&&EDIT.indexOf(ext(one.name))>=0?['edit','编辑',function(){editFile(one.name)},0,'',ro]:null,'-',
   one&&!one.dir?['download','下载',function(){location.href='/api/fs/get?'+q({root:FS.root,path:full(one.name)})}]:null,
+  one&&!one.dir&&BOOKX.indexOf(ext(one.name))>=0?['image','上传封面',function(){coverUp(one.name)},0,'',ro]:null,
+  one&&!one.dir&&BOOKX.indexOf(ext(one.name))>=0?['refresh','恢复默认封面',function(){post('/api/fs/coverclear',{root:FS.root,path:full(one.name)}).then(function(j){toast(j.ok?'已恢复默认封面':(j.msg||'失败'),j.ok?'ok':'err')})},0,'',ro]:null,
   ['archive','打包下载（zip）',function(){zipDl(ns)}],'-',
   ['copy','复制',function(){FS.clip={root:FS.root,path:FS.path,names:ns,cut:false};toast('已复制，到目标文件夹按 '+M+'V 或右键“粘贴”');renderFs()},0,M+'C'],
   ['cut','剪切',function(){FS.clip={root:FS.root,path:FS.path,names:ns,cut:true};toast('已剪切，到目标文件夹按 '+M+'V 或右键“粘贴”');renderFs()},0,M+'X',ro],
@@ -1158,6 +1194,21 @@ var STO_ERR={small:'比已用空间加安全余量还小',nospace:'Kindle 剩余
 function stoErr(e){return STO_ERR[e]||e||'失败'}
 function sN(k){return +(STO&&STO['st.'+k])||0}
 function mb(n){return fmt(n*1048576)}
+/* =================================================================== 微信读书 */
+function wrRender(j){if(!j)return;var h;
+ if(!j.configured){h='<p style="margin:0">还没有连接。</p>';setHTML('wrBadge',chip('','', '未连接'))}
+ else{h=kv([['Key',j.hint||''],['上次更新',j.at?date(j.at):'还没取到'],['本周时长',j.week||''],['最近一次',j.err?j.err:(j.tryAt?'正常':'')]]);
+  if(j.upgrade)h+='<p class="sub">微信读书提示接口有新版本；VeraDroid 更新后会跟上，现在照常可用。</p>';
+  setHTML('wrBadge',chip(j.invalid?'warn':'ok','',j.invalid?'连接已失效':'已连接'))}
+ $('wrState').innerHTML=j.configured?'<dl class="kv">'+h+'</dl>':h;
+ $('wrTest').disabled=$('wrOff').disabled=!j.configured}
+function loadWeread(){api('/api/weread').then(wrRender).catch(function(){})}
+function wrDo(op,body,btn){btn.disabled=true;$('wrMsg').textContent=op==='disconnect'?'':'正在连接微信读书…';
+ post('/api/weread/'+op,body).then(function(j){btn.disabled=false;wrRender(j);$('wrMsg').textContent=j.msg||'';if(j.msg)toast(j.msg,j.ok===false?'err':'ok')}).catch(function(){btn.disabled=false;$('wrMsg').textContent='请求失败'})}
+$('wrSave').onclick=function(){var k=$('wrKey').value.trim();if(!k){toast('先粘贴 Key','err');return}$('wrKey').value='';wrDo('key',{key:k},this)};
+$('wrTest').onclick=function(){wrDo('test',{},this)};
+$('wrOff').onclick=function(){var b=this;confirmBox('断开微信读书','删掉这台 Kindle 上保存的 Key 和缓存，首页卡片不再显示。之后请到微信读书 App“我的 → 设置 → 微信读书 Skill”里撤销授权。','断开',true).then(function(ok){if(ok)wrDo('disconnect',{},b)})};
+
 function loadStorage(){api('/api/sys/storage').then(function(j){STO=j;
   if(STO_OFF){var t=j['st.last.time']||'';if(t&&t!==STO_OFF.prev){var ok=j['st.last.result']==='ok';toast(ok?'离线调整完成：'+mb(sN('image')):'调整没有完成：'+stoErr(j['st.last.reason']),ok?'ok':'err');STO_OFF=null;clearInterval(timers.stoOff)}}
   renderStorage()}).catch(function(){if(!STO)setHTML('stoBody',errBox('读取不到存储信息','loadStorage()'))})}

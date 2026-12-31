@@ -847,6 +847,259 @@ int main(void)
         assert(count_sig(8002, SIGKILL) == 1);
     }
 
+    /* 15. perf/sys: adaptive active window. A full /proc walk on every tick only for LAUNCH_FAST_MS after the foreground
+     * package changed; otherwise at most every ACTIVE_SCAN_MS while the user touches. A fg change always walks at once. */
+    {
+        char proc_ad[256], tsf[256];
+        snprintf(proc_ad, sizeof(proc_ad), "%s/proc_adaptive", base);
+        mkdir_p(proc_ad);
+        snprintf(path, sizeof(path), "%s/meminfo", proc_ad);
+        write_str(path, "MemTotal:       524288 kB\nMemAvailable:   262144 kB\n");
+        snprintf(path, sizeof(path), "%s/vmstat", proc_ad);
+        write_str(path, "pgmajfault 100\n");
+        snprintf(tsf, sizeof(tsf), "%s/touch_ts_ad", base);
+        int tfd = open(tsf, O_RDWR | O_CREAT | O_TRUNC, 0644);
+        assert(tfd >= 0);
+        uint64_t ts_val = 100000;
+        assert(write(tfd, &ts_val, sizeof(ts_val)) == (ssize_t)sizeof(ts_val));
+
+        reset_vdmemd_state(work_dir, ctl_dir, proc_ad);
+        prev_pgmaj = 100; have_pgmaj = 1; last_kill_ms = 0;
+        g_adaptive = 1;
+        g_last_scan_ms = 0; g_last_scan_fg[0] = '\0'; g_fg_change_ms = 0; g_prev_fg[0] = '\0';
+        g_touch_ts_retry_ms = -10000;
+        g_touch_ts_path = tsf;
+        setup_mock_proc(proc_ad, 500, 0, "init", -1000, "pid:[4026532222]");
+        setup_mock_proc(proc_ad, 9001, 10101, "com.example.reader", 0, "pid:[4026532222]");
+        snprintf(path, sizeof(path), "%s/fg", ctl_dir);
+        write_str(path, "com.example.reader\n");
+
+        vdmemd_tick(100700, 1, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);   /* fg changed: walk */
+        assert(g_proc_count == 1);
+        setup_mock_proc(proc_ad, 9002, 10102, "com.example.bg1", 900, "pid:[4026532222]");
+        vdmemd_tick(101000, 2, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);   /* launch window: walk every tick */
+        assert(g_proc_count == 2);
+        setup_mock_proc(proc_ad, 9003, 10103, "com.example.bg2", 900, "pid:[4026532222]");
+        vdmemd_tick(103800, 3, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);   /* 2.8 s since the last walk: walk */
+        assert(g_proc_count == 3);
+        setup_mock_proc(proc_ad, 9004, 10104, "com.example.bg3", 900, "pid:[4026532222]");
+        vdmemd_tick(104100, 4, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);   /* active, 300 ms since the walk: skip */
+        assert(g_proc_count == 3);
+        vdmemd_tick(104500, 5, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);   /* 700 ms: still skip */
+        assert(g_proc_count == 3);
+        vdmemd_tick(104850, 6, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);   /* >= 1 s: walk */
+        assert(g_proc_count == 4);
+        /* the user opens another app: the new foreground package is walked at once and thawed / boosted */
+        setup_mock_proc(proc_ad, 9005, 10105, "com.example.other", 0, "pid:[4026532222]");
+        write_str(path, "com.example.other\n");
+        vdmemd_tick(104950, 7, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);
+        assert(g_proc_count == 5);
+        /* emergency memory always walks */
+        setup_mock_proc(proc_ad, 9006, 10106, "com.example.bg4", 900, "pid:[4026532222]");
+        vdmemd_tick(108200, 8, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);   /* idle now (8.2 s after touch), 3.25 s: walk */
+        assert(g_proc_count == 6);
+        setup_mock_proc(proc_ad, 9007, 10107, "com.example.bg5", 900, "pid:[4026532222]");
+        vdmemd_tick(108700, 9, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);   /* idle, 500 ms: skip */
+        assert(g_proc_count == 6);
+        snprintf(path, sizeof(path), "%s/meminfo", proc_ad);
+        write_str(path, "MemTotal:       524288 kB\nMemAvailable:    20480 kB\n");
+        vdmemd_tick(108900, 10, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);  /* emergency: walk */
+        assert(g_proc_count == 7);
+        /* host processes (other pid namespace) are rejected without reading their status */
+        setup_mock_proc(proc_ad, 9100, 0, "kindle.daemon", 0, "pid:[4026531836]");
+        snprintf(path, sizeof(path), "%s/9100/status", proc_ad);
+        unlink(path);
+        assert(pid_in_container(9100) == 0);
+        close(tfd);
+        touch_ts_unmap();
+        g_adaptive = 0;
+    }
+
+    /* 16. #624: quiet list (only the foreground package tracked, nothing stopped / demoted by us): the /proc walk runs at most
+     * every ACTIVE_SCAN_QUIET_MS while the user touches and every IDLE_SCAN_QUIET_MS otherwise; with a background app
+     * around the old intervals (ACTIVE_SCAN_MS / IDLE_SCAN_MS) stay. */
+    {
+        char proc_q[256], tsf[256];
+        snprintf(proc_q, sizeof(proc_q), "%s/proc_quiet", base);
+        mkdir_p(proc_q);
+        snprintf(path, sizeof(path), "%s/meminfo", proc_q);
+        write_str(path, "MemTotal:       524288 kB\nMemAvailable:   262144 kB\n");
+        snprintf(path, sizeof(path), "%s/vmstat", proc_q);
+        write_str(path, "pgmajfault 100\n");
+        snprintf(tsf, sizeof(tsf), "%s/touch_ts_q", base);
+        int tfd = open(tsf, O_RDWR | O_CREAT | O_TRUNC, 0644);
+        assert(tfd >= 0);
+        uint64_t ts_val = 200000;
+        assert(write(tfd, &ts_val, sizeof(ts_val)) == (ssize_t)sizeof(ts_val));
+
+        reset_vdmemd_state(work_dir, ctl_dir, proc_q);
+        prev_pgmaj = 100; have_pgmaj = 1; last_kill_ms = 0;
+        g_adaptive = 1;
+        g_last_scan_ms = 0; g_last_scan_fg[0] = '\0'; g_fg_change_ms = 0; g_prev_fg[0] = '\0';
+        g_touch_ts_retry_ms = -10000;
+        g_touch_ts_path = tsf;
+        setup_mock_proc(proc_q, 500, 0, "init", -1000, "pid:[4026532222]");
+        setup_mock_proc(proc_q, 9201, 10201, "com.example.reader", 0, "pid:[4026532222]");
+        /* the launcher is always in the list (whitelisted, never stopped): it must not keep the list from being quiet */
+        setup_mock_proc(proc_q, 9204, 10204, "com.veradroid.home", 600, "pid:[4026532222]");
+        snprintf(path, sizeof(path), "%s/fg", ctl_dir);
+        write_str(path, "com.example.reader\n");
+
+        vdmemd_tick(200700, 1, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);   /* fg changed: walk */
+        assert(g_last_scan_ms == 200700 && g_proc_count == 2);
+        vdmemd_tick(201500, 2, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);   /* launch window: walk every tick */
+        assert(g_last_scan_ms == 201500);
+        vdmemd_tick(203800, 3, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);   /* active, quiet, 2.3 s since the walk: skip (was: walk) */
+        assert(g_last_scan_ms == 201500);
+        vdmemd_tick(204600, 4, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);   /* 3.1 s: walk */
+        assert(g_last_scan_ms == 204600);
+        vdmemd_tick(206000, 5, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);   /* idle (6 s after the touch), 1.4 s: skip */
+        assert(g_last_scan_ms == 204600);
+        vdmemd_tick(212000, 6, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);   /* idle, quiet, 7.4 s: still skip (was: walk at 2 s) */
+        assert(g_last_scan_ms == 204600);
+        /* a background app starts: found by the next quiet walk, after that the list is not quiet any more */
+        setup_mock_proc(proc_q, 9203, 10203, "com.example.bg", 900, "pid:[4026532222]");
+        vdmemd_tick(214700, 7, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);   /* 10.1 s: walk */
+        assert(g_last_scan_ms == 214700 && g_proc_count == 3);
+        vdmemd_tick(216000, 8, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);   /* idle, not quiet, 1.3 s: skip */
+        assert(g_last_scan_ms == 214700);
+        vdmemd_tick(216800, 9, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);   /* idle, not quiet, 2.1 s: walk (old interval) */
+        assert(g_last_scan_ms == 216800);
+        /* the background app is stopped once its grace period (10 s) is over; from then on it is only watched */
+        vdmemd_tick(219000, 10, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);
+        vdmemd_tick(221100, 11, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);
+        vdmemd_tick(223200, 12, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);
+        assert(count_sig(9203, SIGSTOP) == 0);
+        vdmemd_tick(225300, 13, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);  /* 10.6 s in the background: stopped */
+        assert(g_last_scan_ms == 225300 && count_sig(9203, SIGSTOP) == 1);
+        vdmemd_tick(227500, 14, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);  /* quiet again: 2.2 s, skip */
+        assert(g_last_scan_ms == 225300);
+        vdmemd_tick(232000, 15, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);  /* 6.7 s, still skip */
+        assert(g_last_scan_ms == 225300);
+        /* the system raises the stopped app (a broadcast for it): seen on the next tick, walked and thawed at once */
+        setup_mock_proc(proc_q, 9203, 10203, "com.example.bg", 0, "pid:[4026532222]");
+        vdmemd_tick(233000, 16, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);
+        assert(g_last_scan_ms == 233000 && count_sig(9203, SIGCONT) >= 1);
+        close(tfd);
+        touch_ts_unmap();
+        g_adaptive = 0;
+    }
+
+    /* 17. Kernels without /proc/<pid>/ns/pid (3.0): the container is told by init's root directory. vdmemd starts before the
+     * container has changed its root; the root must be looked at again on later walks or no app is ever recognised
+     * (走查 2.0.205, kv-5136). */
+    {
+        char proc_r[256], root_host[256], root_ct[256];
+        snprintf(proc_r, sizeof(proc_r), "%s/proc_rootid", base);
+        snprintf(root_host, sizeof(root_host), "%s/root_host", base);
+        snprintf(root_ct, sizeof(root_ct), "%s/root_ct", base);
+        mkdir_p(proc_r); mkdir_p(root_host); mkdir_p(root_ct);
+        snprintf(path, sizeof(path), "%s/meminfo", proc_r);
+        write_str(path, "MemTotal:       524288 kB\nMemAvailable:   262144 kB\n");
+        snprintf(path, sizeof(path), "%s/vmstat", proc_r);
+        write_str(path, "pgmajfault 100\n");
+        reset_vdmemd_state(work_dir, ctl_dir, proc_r);
+        prev_pgmaj = 100; have_pgmaj = 1; last_kill_ms = 0;
+        g_last_scan_ms = 0; g_last_scan_fg[0] = '\0'; g_fg_change_ms = 0; g_prev_fg[0] = '\0';
+        setup_mock_proc(proc_r, 700, 0, "init", -1000, NULL);
+        setup_mock_proc(proc_r, 9301, 10301, "com.example.reader", 0, NULL);
+        snprintf(path, sizeof(path), "%s/700/root", proc_r);
+        assert(symlink(root_host, path) == 0);          /* init has not changed its root yet */
+        snprintf(path, sizeof(path), "%s/9301/root", proc_r);
+        assert(symlink(root_ct, path) == 0);
+        snprintf(path, sizeof(path), "%s/pid", work_dir);
+        write_str(path, "700\n");
+        snprintf(path, sizeof(path), "%s/fg", ctl_dir);
+        write_str(path, "com.example.reader\n");
+        vdmemd_tick(300000, 1, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);
+        assert(g_has_pidns == 0 && g_has_root_id == 1 && g_proc_count == 0);
+        snprintf(path, sizeof(path), "%s/700/root", proc_r);
+        unlink(path);
+        assert(symlink(root_ct, path) == 0);            /* now it has */
+        vdmemd_tick(300250, 2, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);
+        assert(g_proc_count == 1);
+        snprintf(path, sizeof(path), "%s/pid", work_dir);
+        write_str(path, "500\n");
+    }
+
+    /* 18. Free-page headroom on kernels without watermark_scale_factor / extra_free_kbytes (prefree_tick): only while the
+     * user reads (no touch for 2 s), only when MemFree is below the target, at most once every 10 s, never more than 24 MB,
+     * not when memory is at the emergency level, off by default. */
+    {
+        char proc_p[256], tsf[256];
+        snprintf(proc_p, sizeof(proc_p), "%s/proc_prefree", base);
+        mkdir_p(proc_p);
+        snprintf(path, sizeof(path), "%s/vmstat", proc_p);
+        write_str(path, "pgmajfault 100\n");
+        snprintf(tsf, sizeof(tsf), "%s/touch_ts_p", base);
+        int tfd = open(tsf, O_RDWR | O_CREAT | O_TRUNC, 0644);
+        assert(tfd >= 0);
+        uint64_t ts_val = 400000;
+        assert(write(tfd, &ts_val, sizeof(ts_val)) == (ssize_t)sizeof(ts_val));
+        reset_vdmemd_state(work_dir, ctl_dir, proc_p);
+        prev_pgmaj = 100; have_pgmaj = 1; last_kill_ms = 0;
+        g_touch_ts_retry_ms = -10000;
+        g_touch_ts_path = tsf;
+        g_prefree_count = 0; g_last_prefree_ms = 0; g_prefree_last_need_kb = 0;
+        snprintf(path, sizeof(path), "%s/meminfo", proc_p);
+        write_str(path, "MemTotal:       514724 kB\nMemFree:           6000 kB\nBuffers:          10000 kB\nCached:          200000 kB\n");
+        g_prefree_kb = 0;                                                        /* off: nothing */
+        vdmemd_tick(403000, 1, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);
+        assert(g_prefree_count == 0);
+        g_prefree_kb = 16000;
+        vdmemd_tick(401000, 2, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);    /* 1 s after the touch: not yet */
+        assert(g_prefree_count == 0);
+        vdmemd_tick(402500, 3, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);    /* 2.5 s: MemFree 6 MB < 16 MB -> 10 MB */
+        assert(g_prefree_count == 1 && g_prefree_last_need_kb == 10000);
+        vdmemd_tick(405000, 4, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);    /* cooldown */
+        assert(g_prefree_count == 1);
+        vdmemd_tick(413000, 5, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);    /* 10.5 s later, still low: again */
+        assert(g_prefree_count == 2);
+        write_str(path, "MemTotal:       514724 kB\nMemFree:          20000 kB\nBuffers:          10000 kB\nCached:          200000 kB\n");
+        vdmemd_tick(424000, 6, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);    /* enough free: nothing */
+        assert(g_prefree_count == 2);
+        g_prefree_kb = 60000;                                                    /* far below a huge target: capped */
+        vdmemd_tick(435000, 7, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);
+        assert(g_prefree_count == 3 && g_prefree_last_need_kb == PREFREE_MAX_KB);
+        g_prefree_kb = 16000;
+        write_str(path, "MemTotal:       514724 kB\nMemFree:           3000 kB\nBuffers:           2000 kB\nCached:           30000 kB\n");
+        vdmemd_tick(446000, 8, 512, &prev_pgmaj, &have_pgmaj, &last_kill_ms);    /* MemAvailable 35 MB < emergency + 8: not now */
+        assert(g_prefree_count == 3);
+        g_prefree_kb = 0;
+        close(tfd);
+        touch_ts_unmap();
+    }
+
+    /* 19. Kernel 3.0 (no MemAvailable, reading /proc/meminfo walks all pages and tasks): meminfo is read once, then /proc/vmstat
+     * gives the same numbers (values of a kv: Buffers + Cached 327128 kB == (active_file + inactive_file + shmem) * 4). */
+    {
+        char proc_v[256];
+        int tot = 0, av = 0;
+        uint64_t pf = 0;
+        snprintf(proc_v, sizeof(proc_v), "%s/proc_vmstat", base);
+        mkdir_p(proc_v);
+        reset_vdmemd_state(work_dir, ctl_dir, proc_v);
+        g_mem_vmstat = 0;
+        snprintf(path, sizeof(path), "%s/meminfo", proc_v);
+        write_str(path, "MemTotal:       514724 kB\nMemFree:          39052 kB\nBuffers:          13860 kB\nCached:          313268 kB\n");
+        char vms[256];
+        snprintf(vms, sizeof(vms), "%s/vmstat", proc_v);
+        write_str(vms, "nr_free_pages 9763\nnr_inactive_file 33910\nnr_active_file 36949\nnr_shmem 10923\npgfault 9\npgmajfault 15796\n");
+        assert(read_meminfo(&tot, &av) == 0 && tot == 502 && av == 357 && g_cur_free_kb == 39052 && g_mem_vmstat == 1);
+        write_str(path, "MemTotal:       514724 kB\nMemFree:              1 kB\nBuffers:              1 kB\nCached:               1 kB\n");
+        tot = av = 0;
+        assert(read_meminfo(&tot, &av) == 0 && tot == 502 && av == 357 && g_cur_free_kb == 39052);      /* meminfo not looked at */
+        assert(read_pgmajfault(&pf) == 0 && pf == 15796);
+        write_str(vms, "pgmajfault 15800\n");                                                          /* no such lines: meminfo again */
+        assert(read_meminfo(&tot, &av) == 0 && av == 0 && g_cur_free_kb == 1);
+        assert(read_pgmajfault(&pf) == 0 && pf == 15800);
+        g_mem_vmstat = 0;
+        write_str(path, "MemTotal:       514724 kB\nMemFree:          39052 kB\nMemAvailable:    300000 kB\nBuffers: 1 kB\nCached: 1 kB\n");
+        write_str(vms, "nr_free_pages 1\nnr_inactive_file 1\nnr_active_file 1\nnr_shmem 1\npgmajfault 1\n");
+        assert(read_meminfo(&tot, &av) == 0 && av == 292 && g_mem_vmstat == 0);                         /* newer kernels: unchanged */
+        assert(read_meminfo(&tot, &av) == 0 && av == 292 && g_cur_free_kb == 39052);
+    }
+
     /* Cleanup temp dir */
     char cmd[320];
     snprintf(cmd, sizeof(cmd), "rm -rf %s", base);

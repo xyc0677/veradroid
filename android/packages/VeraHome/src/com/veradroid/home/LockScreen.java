@@ -75,12 +75,15 @@ final class LockScreen {
             .putInt("fails", 0).putLong("until", 0);
         String s = sessionId();
         if (s != null) e.putString("unlocked_session", s);
-        return e.commit();
+        boolean ok = e.commit();
+        announce(c);
+        return ok;
     }
 
     static void clear(Context c) {
         prefs(c).edit().clear().commit();
         hide();
+        announce(c);
     }
 
     static boolean valid(String pin) { return pin != null && pin.length() >= MIN && pin.length() <= MAX && pin.matches("[0-9]+"); }
@@ -128,7 +131,8 @@ final class LockScreen {
     }
 
     private static void markLocked(Context c) {
-        prefs(c).edit().remove("unlocked_session").commit();
+        // TOPIC #93：用 apply() 异步落盘，避免老机型（如 KPW3）唤醒瞬间在主线程同步 fsync 阻塞 wm.addView()
+        prefs(c).edit().remove("unlocked_session").apply();
     }
 
     static int fails(Context c) { return prefs(c).getInt("fails", 0); }
@@ -150,6 +154,25 @@ final class LockScreen {
     }
 
     static boolean showing() { return view != null; }
+
+    /**
+     * 告诉宿主密码页现在的状态（/dev/kfb/home/lock.state：shown = 已经画在屏幕上，off = 没设密码 / 已解锁）。
+     * 宿主进屏保时先发上锁请求，等这里报出来再冻结 Android（lock.sh lock_wait，#554）：以前固定等 0.3 秒就冻，
+     * 低内存机型上桌面来不及盖，醒来先露出没锁住的那一屏、十几秒后才出密码页。内存盘上的小文件，主线程写没有问题。
+     */
+    private static void report(String state) {
+        try { HostLink.writeAtomic(new java.io.File(HostLink.KFB + "home/lock.state"), (state + "\n").getBytes("UTF-8")); }
+        catch (Throwable ignored) { }
+    }
+
+    /**
+     * 桌面起来时、设置 / 清除密码时各写一次 /dev/kfb/home/lock.v1：内容 pin = 设了密码，nopin = 没设。
+     * 宿主只在内容是 pin 时才在冻结前等 lock.state（没设密码的机器一毫秒都不多等；老桌面不写这个文件，宿主照旧不等）。
+     */
+    static boolean announce(Context c) {
+        try { return HostLink.writeAtomic(new java.io.File(HostLink.KFB + "home/lock.v1"), ((enabled(c) ? "pin" : "nopin") + "\n").getBytes("UTF-8")); }
+        catch (Throwable ignored) { return false; }
+    }
 
     /** 设了密码、而且现在锁着（锁屏盖着，或本次开机还没输对过）。管理网页（Transfer）锁着时只答状态。 */
     static boolean locked(Context c) { return enabled(c) && (showing() || !isUnlocked(c)); }
@@ -190,18 +213,20 @@ final class LockScreen {
 
     static void hide() {
         H.removeCallbacksAndMessages(null);
+        TapZones.cover("lock", false);
         if (view == null) return;
         try { ((WindowManager) view.getContext().getSystemService(Context.WINDOW_SERVICE)).removeView(view); } catch (Throwable ignored) { }
         view = null;
         NavBarService.updateLockState();
+        report("off");
     }
 
     /** 设了密码而且还没盖上：盖上。只在主线程调。 */
     static void show(Context ctx) {
         final Context c = ctx.getApplicationContext();
-        if (!enabled(c)) return;
+        if (!enabled(c)) { report("off"); return; }
         markLocked(c);
-        if (view != null) return;
+        if (view != null) { report("shown"); return; }
         Panel.close();
         final StringBuilder typed = new StringBuilder();
         final int len = prefs(c).getInt("len", 0);
@@ -269,18 +294,31 @@ final class LockScreen {
                     H.postDelayed(render[0], w + 100);
                 } else {
                     int f = fails(c);
-                    msg.setText(L.t(f > 0 ? "密码不对（已错 " + f + " 次，连续错 " + TRIES + " 次起要等，越错等得越久）" : "忘了密码：见“设置 - 设备与更新 - 锁屏密码”里的说明"));
+                    msg.setText(L.t(f > 0 ? "密码不对（已错 " + f + " 次，连续错 " + TRIES + " 次起要等，越错等得越久）" : "忘了密码：用 USB 连电脑，在 veradroid 文件夹里新建 reset-pin.txt，再唤醒一次"));
                 }
             }
         };
 
+        final boolean[] checking = { false };
         final Runnable submit = new Runnable() {
             @Override public void run() {
-                if (typed.length() < MIN) return;
-                String pin = typed.toString();
+                if (checking[0] || typed.length() < MIN) return;
+                final String pin = typed.toString();
                 typed.setLength(0);
-                if (check(c, pin)) { H.removeCallbacks(render[0]); hide(); return; }
-                render[0].run();
+                checking[0] = true;
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        final boolean ok = check(c, pin);
+                        H.post(new Runnable() {
+                            @Override public void run() {
+                                checking[0] = false;
+                                if (view == null) return;
+                                if (ok) { H.removeCallbacks(render[0]); hide(); return; }
+                                render[0].run();
+                            }
+                        });
+                    }
+                }, "lock-check").start();
             }
         };
 
@@ -297,6 +335,7 @@ final class LockScreen {
                 final String key = keys[r * 3 + k];
                 Button b = dpButton(c, key, key.length() == 1 ? (land ? 22 : 30) : (land ? 16 : 20), key.equals("确定"), new View.OnClickListener() {
                     @Override public void onClick(View v) {
+                        if (checking[0]) return;
                         if (waitMs(c) > 0) { H.removeCallbacks(render[0]); render[0].run(); return; }
                         if (key.equals("删除")) { if (typed.length() > 0) typed.setLength(typed.length() - 1); }
                         else if (key.equals("确定")) { submit.run(); return; }
@@ -333,9 +372,15 @@ final class LockScreen {
         try {
             ((WindowManager) c.getSystemService(Context.WINDOW_SERVICE)).addView(root, lp);
             view = root;
+            TapZones.cover("lock", true);   // 点屏翻页区：密码键盘两侧的数字不能变成翻页键
             NavBarService.updateLockState();
             root.requestFocus();
             render[0].run();
+            // 这一帧排进绘制队列之后再报“已盖上”（post 排在第一次布局 / 绘制的后面，再留 150 毫秒给合成）
+            final View shownRoot = root;
+            root.post(new Runnable() { @Override public void run() {
+                shownRoot.postDelayed(new Runnable() { @Override public void run() { if (view == shownRoot) report("shown"); } }, 150);
+            } });
         } catch (Throwable t) {
             android.util.Log.w("VeraHome", "lock overlay: " + t);
             view = null;

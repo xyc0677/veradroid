@@ -66,7 +66,7 @@ for l in pw6 k49 legacy; do
         say() { printf '%s | %s\n' "$1" "$2" >> "$SAYLOG"; }
         fail() { echo "UNEXPECTED_FAIL: $1"; exit 1; }
         df() { printf 'Filesystem 1K-blocks Used Available Use%% Mounted\n/dev/mock 100000 99000 1000 99%% /mnt/base-us\n'; }
-        storage_umount() { echo 1 > "$B/umounted"; }
+        storage_umount() { echo 1 > "$B/umounted"; }; vd_swap_orphan_off() { :; }; sys_swap_off_sure() { :; }
         mounts_under() { return 1; }
         un_clean() { echo 1 > "$B/cleaned"; }
         swapoff() { return 0; }

@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """VeraDroid 对 AOSP 7.1.1 的小改动：精确字符串替换，找不到旧文本就报错（说明源码版本变了）。"""
 import sys, os
-SRC = sys.argv[1]
 PATCHES = [
     # 没有 GPU：所有应用用 CPU 绘制（不走 hwui 的 GLES2），系统界面合成用 libagl（GLES1 软件）
     ("frameworks/base/core/java/android/view/ThreadedRenderer.java",
@@ -407,6 +406,212 @@ PATCHES = [
     ("frameworks/base/services/core/java/com/android/server/am/AppErrors.java",
      "            if (mService.canShowErrorDialogs() || showBackground) {\n                d = new AppNotRespondingDialog(mService,",
      "            if ((mService.canShowErrorDialogs() || showBackground)\n                    && Settings.Global.getInt(mContext.getContentResolver(), \"hide_error_dialogs\", 0) == 0) { // VeraDroid\n                d = new AppNotRespondingDialog(mService,"),
+    # ANR 不再一律杀进程（#421 #389 #384 #391）：上面那条让 hide_error_dialogs=1 时不弹 ANR 框，可 7.1 在“弹不了框”时直接
+    # killAppAtUsersRequest，后台 ANR 也是直接 kill("bg anr")。512 MB 机型上微信读书冷启动主线程因换页卡 10 秒以上，碰上整分钟的
+    # TIME_TICK（闹钟发的有序广播，前台 10 秒超时）就被杀，用户看到“闪退回桌面”。traces 和 dropbox 照常写，之后：
+    # - 广播超时（"Broadcast of ..."）、服务超时（"executing service ..."）：只记日志不杀，立刻清掉 notResponding（之后的输入 ANR
+    #   照常处理）；同时后台复查主线程，连续 120 秒都不处理消息（真卡死）才按原逻辑处理；
+    # - 输入分发超时（"Input dispatching timed out ..."）：先不杀，等最多 10 秒看主线程能不能处理消息，能就当恢复了，还不能才按原逻辑；
+    # - 其他（ContentProvider 等）照旧。不弹任何对话框。
+    # - 同一进程 10 分钟内再次 ANR 只记一行、不再抓 traces（下一条补丁）。
+    # 复查办法：经 binder 给应用发一个 dumpActivity（oneway，在应用主线程上执行，token 为 null 时什么都不写、只关掉管道），
+    # 管道读到 EOF = 主线程处理过消息了。复查出错一律按原逻辑处理。settings global vd_anr_grace=0 可退回原行为（不用重编）。
+    ("frameworks/base/services/core/java/com/android/server/am/AppErrors.java",
+     "        synchronized (mService) {\n"
+     "            mService.mBatteryStatsService.noteProcessAnr(app.processName, app.uid);\n"
+     "\n"
+     "            if (isSilentANR) {\n"
+     "                app.kill(\"bg anr\", true);\n"
+     "                return;\n"
+     "            }\n"
+     "\n"
+     "            // Set the app's notResponding state, and look up the errorReportReceiver\n"
+     "            makeAppNotRespondingLocked(app,\n"
+     "                    activity != null ? activity.shortComponentName : null,\n"
+     "                    annotation != null ? \"ANR \" + annotation : \"ANR\",\n"
+     "                    info.toString());\n",
+     "        if (vdDeferAnr(app, activity, aboveSystem, annotation, isSilentANR, info.toString())) { // VeraDroid\n"
+     "            return;\n"
+     "        }\n"
+     "        vdFinishAnr(app, activity, aboveSystem, annotation, isSilentANR, info.toString());\n"
+     "    }\n"
+     "\n"
+     "    // VeraDroid: hide_error_dialogs=1 时广播 / 服务超时不杀，输入超时先复查 10 秒（见 android/small-patches.py）\n"
+     "    private static final ArraySet<Integer> sVdAnrChecking = new ArraySet<>();\n"
+     "\n"
+     "    // 同一进程 10 分钟内再次 ANR（只看会被 vdDeferAnr 接手的三类）：不再整套抓 traces / 写 dropbox\n"
+     "    private static final ArrayMap<Integer, Long> sVdLastAnr = new ArrayMap<>();\n"
+     "\n"
+     "    private boolean vdRecentAnr(ProcessRecord app, String annotation) {\n"
+     "        if (annotation == null || app.pid <= 0 || app.pid == MY_PID) return false;\n"
+     "        if (!annotation.startsWith(\"Input dispatching timed out\") && !annotation.startsWith(\"Broadcast of \")\n"
+     "                && !annotation.startsWith(\"executing service \")) {\n"
+     "            return false;\n"
+     "        }\n"
+     "        final android.content.ContentResolver cr = mContext.getContentResolver();\n"
+     "        if (Settings.Global.getInt(cr, \"hide_error_dialogs\", 0) == 0\n"
+     "                || Settings.Global.getInt(cr, \"vd_anr_grace\", 1) == 0) {\n"
+     "            return false;\n"
+     "        }\n"
+     "        // 刚解冻 120 秒内的广播 / 服务超时是冻结期间积压下来的（宿主解冻时碰一下 /dev/kfb/thawed），不是应用卡死：\n"
+     "        // 只记一行，不抓 traces（抓一次要给所有进程发 SIGQUIT、写文件，几十秒，正好拖慢解冻后的那一阵；性能数据 2026-12-22）\n"
+     "        if (!annotation.startsWith(\"Input dispatching timed out\")) {\n"
+     "            final long vdThaw = new java.io.File(\"/dev/kfb/thawed\").lastModified();\n"
+     "            if (vdThaw > 0 && Math.abs(System.currentTimeMillis() - vdThaw) < 120000) return true;\n"
+     "        }\n"
+     "        final long now = SystemClock.elapsedRealtime();\n"
+     "        synchronized (sVdLastAnr) {\n"
+     "            for (int i = sVdLastAnr.size() - 1; i >= 0; i--) {\n"
+     "                if (now - sVdLastAnr.valueAt(i) >= 600000) sVdLastAnr.removeAt(i);\n"
+     "            }\n"
+     "            if (sVdLastAnr.containsKey(app.pid)) return true;\n"
+     "            sVdLastAnr.put(app.pid, now);\n"
+     "            return false;\n"
+     "        }\n"
+     "    }\n"
+     "\n"
+     "    private boolean vdDeferAnr(final ProcessRecord app, final ActivityRecord activity,\n"
+     "            final boolean aboveSystem, final String annotation, final boolean isSilentANR,\n"
+     "            final String info) {\n"
+     "        if (annotation == null) return false;\n"
+     "        final android.content.ContentResolver cr = mContext.getContentResolver();\n"
+     "        if (Settings.Global.getInt(cr, \"hide_error_dialogs\", 0) == 0\n"
+     "                || Settings.Global.getInt(cr, \"vd_anr_grace\", 1) == 0) {\n"
+     "            return false;\n"
+     "        }\n"
+     "        final boolean input = annotation.startsWith(\"Input dispatching timed out\");\n"
+     "        if (!input && !annotation.startsWith(\"Broadcast of \")\n"
+     "                && !annotation.startsWith(\"executing service \")) {\n"
+     "            return false;\n"
+     "        }\n"
+     "        final android.app.IApplicationThread thread;\n"
+     "        final int pid;\n"
+     "        synchronized (mService) {\n"
+     "            thread = app.thread;\n"
+     "            pid = app.pid;\n"
+     "            if (thread == null || pid <= 0 || pid == MY_PID || app.killed || app.crashing) {\n"
+     "                return false;\n"
+     "            }\n"
+     "            if (!input) {\n"
+     "                // 广播 / 服务：不杀，也不挡住之后的 ANR（输入超时要能照常处理）\n"
+     "                app.notResponding = false;\n"
+     "                app.notRespondingReport = null;\n"
+     "            }\n"
+     "        }\n"
+     "        final long graceMs = input ? 10000 : 120000;\n"
+     "        synchronized (sVdAnrChecking) {\n"
+     "            if (!input && sVdAnrChecking.contains(pid)) {\n"
+     "                Slog.w(TAG, \"VeraDroid: ANR in \" + app.processName + \" (pid \" + pid\n"
+     "                        + \") not killed, main thread check already running: \" + annotation);\n"
+     "                return true;\n"
+     "            }\n"
+     "            sVdAnrChecking.add(pid);\n"
+     "        }\n"
+     "        Slog.w(TAG, \"VeraDroid: ANR in \" + app.processName + \" (pid \" + pid + \") not killed\"\n"
+     "                + (input ? \" yet\" : \"\") + \", checking its main thread for \" + (graceMs / 1000)\n"
+     "                + \" s: \" + annotation);\n"
+     "        new Thread(\"VdAnrCheck\") {\n"
+     "            @Override\n"
+     "            public void run() {\n"
+     "                final long t0 = SystemClock.uptimeMillis();\n"
+     "                boolean ok = vdMainThreadResponds(thread, graceMs);\n"
+     "                synchronized (sVdAnrChecking) {\n"
+     "                    sVdAnrChecking.remove(pid);\n"
+     "                }\n"
+     "                synchronized (mService) {\n"
+     "                    if (app.pid != pid || app.thread != thread || app.killed) {\n"
+     "                        return; // 进程已经没了 / 换了\n"
+     "                    }\n"
+     "                    if (ok) {\n"
+     "                        if (input) {\n"
+     "                            app.notResponding = false;\n"
+     "                            app.notRespondingReport = null;\n"
+     "                        }\n"
+     "                        Slog.i(TAG, \"VeraDroid: \" + app.processName + \" (pid \" + pid\n"
+     "                                + \") responsive again after \" + (SystemClock.uptimeMillis() - t0)\n"
+     "                                + \" ms, ANR not acted on\");\n"
+     "                        return;\n"
+     "                    }\n"
+     "                    if (!input && app.notResponding) {\n"
+     "                        return; // 期间另一次 ANR（输入）已经在处理\n"
+     "                    }\n"
+     "                    app.notResponding = true;\n"
+     "                }\n"
+     "                Slog.w(TAG, \"VeraDroid: \" + app.processName + \" (pid \" + pid\n"
+     "                        + \") main thread still stuck after \" + (graceMs / 1000) + \" s, handling ANR\");\n"
+     "                vdFinishAnr(app, activity, aboveSystem, annotation, isSilentANR, info);\n"
+     "            }\n"
+     "        }.start();\n"
+     "        return true;\n"
+     "    }\n"
+     "\n"
+     "    // 主线程在 timeoutMs 内处理了我们发去的消息就返回 true；出错返回 false（按原逻辑处理）\n"
+     "    private static boolean vdMainThreadResponds(android.app.IApplicationThread thread, long timeoutMs) {\n"
+     "        android.os.ParcelFileDescriptor[] p = null;\n"
+     "        try {\n"
+     "            p = android.os.ParcelFileDescriptor.createPipe();\n"
+     "            thread.dumpActivity(p[1].getFileDescriptor(), null, \"\", new String[0]);\n"
+     "            p[1].close();\n"
+     "            p[1] = null;\n"
+     "            final long deadline = SystemClock.uptimeMillis() + timeoutMs;\n"
+     "            android.system.StructPollfd[] fds = { new android.system.StructPollfd() };\n"
+     "            fds[0].fd = p[0].getFileDescriptor();\n"
+     "            fds[0].events = (short) android.system.OsConstants.POLLIN;\n"
+     "            byte[] buf = new byte[256];\n"
+     "            while (true) {\n"
+     "                long left = deadline - SystemClock.uptimeMillis();\n"
+     "                if (left <= 0) return false;\n"
+     "                fds[0].revents = 0;\n"
+     "                try {\n"
+     "                    if (android.system.Os.poll(fds, (int) Math.min(left, 60000)) <= 0) continue;\n"
+     "                    if (android.system.Os.read(p[0].getFileDescriptor(), buf, 0, buf.length) <= 0) {\n"
+     "                        return true; // EOF：应用主线程关掉了管道\n"
+     "                    }\n"
+     "                } catch (android.system.ErrnoException e) {\n"
+     "                    if (e.errno != android.system.OsConstants.EINTR) throw e;\n"
+     "                }\n"
+     "            }\n"
+     "        } catch (Exception e) {\n"
+     "            Slog.w(TAG, \"VeraDroid: main thread check failed\", e);\n"
+     "            return false;\n"
+     "        } finally {\n"
+     "            if (p != null) {\n"
+     "                for (android.os.ParcelFileDescriptor f : p) {\n"
+     "                    if (f != null) try { f.close(); } catch (java.io.IOException ignored) {}\n"
+     "                }\n"
+     "            }\n"
+     "        }\n"
+     "    }\n"
+     "\n"
+     "    private void vdFinishAnr(ProcessRecord app, ActivityRecord activity, boolean aboveSystem,\n"
+     "            String annotation, boolean isSilentANR, String info) {\n"
+     "        synchronized (mService) {\n"
+     "            mService.mBatteryStatsService.noteProcessAnr(app.processName, app.uid);\n"
+     "\n"
+     "            if (isSilentANR) {\n"
+     "                app.kill(\"bg anr\", true);\n"
+     "                return;\n"
+     "            }\n"
+     "\n"
+     "            // Set the app's notResponding state, and look up the errorReportReceiver\n"
+     "            makeAppNotRespondingLocked(app,\n"
+     "                    activity != null ? activity.shortComponentName : null,\n"
+     "                    annotation != null ? \"ANR \" + annotation : \"ANR\",\n"
+     "                    info);\n"),
+    # 同一进程 10 分钟内再次 ANR（输入 / 广播 / 服务，且上面的不杀逻辑开着）：只记一行（进程、pid、原因；logcat 带时间，
+    # am_anr 事件照写），不再整套抓所有进程的堆栈写 traces / dropbox（512 MB 上每分钟一次太费 CPU 和读写）；之后照常走不杀 / 复查逻辑。
+    ("frameworks/base/services/core/java/com/android/server/am/AppErrors.java",
+     "        // Log the ANR to the main log.\n        StringBuilder info = new StringBuilder();\n",
+     "        if (vdRecentAnr(app, annotation)) { // VeraDroid：10 分钟内同一进程再次 ANR，不再抓 traces\n"
+     "            String line = \"ANR in \" + app.processName + \" (pid \" + app.pid\n"
+     "                    + \") again within 10 min, traces skipped: \" + annotation;\n"
+     "            Slog.w(TAG, \"VeraDroid: \" + line);\n"
+     "            if (!vdDeferAnr(app, activity, aboveSystem, annotation, isSilentANR, line)) {\n"
+     "                vdFinishAnr(app, activity, aboveSystem, annotation, isSilentANR, line);\n"
+     "            }\n"
+     "            return;\n"
+     "        }\n"
+     "        // Log the ANR to the main log.\n        StringBuilder info = new StringBuilder();\n"),
     # hostnet：Kindle 的 Wi-Fi 在 Android 开机时还没连上（真机 PW4 第一份报告），宿主写的 hostnet 里没有地址，上面那段返回 null，
     # 原来的代码就在 Kindle 自己的 wlan0 上跑 DHCP（拿到第二个租约，应用照样上不了网）。hostnet 模式下一律等 Kindle 自己把网卡配好
     # （VdHostNet.waitForKindle，地址 / 网关直接读内核），绝不跑 DHCP、不改网卡。
@@ -466,6 +671,11 @@ PATCHES = [
     ("frameworks/base/services/core/jni/com_android_server_AlarmManagerService.cpp",
      "        event.events = EPOLLIN | EPOLLWAKEUP;\n",
      "        event.events = EPOLLIN;   // VeraDroid: no wakeup source (Android may be frozen when a timer expires)\n"),
+    # EventHub 同理（perf/battery，#427）：输入设备 fd 带 EPOLLWAKEUP 时，Android 冻结（屏保 / 回 Kindle）后进来一个事件，内核唤醒源就挂到解冻，
+    # Kindle 一直不能休眠。宿主 container.sh 的 epwfix 是同一个改法的二进制版（movt r1,#0x2000 换成 nop.w）。
+    ("frameworks/native/services/inputflinger/EventHub.cpp",
+     "    if (mUsingEpollWakeup) {\n        eventItem.events |= EPOLLWAKEUP;\n    }\n",
+     "    // VeraDroid: no EPOLLWAKEUP on input devices (a frozen Android must not hold a wakeup source and block the Kindle's suspend)\n"),
     # 卸载 / 安装应用时若 netd 短暂超时（NativeDaemonTimeoutException -> IllegalStateException），PermissionMonitor 只抓 RemoteException，
     # 未捕获异常直接击穿主线程拖垮整个 system_server（真实用户诊断 PW5 1.11 实录）。同时兜底 IllegalStateException。
     ("frameworks/base/services/core/java/com/android/server/connectivity/PermissionMonitor.java",
@@ -540,16 +750,56 @@ PATCHES = [
      "        }\n"
      "        return false;\n"
      "    }"),
+    # 横屏模式下锁定 Android 自然方向（Surface.ROTATION_0），防止微信读书等声明 portrait/sensorPortrait 的应用
+    # 强行把横屏画面转回竖屏或倒竖屏（docs/rotation.md 第 7 节）。
+    # 宿主在 KFB_ROTATE=90/270 开机前同时写 persist.veradroid.lockrot=1 与 /dev/kfb/lockrot（LOCK_ROT=0 / KFB_LOCK_ROT=0 可关闭）；
+    # 优先读 SystemProperties，兜底检查 /dev/kfb/lockrot 文件存在性（避免 SELinux/属性初始化竞态）。
+    # Android 运行中可通过 settings put global vd_lock_rot 1（强制锁）/ -1（临时放行）/ 0（跟随属性/标记文件）动态覆写。
+    ("frameworks/base/services/core/java/com/android/server/policy/PhoneWindowManager.java",
+     "    public int rotationForOrientationLw(int orientation, int lastRotation) {\n"
+     "        final int vdLockRot = (mContext != null)\n"
+     "                ? Settings.Global.getInt(mContext.getContentResolver(), \"vd_lock_rot\", 0) : 0;\n"
+     "        if (vdLockRot == 1 || (vdLockRot != -1\n"
+     "                && android.os.SystemProperties.getInt(\"persist.veradroid.lockrot\", 0) == 1)) { // VeraDroid\n"
+     "            return Surface.ROTATION_0;\n"
+     "        }\n",
+     "    public int rotationForOrientationLw(int orientation, int lastRotation) {\n"
+     "        final int vdLockRot = (mContext != null)\n"
+     "                ? Settings.Global.getInt(mContext.getContentResolver(), \"vd_lock_rot\", 0) : 0;\n"
+     "        if (vdLockRot == 1 || (vdLockRot != -1\n"
+     "                && (android.os.SystemProperties.getInt(\"persist.veradroid.lockrot\", 0) == 1\n"
+     "                    || new java.io.File(\"/dev/kfb/lockrot\").exists()))) { // VeraDroid\n"
+     "            return Surface.ROTATION_0;\n"
+     "        }\n", "optional"),
+    ("frameworks/base/services/core/java/com/android/server/policy/PhoneWindowManager.java",
+     "    public int rotationForOrientationLw(int orientation, int lastRotation) {\n",
+     "    public int rotationForOrientationLw(int orientation, int lastRotation) {\n"
+     "        final int vdLockRot = (mContext != null)\n"
+     "                ? Settings.Global.getInt(mContext.getContentResolver(), \"vd_lock_rot\", 0) : 0;\n"
+     "        if (vdLockRot == 1 || (vdLockRot != -1\n"
+     "                && (android.os.SystemProperties.getInt(\"persist.veradroid.lockrot\", 0) == 1\n"
+     "                    || new java.io.File(\"/dev/kfb/lockrot\").exists()))) { // VeraDroid\n"
+     "            return Surface.ROTATION_0;\n"
+     "        }\n"),
 ]
-for patch in PATCHES:
-    rel, old, new = patch[:3]
-    p = os.path.join(SRC, rel)
-    s = open(p, encoding="utf-8").read()
-    if new in s:
-        print("already patched:", rel); continue
-    if old not in s and len(patch) > 3:
-        print("not needed:", rel); continue
-    if old not in s:
-        print("ERROR: text not found in", rel); sys.exit(1)
-    open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
-    print("patched:", rel)
+
+
+def apply_patches(src, only=None):
+    for patch in PATCHES:
+        rel, old, new = patch[:3]
+        if only is not None and rel != only:
+            continue
+        p = os.path.join(src, rel)
+        s = open(p, encoding="utf-8").read()
+        if new in s:
+            print("already patched:", rel); continue
+        if old not in s and len(patch) > 3:
+            print("not needed:", rel); continue
+        if old not in s:
+            print("ERROR: text not found in", rel); sys.exit(1)
+        open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
+        print("patched:", rel)
+
+
+if __name__ == "__main__":
+    apply_patches(sys.argv[1])

@@ -16,12 +16,13 @@
 
 | 键 | 取值（默认） | 作用 | 界面建议 |
 |---|---|---|---|
-| `WIFI_PS` | `auto` \| `on` \| `off`（`auto`） | Wi-Fi 省电。`on` 一直保持 Kindle 的省电模式；`off` Android 运行时关掉省电（下载快、耗电多）；`auto` 平时省电，**传书开着**或 **Wi-Fi 上 ≥ 32 KB/s 持续收数据**（看门狗每 20 秒看一次网卡字节数）时临时关，空闲 1 分钟后恢复。回到 Kindle、屏保、停止时一律交还 Kindle | 设置 → Wi-Fi 与蓝牙：“Wi-Fi 省电：自动 / 始终省电 / 运行时关闭” |
+| `WIFI_PS` | `auto` \| `on` \| `off`（`auto`） | Wi-Fi 省电。`on` 一直保持 Kindle 的省电模式；`off` Android 运行时关掉省电（下载快、耗电多）；`auto` 智能省电：**有人在用**（`WIFI_ACTIVE_S` 秒内摸过屏，默认 60；摸屏那一下由 action.sh poke 立刻关，不等看门狗）、**传书开着**、**商店 / 字体 / OTA 在下载**或 **Wi-Fi 上 ≥ 64 KB/s 持续收数据**时关省电；放下超过 `WIFI_ACTIVE_S` 秒，或一直在翻页但关省电后 `WIFI_QUIET_S` 秒（默认 45）没走网络（静读，翻页不联网）时恢复，静读中看到网络流量（≥ `WIFI_ACT_BYTES`，默认 16 KB / 轮；阅读应用几 KB 的进度同步不算）再关；最近 3 分钟有过大量下载时不恢复。`WIFI_QUIET_S=0` 摸着屏就一直关。`WIFI_ACTIVE_S=0` 回到只看传书 / 下载。驱动切不了（iw / iwconfig 设不上）时记 `wifi.psna` 跳过。回到 Kindle、屏保、空闲冻结、停止时一律交还 Kindle | 设置 → Wi-Fi 与蓝牙：“Wi-Fi 省电：自动 / 始终省电 / 运行时关闭” |
 | `USB_ASK` | `1` \| `0`（`1`） | Android 在前台时插上 USB 线（`com.lab126.hal usbPlugIn`）：`1` 在 Android 里问“已连接电脑：要切换到 USB 传输吗？”，点“切换”= 返回 Kindle（有 MTP 的固件冻结 / 按 `RETURN_MODE`，USB 大容量存储的老固件完全退出），Kindle 接着进 USB 传输；`0` 不问。见 `boot/lib/usb.sh` | 设置 → 设备：“插上 USB 线时询问”；提示框里的“不再询问” |
 | `APP_COMPILE` | `auto` \| `speed` \| `off`（`auto`） | 应用预编译（第 3 节）。`off` = 不在后台编译，安装时恢复以前的做法（957 MB 机型安装时直接 speed） | 设置 → 应用：“自动优化新装的应用” 开关（off / auto） |
 | `TIME_12_24` | `auto` \| `12` \| `24`（`auto`） | Android 的 12 / 24 小时制（`settings put system time_12_24`）。`auto` = 跟 Kindle（第 5 节） | VeraHome 现有的 12 小时制开关改成三选一：“跟随 Kindle / 12 小时 / 24 小时”；桌面时钟读 Android 系统设置即可 |
 | `G_TWO_TAP_ACT` | 动作名（`clear`） | 双指轻点做什么（以前固定整屏刷新） | 设置 → 手势：和四角长按同一个动作选择列表 |
 | `G_TWO_LONG_ACT` | 动作名（`invert`） | 双指长按 2 秒做什么（以前固定反色） | 同上 |
+| `G_DIAG_SHOT` | `0` / `1`（1） | 两根手指同时点两个对角（左上+右下，或右上+左下，第二根手指最多晚 0.35 秒）截图，和 Kindle 自己的手势一样 | 同上 |
 | `GESTURE_HINT` | `all` \| `stuck` \| `off`（`all`） | 手势提示（`docs/gesture-hint.md`）：宿主画的小方块。`all` 每个手势都提示 0.8 秒；`stuck` 只在交给桌面的手势 2 秒没被接走（Android 卡住）时提示“没有响应”；`off` 都不提示。`action.sh` 每次手势都重读 `settings.conf`，apply 后下一个手势就生效 | 设置 → 手势：“手势提示：全部 / 只在没响应时 / 关”（写 `GESTURE_HINT=all|stuck|off`；`default` = 回到默认） |
 
 | `G_TAP` | `0` \| `1`（`1`） | 机身双击翻页：Kindle 的 gesturetapd 有 `gesture_tap` 设备时，Android 在前台时双击机身 = 一次翻页键。没有这个设备的机器（devcap “Base config”）没有效果 | 设置 → 手势：“双击机身翻页”开关；宿主状态里有没有这个设备可以从 `input.log` 看，暂时没进 status |
@@ -389,6 +390,7 @@ PW5 / KT5 / KT6 / Scribe（`host/k49`）。PW6（`host/pw6`）没有镜像，And
 | 同上：整屏闪刷 | `KFB_FLASH` | 0 / 1 / 3 / 6 / 8 / 10 / 20 页 |
 | 设置 → 设备与更新 → 系统与性能 | `WIFI_PS` | auto / on / off |
 | 同上 | `LOWMEM`、`KINDLE_UI` | auto / on / off；auto / keep / freeze / stop（下次启动生效） |
+| 同上 | `MEM_SQUEEZE` | 1 / 0。512 MB 机型读书时反复重读文件页，就把闲着的桌面 / 输入法 / 后台应用压进 zram（不停、不杀，用到时自己换回来）；腾不出多少时再压正在用的应用自己长期不碰的内存（`MEM_SQUEEZE_FG`，1 / 0） |
 | 同上 | `APP_COMPILE` | auto / off；下面显示 `ctl/compile.status`（inotify 跟着变），“全部优化”= 命令 `compile all` |
 
 `LAN_PORTS` 已删除（从来没有实现）。

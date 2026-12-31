@@ -154,6 +154,32 @@ const BUSY_HINT_WIN = '请关掉正在打开 Kindle 的资源管理器窗口和�
 
 let last = { key: '' };
 
+/** macOS 的识别。deps 只给测试用：{ usb: 列 Amazon USB 设备, probe: 打开一次读信息 } */
+async function detectMac(vols, deps) {
+  const amz = await (deps.usb || macAmazonUsb)();
+  const serial = (amz.find((d) => d.serial) || {}).serial || '';
+  if (vols.length) {
+    return keep({ state: 'usb', mode: 'U 盘', device: new FsDevice(vols[0]), root: vols[0], serial, label: path.basename(vols[0]) });
+  }
+  if (!amz.length) {
+    // USB 上刚好看不见一次不算拔掉（#548）：设备重新枚举要一两秒，马上当成拔了就会重新 probe。以前 vdmtp 一关设备就让 Kindle 重新枚举，
+    // 于是“看不见 → 又出现 → 再 probe → 再重新枚举”没完没了；busy 时 10 秒一次的限制也这样被绕过。连着两次看不见才算拔掉。
+    if ((last.state === 'mtp' || last.state === 'busy') && !last.missed) { last.missed = true; return last; }
+    return keep({ state: 'none' });
+  }
+  if (last.missed) last.missed = false;
+  const key = 'mtp:' + serial;
+  if (last.key === key && last.state === 'mtp') return last;
+  // 打不开时别每 2.5 秒去抢一次设备（会干扰正占着它的程序），10 秒试一次
+  if (last.state === 'busy' && last.serial === serial && Date.now() - (last.at || 0) < 10000) return last;
+  const r = await (deps.probe || MacMtpDevice.probe)();
+  if (r.ok) return keep({ state: 'mtp', mode: 'MTP', device: new MacMtpDevice(r), serial: r.serial || serial, label: r.friendly || r.model || 'Kindle', mtpModel: r.model }, key);
+  if (r.error === 'nodevice') {
+    return keep({ state: 'busy', serial, msg: 'Kindle 插着，但没有以 MTP 方式连上。请在 Kindle 上解锁屏幕；如果 Kindle 屏幕上出现“USB 驱动器模式”提示，请按提示操作。' });
+  }
+  return keep({ state: 'busy', serial, msg: (r.error === 'busy' ? BUSY_HINT_MAC : (r.msg || '打不开 Kindle')) });
+}
+
 /**
  * 返回 { state, device, serial, label, mode, msg }
  * state: none（没插）/ usb / mtp / busy（插了但打不开）/ error
@@ -166,24 +192,7 @@ async function detect() {
     return keep({ state: 'usb', mode: 'U 盘', device: new FsDevice(r), root: r, serial: process.env.VDPC_FAKE_SERIAL || '', label: 'Kindle（测试）' });
   }
   const vols = usbVolumes();
-  if (process.platform === 'darwin') {
-    const amz = await macAmazonUsb();
-    const serial = (amz.find((d) => d.serial) || {}).serial || '';
-    if (vols.length) {
-      return keep({ state: 'usb', mode: 'U 盘', device: new FsDevice(vols[0]), root: vols[0], serial, label: path.basename(vols[0]) });
-    }
-    if (!amz.length) return keep({ state: 'none' });
-    const key = 'mtp:' + serial;
-    if (last.key === key && last.state === 'mtp') return last;
-    // 打不开时别每 2.5 秒去抢一次设备（会干扰正占着它的程序），10 秒试一次
-    if (last.state === 'busy' && last.serial === serial && Date.now() - (last.at || 0) < 10000) return last;
-    const r = await MacMtpDevice.probe();
-    if (r.ok) return keep({ state: 'mtp', mode: 'MTP', device: new MacMtpDevice(r), serial: r.serial || serial, label: r.friendly || r.model || 'Kindle', mtpModel: r.model }, key);
-    if (r.error === 'nodevice') {
-      return keep({ state: 'busy', serial, msg: 'Kindle 插着，但没有以 MTP 方式连上。请在 Kindle 上解锁屏幕；如果 Kindle 屏幕上出现“USB 驱动器模式”提示，请按提示操作。' });
-    }
-    return keep({ state: 'busy', serial, msg: (r.error === 'busy' ? BUSY_HINT_MAC : (r.msg || '打不开 Kindle')) });
-  }
+  if (process.platform === 'darwin') return detectMac(vols, {});
   if (process.platform === 'win32') {
     if (vols.length && last.state === 'usb' && last.root === vols[0]) return last;
     const r = await WinMtpDevice.probe();
@@ -221,4 +230,4 @@ function keep(r, key) {
 }
 function forget() { last = { key: '' }; }
 
-module.exports = { detect, forget, usbVolumes, isKindleRoot, macAmazonUsb, serialFromPnp, linuxGvfsMtp, linuxAmazonUsb, linuxMounts, mountOf, linuxManualMounts };
+module.exports = { detect, detectMac, forget, usbVolumes, isKindleRoot, macAmazonUsb, serialFromPnp, linuxGvfsMtp, linuxAmazonUsb, linuxMounts, mountOf, linuxManualMounts };

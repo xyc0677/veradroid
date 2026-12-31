@@ -738,3 +738,62 @@ Android 马上关闭做离线调整，完成后自动重启	Android will shut do
 ）	)
 （	(
 ：	: 
+TXT 太大	TXT too large
+「{0}」有 {1} MB，自带阅读器打不开。要按章节切成几本（约 {2} 本，每本不超过 5 MB）吗？	“{0}” is {1} MB, too large for the built-in reader. Split it by chapter into about {2} books (5 MB or less each)?
+切开	Split
+原样保存	Keep as is
+正在切分…	Splitting…
+已按章节分成 {0} 本	Split by chapter into {0} books
+没找到章节标题，已按大小分成 {0} 本	No chapter headings found; split by size into {0} books
+切分失败，已按原样保存（{0}）	Splitting failed; saved as is ({0})
+# 微信读书（R28）
+微信读书	WeChat Read
+连接后，Kindle 首页会多一张“微信读书”卡片：本周在微信读书里读了多久（和上周比）、在读的书和进度、最新一条划线；阅读小票上也会单独列一行。只读：不会改你的书架和笔记。数据只存在这台 Kindle 上，最多 6 小时取一次。	Once connected, the Kindle home screen gets a “WeChat Read” card: how long you read in WeChat Read this week (compared with last week), the book you are reading and its progress, and your latest highlight; the reading receipt also gets a separate line. Read-only: your shelf and notes are never changed. The data stays on this Kindle and is fetched at most once every 6 hours.
+粘贴 Key（wrk- 开头）	Paste the key (starts with wrk-)
+保存并测试	Save and test
+测试连接	Test connection
+怎么拿到 Key	How to get a key
+Key 由微信读书官方提供，绑定你自己的账号：	The key is issued by WeChat Read and tied to your own account:
+手机上打开微信读书 App：我的 → 设置 → 微信读书 Skill，按提示生成 Key 并复制；	On your phone, open the WeChat Read app: Me → Settings → WeChat Read Skill, generate a key and copy it;
+或者在电脑上打开官方页面 	or open the official page 
+，用微信扫码后复制 Key。	 on a computer, scan the QR code with WeChat and copy the key.
+Key 等于你的微信读书账号的读取权限，不要发给别人、不要贴到聊天里。它只存在 Kindle 上 VeraDroid 桌面自己的私有目录，不进设置云备份、诊断日志和问题反馈；网页上只显示前后几位。不用了点“断开”，再到 App 的“微信读书 Skill”里撤销授权。	The key gives read access to your WeChat Read account: do not share it or paste it into chats. It is kept only in the VeraDroid home screen's private folder on the Kindle and never goes into the settings cloud backup, diagnostic logs or feedback; this page only shows its first and last few characters. When you no longer need it, tap “Disconnect” and revoke it under “WeChat Read Skill” in the app.
+还没有连接。	Not connected yet.
+上次更新	Last update
+还没取到	Not fetched yet
+本周时长	This week
+最近一次	Last attempt
+微信读书提示接口有新版本；VeraDroid 更新后会跟上，现在照常可用。	WeChat Read reports a newer API version; VeraDroid will follow in an update. Everything still works.
+连接已失效	Connection expired
+正在连接微信读书…	Connecting to WeChat Read…
+请求失败	Request failed
+先粘贴 Key	Paste the key first
+断开微信读书	Disconnect WeChat Read
+删掉这台 Kindle 上保存的 Key 和缓存，首页卡片不再显示。之后请到微信读书 App“我的 → 设置 → 微信读书 Skill”里撤销授权。	Deletes the key and cached data on this Kindle; the home card disappears. Afterwards, revoke access in the WeChat Read app under “Me → Settings → WeChat Read Skill”.
+已连接微信读书	Connected to WeChat Read
+Key 已保存，但测试没通过：{0}	Key saved, but the test failed: {0}
+连接正常，已刷新	Connection OK, refreshed
+已断开，本机的 Key 和缓存都删了。还请到微信读书 App“我的 → 设置 → 微信读书 Skill”里撤销授权	Disconnected; the key and cache on this Kindle are deleted. Please also revoke access in the WeChat Read app under “Me → Settings → WeChat Read Skill”
+还没有连接微信读书	WeChat Read is not connected
+这不像微信读书的 Key（应以 wrk- 开头）	This does not look like a WeChat Read key (it should start with wrk-)
+未知操作	Unknown action
+连接已失效，请重新获取 Key	Connection expired, please get a new key
+连不上微信读书（没网或超时），显示的是上次的结果	Cannot reach WeChat Read (offline or timed out); showing the last result
+微信读书返回错误（{0}）	WeChat Read returned an error ({0})
+微信读书服务器返回 HTTP {0}	The WeChat Read server returned HTTP {0}
+微信读书的回包读不出来	Could not read WeChat Read's response
+连接刚刚改过，请再试一次	The connection just changed, please try again
+已断开	Disconnected
+{0}小时{1}分钟	{0} h {1} min
+{0}小时	{0} h
+{0}分钟	{0} min
+文件变短了	The file got shorter
+改名失败：{0}	Rename failed: {0}
+上传封面	Upload cover
+恢复默认封面	Restore default cover
+已恢复默认封面	Default cover restored
+正在上传封面…	Uploading cover…
+封面已更换，书库里马上能看到	Cover changed, the Library shows it right away
+图片太大（最多 8 MB）	Picture too large (max 8 MB)
+这不是书库里认得的书	This is not a book the Library knows
+没有收到图片	No picture received

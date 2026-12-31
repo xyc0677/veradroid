@@ -86,7 +86,8 @@ for h in pw6 k49 legacy; do
     : > "$T/ps/battery_info/uevent"
     : > "$T/ps/bd71827_bat/uevent"
     printf '1000.0 1.0\n' > "$T/up"
-    BAT_UPTIME="$T/up" BAT_PS_DIR="$T/ps" sh -c "$(awk '/^bat_poke_tick\(\)/,/^}/' "host/$h/boot/lib/watchdog.sh"); bat_poke_tick"
+    BAT_UPTIME="$T/up" BAT_PS_DIR="$T/ps" sh -c "$(grep -E '^(fis|rd)\(\) \{' "host/$h/boot/lib/watchdog.sh")
+$(awk '/^bat_poke_tick\(\)/,/^}/' "host/$h/boot/lib/watchdog.sh"); bat_poke_tick"
     [ ! -s "$T/ps/battery_info/uevent" ] || bad "$h bat_poke_tick poked bogus battery_info"
     [ "$(cat "$T/ps/bd71827_bat/uevent")" = change ] || bad "$h bat_poke_tick skipped real bd71827_bat"
 

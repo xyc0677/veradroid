@@ -1,0 +1,49 @@
+# 广告 SDK 的请求域名（AD_BLOCK=1 时写进容器的 /etc/hosts，指向 0.0.0.0）。一行一个域名，# 开头是注释。
+# 只列广告 / 广告统计专用的域名；内容、登录、支付、图片 CDN 等通用域名不要放进来。
+# 穿山甲 / Pangle
+pangolin-sdk-toutiao.com
+api-access.pangolin-sdk-toutiao.com
+pangolin-sdk-toutiao-b.com
+api-access.pangolin-sdk-toutiao-b.com
+pangolin-sdk-toutiao1.com
+api-access.pangolin-sdk-toutiao1.com
+ad.oceanengine.com
+ad.zijieapi.com
+# 优量汇 / 广点通
+mi.gdt.qq.com
+sdk.e.qq.com
+v2.gdt.qq.com
+c.gdt.qq.com
+t.gdt.qq.com
+q.i.gdt.qq.com
+win.gdt.qq.com
+rpt.gdt.qq.com
+adsmind.gdtimg.com
+pgdt.gtimg.cn
+# 快手联盟
+open.e.kuaishou.com
+open.e.kuaishou.cn
+api.e.kuaishou.com
+# 百度联盟
+mobads.baidu.com
+mobads-logs.baidu.com
+wn.pos.baidu.com
+cpro.baidustatic.com
+# TopOn / AnyThink
+api.anythinktech.com
+tk.anythinktech.com
+da.anythinktech.com
+api.toponad.com
+tk.toponad.com
+da.toponad.com
+# Sigmob
+adservice.sigmob.cn
+dc.sigmob.cn
+# 其它常见广告网络
+googleads.g.doubleclick.net
+pagead2.googlesyndication.com
+adservice.google.com
+ads.mopub.com
+adx.ads.oppomobile.com
+api.ad.xiaomi.com
+sdk.beizi.biz

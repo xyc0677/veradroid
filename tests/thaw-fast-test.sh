@@ -1,11 +1,12 @@
 #!/bin/sh
 # perf/thaw: re-entering a frozen Android (veradroid.sh thaw path) draws Android at once.
 #  1 no "正在恢复" splash and no fixed 1 s before the display is released; the release sends one FULL (flash) right after android_thaw
+#  (pw6 / k49 / legacy; legacy got it in x10-thaw)
 #  2 freeze.sh wd_hold finds system_server and its "watchdog" thread with one grep each (was one cat per process / thread);
 #    checked against a real process tree when python3 and /proc are there (Linux): a fake system_server with a thread named watchdog
 cd "$(dirname "$0")/.." || exit 2
 fail() { echo "FAIL: $*"; exit 1; }
-for m in pw6 k49; do
+for m in pw6 k49 legacy; do
     v=host/$m/boot/veradroid.sh; f=host/$m/boot/lib/freeze.sh
     sh -n $v || fail "syntax $v"; sh -n $f || fail "syntax $f"
     blk=$(awk '/^    if \[ -f \$W\/frozen \]; then/ { p = 1 } p { print } p && /t "thawed"/ { exit }' $v)
@@ -14,9 +15,11 @@ for m in pw6 k49; do
     echo "$blk" | grep -q 'sleep 1; rm -f \$X/ctl/sleep' && fail "$v: thaw still waits 1 s before releasing the display"
     echo "$blk" | awk '/android_thaw$/ { a = NR } /rm -f \$X\/ctl\/sleep; \( epd_send FULL/ { b = NR } END { exit !(a && b && a < b) }' \
         || fail "$v: no FULL right after android_thaw"
-    echo "$blk" | awk '/touch \$X\/ctl\/sleep/ { a = NR } /^        framework_stop$/ { b = NR } END { exit !(a && b && a < b) }' \
+    echo "$blk" | awk '/touch \$X\/ctl\/sleep/ { a = NR } /^        framework_stop($|;)/ { b = NR } END { exit !(a && b && a < b) }' \
         || fail "$v: ctl/sleep not set before the Kindle UI is paused"
     grep -q 'xargs grep -lx system_server' $f && grep -q 'grep -lx watchdog /proc/$ss/task/\*/comm' $f || fail "$f: lookup not the single-grep form"
+    grep -q '\[ -f \$W/wd.cache \] && read -r ss wt < \$W/wd.cache' $f || fail "$f: wd.cache read not guarded (logs can't open .../wd.cache when it is missing)"
+    grep -q 'read -r ss wt < \$W/wd.cache 2>/dev/null' $f && fail "$f: unguarded wd.cache read is back"
 done
 if command -v python3 >/dev/null 2>&1 && [ -r /proc/self/comm ] && [ "$(uname)" = Linux ]; then
     T=$(mktemp -d) || exit 2

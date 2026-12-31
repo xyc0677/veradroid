@@ -14,7 +14,8 @@ cd "$WORK"
 [ -f libmtp-$MTPV.tar.gz ] || curl -fsSL -o libmtp-$MTPV.tar.gz https://github.com/libmtp/libmtp/releases/download/v$MTPV/libmtp-$MTPV.tar.gz
 for ARCH in arm64 x86_64; do
     P=$WORK/prefix-$ARCH
-    if [ ! -f "$P/lib/libmtp.a" ]; then
+    M=$WORK/src-$ARCH/libmtp-$MTPV      # vdmtp.c 要用 libmtp 源码里的内部头文件
+    if [ ! -f "$P/lib/libmtp.a" ] || [ ! -f "$M/config.h" ]; then
         rm -rf src-$ARCH && mkdir src-$ARCH && cd src-$ARCH
         tar xjf ../libusb-$USBV.tar.bz2 && tar xzf ../libmtp-$MTPV.tar.gz
         HOSTT=$( [ $ARCH = arm64 ] && echo aarch64-apple-darwin || echo x86_64-apple-darwin )
@@ -27,9 +28,10 @@ for ARCH in arm64 x86_64; do
         [ -f "$P/lib/libmtp.a" ] || { cp libmtp-$MTPV/src/.libs/libmtp.a "$P/lib/" && cp libmtp-$MTPV/src/libmtp.h "$P/include/"; }
         cd "$WORK"
     fi
-    clang -arch $ARCH -mmacosx-version-min=$MINOS -O2 -Wall -I"$P/include" -o vdmtp-$ARCH "$HERE/native/vdmtp.c" \
+    clang -arch $ARCH -mmacosx-version-min=$MINOS -O2 -Wall -I"$P/include" -I"$P/include/libusb-1.0" -I"$M" -I"$M/src" -o vdmtp-$ARCH "$HERE/native/vdmtp.c" \
         "$P/lib/libmtp.a" "$P/lib/libusb-1.0.a" -liconv -framework IOKit -framework CoreFoundation -framework Security
 done
+sh "$HERE/native/test-vdmtp-reset.sh" "$WORK"
 lipo -create -output "$HERE/vendor/mac/vdmtp" vdmtp-arm64 vdmtp-x86_64
 codesign -s - -f "$HERE/vendor/mac/vdmtp" 2>/dev/null || true
 lipo -info "$HERE/vendor/mac/vdmtp"

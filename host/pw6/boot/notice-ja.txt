@@ -11,3 +11,7 @@ VeraDroid: no usable touch screen, not started	VeraDroid：使用できるタッ
 VeraDroid: this firmware (5.17) needs a newer package, reinstall	VeraDroid：このファームウェア（5.17）には新しいパッケージが必要です。再インストールしてください
 VeraDroid: Android could not be started, back to Kindle	VeraDroid：Android を起動できなかったため、Kindle に戻りました
 VeraDroid: the binder module did not load, back to Kindle. Restart the Kindle and try again	VeraDroid：binder モジュールを読み込めなかったため、Kindle に戻りました。Kindle を再起動してからもう一度お試しください
+Computer attached: VeraDroid is closing for USB transfer, open it again after unplugging	パソコンに接続されました：USB 転送のため VeraDroid を終了しています。ケーブルを抜いてからもう一度開いてください
+VeraDroid: the system disk file is incomplete and could not be repaired this time. Restart the Kindle, then try again	VeraDroid：システムディスクのファイルが一部欠けていて、今回は修復できませんでした。Kindle を再起動してから、もう一度お試しください
+VeraDroid: the storage size is still being changed. Please open it again in a few minutes	VeraDroid：ストレージのサイズを変更中です。数分後にもう一度開いてください
+VeraDroid: the system disk could not be opened. Restart the Kindle and try again; if it still fails, please send us the log	VeraDroid：システムディスクを開けませんでした。Kindle を再起動してもう一度お試しください。それでも開けない場合は、ログをお送りください

@@ -83,6 +83,10 @@ public class VocabActivity extends Activity {
                 + "在 Kindle 原生阅读器里查过的词也会自动合进来（回到 VeraDroid 时同步）。\n\n查词要先放词典：把 StarDict 格式的词典放进 Kindle 书库的 dict 文件夹。", 18, false);
             t.setPadding(0, dp(24), 0, 0);
             body.addView(t);
+            if (Vocab.koreaderDb() != null) {   // 从 KOReader 搬过来的用户：空生词本时正好要导入
+                body.addView(Ui.button(this, "导入 KOReader 生词本", 18, false, new View.OnClickListener() {
+                    @Override public void onClick(View v) { importKoreader(); } }), Blocks.gap(this, 24));
+            }
             return;
         }
         if (qi >= queue.size()) {
@@ -107,7 +111,7 @@ public class VocabActivity extends Activity {
             ctx.setPadding(0, dp(14), 0, dp(4));
             body.addView(ctx);
         }
-        TextView from = Ui.text(this, (w.book.length() > 0 ? "《" + w.book + "》 · " : "") + (w.kindle() ? "Kindle 里查过" : "VeraDroid 阅读器里查过"), 14, false);
+        TextView from = Ui.text(this, (w.book.length() > 0 ? "《" + w.book + "》 · " : "") + (w.kindle() ? "Kindle 里查过" : "koreader".equals(w.src) ? "KOReader 里查过" : "VeraDroid 阅读器里查过"), 14, false);
         from.setPadding(0, dp(6), 0, dp(10));
         body.addView(from);
         final TextView def = Ui.text(this, "", 16, false);
@@ -141,13 +145,13 @@ public class VocabActivity extends Activity {
         new Thread(new Runnable() { @Override public void run() {
             List<Dict.Book> books = Dict.books();
             final String text;
-            if (books.isEmpty()) text = "还没有词典：把 StarDict 格式的词典放进 Kindle 书库的 dict 文件夹。";
+            if (books.isEmpty()) text = L.t("还没有词典：把 StarDict 格式的词典放进 Kindle 书库的 dict 文件夹。");
             else {
                 List<Dict.Hit> hits = Dict.lookup(books, word, 0);
                 Dict.Hit best = null;
                 for (Dict.Hit h : hits) if (h.word.equalsIgnoreCase(word)) { best = h; break; }
                 if (best == null && !hits.isEmpty()) best = hits.get(0);
-                text = best == null ? "词典里没查到" : best.text;
+                text = best == null ? L.t(Dict.noHit()) : best.text;
             }
             runOnUiThread(new Runnable() { @Override public void run() { if (!isFinishing()) out.setText(text); } });
         } }, "vocab-def").start();
@@ -155,12 +159,20 @@ public class VocabActivity extends Activity {
 
     private void renderList() {
         final List<Vocab.Word> all = Vocab.all(this);
-        final int per = Math.max(5, (getResources().getDisplayMetrics().heightPixels - dp(260)) / dp(56));
+        final int per = Math.max(5, (getResources().getDisplayMetrics().heightPixels - dp(320)) / dp(56));
         int pages = Math.max(1, (all.size() + per - 1) / per);
         listPage = Math.max(0, Math.min(pages - 1, listPage));
         TextView head = Ui.text(this, "全部生词 " + all.size() + " 个（点一个看例句、删除）", 15, false);
         head.setPadding(0, dp(10), 0, dp(6));
         body.addView(head);
+        LinearLayout tools = new LinearLayout(this);
+        tools.setOrientation(LinearLayout.HORIZONTAL);
+        tools.addView(Ui.button(this, "导出（Anki / 表格）", 15, false, new View.OnClickListener() { @Override public void onClick(View v) { exportDialog(); } }),
+            new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+        tp.leftMargin = dp(8);
+        tools.addView(Ui.button(this, "导入 KOReader 生词本", 15, false, new View.OnClickListener() { @Override public void onClick(View v) { importKoreader(); } }), tp);
+        body.addView(tools, Blocks.gap(this, 0));
         for (int i = listPage * per; i < Math.min(all.size(), listPage * per + per); i++) {
             final Vocab.Word w = all.get(i);
             LinearLayout r = new LinearLayout(this);
@@ -170,7 +182,7 @@ public class VocabActivity extends Activity {
             TextView a = Ui.text(this, w.w, 19, true);
             a.setSingleLine(true);
             r.addView(a);
-            TextView s = Ui.text(this, (w.book.length() > 0 ? "《" + w.book + "》 · " : "") + (w.kindle() ? "Kindle" : "VeraDroid") + " · " + (w.due <= Vocab.today() ? "今天复习" : (w.due - Vocab.today()) + " 天后复习"), 13, false);
+            TextView s = Ui.text(this, (w.book.length() > 0 ? "《" + w.book + "》 · " : "") + (w.kindle() ? "Kindle" : "koreader".equals(w.src) ? "KOReader" : "VeraDroid") + " · " + (w.due <= Vocab.today() ? "今天复习" : (w.due - Vocab.today()) + " 天后复习"), 13, false);
             s.setSingleLine(true);
             s.setEllipsize(android.text.TextUtils.TruncateAt.END);
             r.addView(s);
@@ -192,5 +204,51 @@ public class VocabActivity extends Activity {
         nav.addView(pn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         nav.addView(Ui.button(this, "下一页 ›", 16, false, new View.OnClickListener() { @Override public void onClick(View v) { listPage++; render(); } }));
         body.addView(nav, Blocks.match());
+    }
+
+    // ------------------------------------------------------------------ 批 F：导出 / 导入
+
+    private void exportDialog() {
+        new VeraDialog.Builder(this).title("导出生词本")
+            .items(new String[] { "Anki（TSV，电脑版 Anki “文件 › 导入”）", "表格（CSV，Excel / Numbers）" }, new VeraDialog.OnPick() {
+                @Override public void onPick(final int which) {
+                    final android.content.Context app = getApplicationContext();
+                    new Thread(new Runnable() { @Override public void run() {
+                        String msg;
+                        try {
+                            java.util.List<VocabExport.Row> rows = Vocab.rows(app);
+                            String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(new java.util.Date());
+                            java.io.File f = new java.io.File(NotesHub.outDir(), which == 0 ? "生词本-Anki-" + stamp + ".txt" : "生词本-" + stamp + ".csv");
+                            String body = which == 0 ? VocabExport.ankiTsv(rows) : VocabExport.csv(rows, java.util.TimeZone.getDefault());
+                            NotesHub.write(f, body.getBytes("UTF-8"));
+                            msg = L.f("已导出 {0} 个词：{1}", rows.size(), f.getPath()) + "\n\n" + L.t("传书网页 › 文件 › VeraDroid › notes 里能下载；也可以用数据线拷。");
+                        } catch (Throwable t) { msg = L.t("导出失败：") + t.getMessage(); }
+                        final String m = msg;
+                        runOnUiThread(new Runnable() { @Override public void run() {
+                            if (isFinishing()) return;
+                            new VeraDialog.Builder(VocabActivity.this).title("导出生词本").message(m).negative("好", null).show();
+                        } });
+                    } }, "vocab-export").start();
+                }
+            }).negative("取消", null).show();
+    }
+
+    private void importKoreader() {
+        final java.io.File f = Vocab.koreaderDb();
+        if (f == null) {
+            new VeraDialog.Builder(this).title("导入 KOReader 生词本")
+                .message("没找到 vocabulary_builder.sqlite3。\n\n它在 KOReader 文件夹的 settings 里（Kindle 上是 koreader/settings/）。把它拷到 Kindle 书库根目录（documents）或 VeraDroid 文件夹，再点一次。只读，不改原文件。")
+                .negative("好", null).show();
+            return;
+        }
+        final android.content.Context app = getApplicationContext();
+        new Thread(new Runnable() { @Override public void run() {
+            final int n = Vocab.importKoreader(app, f);
+            runOnUiThread(new Runnable() { @Override public void run() {
+                if (isFinishing()) return;
+                VeraToast.show(VocabActivity.this, n < 0 ? L.t("读不了这个生词本文件") : L.f("从 KOReader 生词本加进来 {0} 个", n));
+                render();
+            } });
+        } }, "vocab-ko").start();
     }
 }

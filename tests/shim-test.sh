@@ -15,7 +15,7 @@ trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/src" "$T/out" "$T/sysroot/lib"
 cp "$R/android/device/veradroid/kindle/shim/vdshim.c" "$R/tests/shim/shim_test.c" "$R/tests/shim/shim_mock.c" "$T/src/"
 # glibc declares ioctl(int, unsigned long, ...): same ABI on 32-bit ARM as bionic's ioctl(int, int, ...)
-sed 's/^int ioctl(int fd, int req, \.\.\.)/int ioctl(int fd, unsigned long req, ...)/; s/^#define _GNU_SOURCE//' "$T/src/vdshim.c" > "$T/src/vdshim_glibc.c"
+sed 's/^int ioctl(int fd, int req, \.\.\.)/int ioctl(int fd, unsigned long req, ...)/; s/^#define _GNU_SOURCE//; s/^int setpriority(int which, int who, /int setpriority(__priority_which_t which, id_t who, /' "$T/src/vdshim.c" > "$T/src/vdshim_glibc.c"
 cid=$(docker create "$IMG"); docker cp "$cid:/usr/arm-linux-gnueabihf/lib/." "$T/sysroot/lib/" >/dev/null; docker rm "$cid" >/dev/null
 docker run --rm -v "$T":/w "$IMG" sh -c '
 set -e; cd /w; CC=arm-linux-gnueabihf-gcc

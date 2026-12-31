@@ -67,10 +67,12 @@ final class StoreUpdates {
                 if (names.isEmpty()) return;
                 h.post(new Runnable() { @Override public void run() {
                     if (a.isFinishing()) return;
+                    // 第四十一轮：首次开机时这个框直接压在“上手”引导框上（两个框叠着）：引导开着就等它走完再弹
+                    if (UiMode.oobeShowing()) { UiMode.runAfterOobe(this); return; }
                     StringBuilder sb = new StringBuilder();
                     for (int i = 0; i < names.size() && i < 6; i++) sb.append("· ").append(names.get(i)).append('\n');
-                    if (names.size() > 6) sb.append("……等 ").append(names.size()).append(" 个\n");
-                    sb.append("\n在商店里点应用旁边的“更新”就能装，数据保留。");
+                    if (names.size() > 6) sb.append(L.f("……等 {0} 个", names.size())).append('\n');
+                    sb.append('\n').append(L.t("在商店里点应用旁边的“更新”就能装，数据保留。"));   // 逐段翻：应用名夹在中间，整段查表查不到
                     // 能关掉（群里：这个提醒能关吗）：点一下这行就不再提醒；设置 › 设备信息里能再打开
                     final android.widget.TextView off = Ui.text(a, "以后不再提醒  ›", 15, false);
                     off.setPadding(0, Ui.dp(a, 10), 0, Ui.dp(a, 4));
@@ -78,7 +80,7 @@ final class StoreUpdates {
                         p.edit().putBoolean(REMIND, false).apply();
                         off.setText(L.t("✓ 以后不再提醒（设置 › 设备信息里能再打开）"));
                     } });
-                    new VeraDialog.Builder(a).title(names.size() + " 个应用有新版本").message(sb.toString()).view(off)
+                    new VeraDialog.Builder(a).title(L.f("{0} 个应用有新版本", names.size())).message(sb.toString()).view(off)
                         .negative("以后再说", null)
                         .positive("去商店", new Runnable() { @Override public void run() {
                             a.startActivity(new Intent(a, StoreActivity.class).putExtra("upd", true));   // 直接到“应用更新”

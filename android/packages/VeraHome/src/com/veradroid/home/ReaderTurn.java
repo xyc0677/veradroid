@@ -75,6 +75,24 @@ final class ReaderTurn {
         return last;
     }
 
+    /**
+     * prevStartNear，但知道 before 所在这一段从 floor 开始（TXT 章节另起一页：floor = 本章标题的行首，ReaderChapters.floor）：
+     * 段内不长就从 floor 排起，和整本分页（每章从断点重新排）完全一致；floor = 0 或者段太长时同 prevStartNear。
+     */
+    static int prevStartNear(String s, int before, Cut cut, int floor) {
+        int b = Math.min(before, s.length());
+        if (floor <= 0 || floor >= b || b - floor > 2 * NEAR_SPAN) return prevStartNear(s, before, cut);
+        int i = floor, last = -1;
+        while (i < s.length()) {
+            i = skipBreaks(s, i);
+            if (i >= s.length() || i >= before) break;
+            last = i;
+            int e = cut.end(s, i);
+            i = e > i ? e : i + 1;
+        }
+        return last;
+    }
+
     /** 这一页 [start, end) 之后本章还有字吗（没有 = 本章最后一页，下一页要进下一章）。 */
     static boolean chapterHasMore(String s, int end) {
         return skipBreaks(s, Math.max(0, end)) < s.length();
@@ -90,5 +108,28 @@ final class ReaderTurn {
         case 5: return 0;
         default: return dir < 0 ? 3 : 2;
         }
+    }
+
+    /** 系统设置 → 显示“翻页动画方向”（R67 / #470）：0 跟随点击、1 一律向下、2 一律向上、3 单手（点哪边都是下一页）。 */
+    static int animDirIndex(String mode) {
+        if ("5".equals(mode)) return 1;
+        if ("4".equals(mode)) return 2;
+        if ("7".equals(mode)) return 3;   // #716：以前显示成“跟随点击”，碰一下就把单手改掉了
+        return 0;
+    }
+
+    /** 方向档位 → KFB_ANIM_MODE（1 跟随点击/手势、5 向下、4 向上）。 */
+    static String animDirMode(int index) {
+        if (index == 1) return "5";
+        if (index == 2) return "4";
+        if (index == 3) return "7";
+        return "1";
+    }
+
+    /** 方向档位 → KFB_ANIM_DIR（0 下、1 上、2 左/默认）。 */
+    static String animDirVal(int index) {
+        if (index == 1) return "0";
+        if (index == 2) return "1";
+        return "2";
     }
 }

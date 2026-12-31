@@ -1,0 +1,26 @@
+{
+  "app": "VeraDroid",
+  "version": 1,
+  "exported": "2026-12-18T16:00:00+08:00",
+  "books": [
+    {
+      "title": "三体：地球往事",
+      "author": "刘慈欣",
+      "file": "三体.epub",
+      "highlights": [
+        {"chapter": 1, "chapter_title": "第一章 科学边界", "start": 12, "end": 30, "text": "物理学从来就没有存在过，将来也不会存在。", "note": "", "time": 1797494400, "datetime": "2026-12-17T16:00:00+08:00"},
+        {"chapter": 1, "chapter_title": "第一章 科学边界", "start": 100, "end": 140, "text": "第一行\n第二行 <b>&\"引号\"</b>", "note": "我的想法：\n换行\t制表", "time": 1797498000, "datetime": "2026-12-17T17:00:00+08:00"},
+        {"chapter": 4, "chapter_title": "第 4 章", "start": 5, "end": 9, "text": "没有目录名的章节", "note": "a\\b \"q\"", "time": 0, "datetime": ""},
+        {"chapter": 0, "chapter_title": "未定位", "start": 0, "end": 6, "text": "导入时没对上位置", "note": "", "time": 1797501600, "datetime": "2026-12-17T18:00:00+08:00"}
+      ]
+    },
+    {
+      "title": "Walden; or, Life in the Woods",
+      "author": "Henry David Thoreau",
+      "file": "walden.txt",
+      "highlights": [
+        {"chapter": 1, "chapter_title": "", "start": 0, "end": 20, "text": "I went to the woods because I wished to live deliberately.", "note": "Famous line", "time": 1797494400, "datetime": "2026-12-17T16:00:00+08:00"}
+      ]
+    }
+  ]
+}

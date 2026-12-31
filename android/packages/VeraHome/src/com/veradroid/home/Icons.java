@@ -22,7 +22,11 @@ final class Icons {
         HOME, GRID, BACK, CHEV_R, CHEV_U, CHEV_D, GEAR, POWER, SUN_S, SUN_L, WARM, WIFI, INVERT, REFRESH, SWITCH, EYE,
         SLIDERS, INFO, CLOSE, PLUS, MINUS, BELL, MOON, FONT, SWIPE, BOOK, UPLOAD, CLOUD, SEARCH, STORE, CHART, BLUETOOTH, CAMERA,
         EXIT, MORE, LIST, PLANE, BOOKMARK, TOC,
-        FOLDER, USER, DEVICE, IMAGE, NOTE, LAYOUT, CLOCK, CALENDAR, WIDGET, CLEAN, LOCK, UNLOCK, CHECK
+        FOLDER, USER, DEVICE, IMAGE, NOTE, LAYOUT, CLOCK, CALENDAR, WIDGET, CLEAN, LOCK, UNLOCK, CHECK, SLEEP,
+        // 更换图标用的一组（IconPick）：书架、饼图、星、心、下载、音乐、地图、灯泡、咖啡、笔、字典、地球、闹钟、礼物
+        SHELF, PIE, STAR, HEART, DOWNLOAD, MUSIC, MAP, BULB, COFFEE, PEN, DICT, GLOBE, ALARM, GIFT,
+        // #592：重启、旋转以前和“清残影”共用 REFRESH 一个图标，面板里三颗按钮长得一样。重启 = 圆箭头里一道电源竖线；旋转 = 竖着的屏加一段转弯箭头
+        RESTART, ROTATE
     }
 
     static void draw(Canvas c, Kind k, float size, int color) {
@@ -94,9 +98,22 @@ final class Icons {
             Paint f = new Paint(p); f.setStyle(Paint.Style.FILL);
             c.drawArc(new RectF(3.5f, 3.5f, 20.5f, 20.5f), 90, 180, true, f);
             break; }
+        /* 圆弧箭头（#592 / #678，同一位用户报了两次“箭头是反的”）：以前弧从箭头那一端往顺时针方向画（-50° 起 290°），
+           箭头尖也朝顺时针，等于箭头顶着弧身往里指。现在弧画在箭头后面（20° 顺时针到 310°，缺口在右边），
+           箭头在弧的终点（310°，点 16.8,6.25），尖顺着弧的走向朝右下指进缺口，两翼在后面：通常的“刷新”画法。 */
         case REFRESH: {
-            c.drawArc(new RectF(4.5f, 4.5f, 19.5f, 19.5f), -50, 290, false, p);
-            poly(c, p, 15, 2.5f, 17.8f, 5.6f, 14, 7.8f);
+            c.drawArc(new RectF(4.5f, 4.5f, 19.5f, 19.5f), 20, 290, false, p);
+            poly(c, p, 16.8f, 3.3f, 17.7f, 7.0f, 14.0f, 6.7f);
+            break; }
+        case RESTART: {
+            c.drawArc(new RectF(4.5f, 4.5f, 19.5f, 19.5f), 20, 290, false, p);
+            poly(c, p, 16.8f, 3.3f, 17.7f, 7.0f, 14.0f, 6.7f);
+            c.drawLine(12, 8.2f, 12, 13.2f, p);
+            break; }
+        case ROTATE: {
+            c.drawRoundRect(new RectF(9, 8, 18, 21), 1.5f, 1.5f, p);
+            c.drawArc(new RectF(3.5f, 3.5f, 15.5f, 15.5f), 180, 90, false, p);
+            poly(c, p, 7.6f, 1.2f, 10.2f, 3.5f, 7.6f, 5.8f);
             break; }
         case SWITCH:
             c.drawRoundRect(new RectF(3.5f, 8, 16, 20.5f), 2, 2, p);
@@ -143,6 +160,15 @@ final class Icons {
             c.drawLine(6, 10.5f, 5, 17.5f, p); c.drawLine(18, 10.5f, 19, 17.5f, p);
             c.drawLine(4, 17.5f, 20, 17.5f, p);
             c.drawArc(new RectF(10, 18.5f, 14, 22f), 0, 180, false, p);
+            break; }
+        case SLEEP: {   // 息屏（#410）：阅读器外框里一弯月亮；方块面板的“夜间”已经用了 MOON，这里加框区分
+            c.drawRoundRect(new RectF(5, 2.5f, 19, 21.5f), 2, 2, p);
+            Path a = new Path(), b = new Path();
+            a.addCircle(12, 11.5f, 4.5f, Path.Direction.CW);
+            b.addCircle(14.5f, 9.5f, 4f, Path.Direction.CW);
+            a.op(b, Path.Op.DIFFERENCE);
+            c.drawPath(a, p);
+            c.drawLine(10.5f, 18.5f, 13.5f, 18.5f, p);
             break; }
         case MOON: {
             Path a = new Path(), b = new Path();
@@ -253,6 +279,89 @@ final class Icons {
         case SEARCH:
             c.drawCircle(10.5f, 10.5f, 5.5f, p);
             c.drawLine(14.8f, 14.8f, 20, 20, p);
+            break;
+        case SHELF:   // 书架：两层隔板，上层三本书（一本斜靠），下层两本
+            c.drawLine(3, 11.5f, 21, 11.5f, p); c.drawLine(3, 20.5f, 21, 20.5f, p);
+            c.drawRect(5, 4.5f, 7.5f, 11.5f, p); c.drawRect(8.5f, 5.5f, 11, 11.5f, p);
+            poly(c, p, 12.5f, 11.5f, 15.5f, 5, 17.8f, 6, 14.8f, 11.5f);
+            c.drawRect(6, 14, 9, 20.5f, p); c.drawRect(10, 13, 12.5f, 20.5f, p);
+            break;
+        case PIE: {   // 图表：缺一角的圆 + 拉出来的一块
+            c.drawArc(new RectF(3.5f, 4.5f, 19.5f, 20.5f), 0, 270, false, p);
+            poly(c, p, 11.5f, 4.5f, 11.5f, 12.5f, 19.5f, 12.5f);
+            Path w = new Path(); w.moveTo(13.5f, 2.5f); w.lineTo(13.5f, 10.5f); w.lineTo(21.5f, 10.5f);
+            w.arcTo(new RectF(5.5f, 2.5f, 21.5f, 18.5f), 0, -90); c.drawPath(w, p);
+            break; }
+        case STAR: {
+            Path st = new Path();
+            for (int i = 0; i < 10; i++) {
+                double a = -Math.PI / 2 + Math.PI / 5 * i;
+                float r = i % 2 == 0 ? 9.5f : 4f;
+                float x = 12 + (float) Math.cos(a) * r, y = 12.8f + (float) Math.sin(a) * r;
+                if (i == 0) st.moveTo(x, y); else st.lineTo(x, y);
+            }
+            st.close(); c.drawPath(st, p);
+            break; }
+        case HEART: {
+            Path h = new Path();
+            h.moveTo(12, 20); h.cubicTo(4, 14.5f, 2.5f, 10, 4.2f, 7.2f); h.cubicTo(6, 4.2f, 10, 4.2f, 12, 8);
+            h.cubicTo(14, 4.2f, 18, 4.2f, 19.8f, 7.2f); h.cubicTo(21.5f, 10, 20, 14.5f, 12, 20); h.close();
+            c.drawPath(h, p);
+            break; }
+        case DOWNLOAD:
+            c.drawLine(12, 3.5f, 12, 15, p);
+            poly(c, p, 7, 10.5f, 12, 15.5f, 17, 10.5f);
+            poly(c, p, 4, 15, 4, 20.5f, 20, 20.5f, 20, 15);
+            break;
+        case MUSIC:
+            poly(c, p, 9, 17.5f, 9, 5, 19, 3.5f, 19, 15.5f);
+            c.drawCircle(6.5f, 17.5f, 2.5f, p); c.drawCircle(16.5f, 15.5f, 2.5f, p);
+            c.drawLine(9, 8.5f, 19, 7, p);
+            break;
+        case MAP:
+            poly(c, p, 3, 6, 9, 3.5f, 15, 6, 21, 3.5f, 21, 18, 15, 20.5f, 9, 18, 3, 20.5f, 3, 6);
+            c.drawLine(9, 3.5f, 9, 18, p); c.drawLine(15, 6, 15, 20.5f, p);
+            break;
+        case BULB: {
+            Path b = new Path();
+            b.moveTo(9, 16); b.cubicTo(9, 13.5f, 5.5f, 12, 5.5f, 9); b.cubicTo(5.5f, 5.3f, 8.5f, 2.8f, 12, 2.8f);
+            b.cubicTo(15.5f, 2.8f, 18.5f, 5.3f, 18.5f, 9); b.cubicTo(18.5f, 12, 15, 13.5f, 15, 16); b.close();
+            c.drawPath(b, p);
+            c.drawLine(9.5f, 18.5f, 14.5f, 18.5f, p); c.drawLine(10.5f, 21, 13.5f, 21, p);
+            break; }
+        case COFFEE: {
+            poly(c, p, 4.5f, 9, 16.5f, 9, 15.5f, 19.5f, 5.5f, 19.5f, 4.5f, 9);
+            c.drawArc(new RectF(13.5f, 10.5f, 20, 16.5f), -90, 180, false, p);
+            c.drawLine(7.5f, 3.5f, 7.5f, 6.5f, p); c.drawLine(10.5f, 3.5f, 10.5f, 6.5f, p); c.drawLine(13.5f, 3.5f, 13.5f, 6.5f, p);
+            break; }
+        case PEN:
+            poly(c, p, 4, 20, 5, 15.5f, 16, 4.5f, 19.5f, 8, 8.5f, 19, 4, 20);
+            c.drawLine(13.5f, 7, 17, 10.5f, p);
+            break;
+        case DICT:   // 字典：厚书 + 书脊上的“A”字索引
+            c.drawRoundRect(new RectF(4.5f, 3, 19.5f, 21), 1.5f, 1.5f, p);
+            c.drawLine(4.5f, 17.5f, 19.5f, 17.5f, p);
+            poly(c, p, 9, 14, 12, 6, 15, 14);
+            c.drawLine(10.2f, 11, 13.8f, 11, p);
+            break;
+        case GLOBE:
+            c.drawCircle(12, 12, 9, p);
+            c.drawOval(new RectF(8, 3, 16, 21), p);
+            c.drawLine(3, 12, 21, 12, p);
+            c.drawLine(4.5f, 7.5f, 19.5f, 7.5f, p); c.drawLine(4.5f, 16.5f, 19.5f, 16.5f, p);
+            break;
+        case ALARM:
+            c.drawCircle(12, 13, 7.5f, p);
+            poly(c, p, 12, 9, 12, 13, 15, 15);
+            c.drawLine(3.5f, 6, 6.5f, 3.5f, p); c.drawLine(20.5f, 6, 17.5f, 3.5f, p);
+            c.drawLine(7, 19, 5.5f, 21, p); c.drawLine(17, 19, 18.5f, 21, p);
+            break;
+        case GIFT:
+            c.drawRect(4, 9, 20, 13, p);
+            c.drawRect(5.5f, 13, 18.5f, 21, p);
+            c.drawLine(12, 9, 12, 21, p);
+            c.drawArc(new RectF(7, 4.5f, 12, 9.5f), 90, 270, false, p);
+            c.drawArc(new RectF(12, 4.5f, 17, 9.5f), -180, 270, false, p);
             break;
         }
         c.restore();

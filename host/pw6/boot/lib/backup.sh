@@ -57,10 +57,7 @@ vb_live() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
 # 设置的副本（settings_publish 每次都调，内容没变就不写）
 ub_mirror() {
     # 界面语言也留一份副本（docs/i18n.md 2.6）：安装器按它决定屏幕上用哪种语言，系统盘镜像没挂上时也读得到
-    ul=$(vd_lang 2>/dev/null || echo auto)
-    if [ "$(cat "$VB_ST/lang" 2>/dev/null)" != "$ul" ]; then
-        { mkdir -p "$VB_ST" && echo "$ul" > "$VB_ST/lang.tmp" && mv -f "$VB_ST/lang.tmp" "$VB_ST/lang"; } 2>/dev/null || true
-    fi
+    if type vd_lang_save >/dev/null 2>&1; then VD_LANG_COPY=$VB_ST/lang; vd_lang_save; fi
     um=$(vd_backup_mode)
     [ "$(cat "$VB_ST/update-backup" 2>/dev/null)" = "$um" ] && return 0
     mkdir -p "$VB_ST" 2>/dev/null && echo "$um" > "$VB_ST/update-backup.tmp" && mv -f "$VB_ST/update-backup.tmp" "$VB_ST/update-backup" || true

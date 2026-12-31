@@ -57,3 +57,12 @@ zstd 只有 5.20 固件自带，3.0 / 4.1 老机型没有；xz 解码所有机�
 大小 + 修改时间；修改时间来自镜像 tar，解压和增量组装都保留；slim 挪出去、镜像里确实没有的应用按原路径算回来；VeraHome / VeraIME 不算）。
 一样 → 保留缓存，只删 VeraHome / VeraIME 的缓存项（安装器可能换了这两个 APK）；不一样或算不出来 → 照旧整个清
 （旧缓存里可能有另一个 Settings.apk 的 dex：任何系统 APK / jar 变了都会让指纹变）。VD_FACTORY=1 照旧清。
+
+R63（#469）补充：
+- 宿主开机时自己换掉的镜像文件（anrfix_prepare 把 services.jar 换成 ANR 补丁版，原文件硬链接留作 `services.jar.vdorig`）按原文件算：
+  有 `X.vdorig` 时 X 用 .vdorig 的大小 / 时间，.vdorig 不列。以前旧镜像永远是“补丁版 + .vdorig”、新镜像是原版，2.0.153 起每次更新都判成
+  “系统镜像变了”整个清缓存，启动镜像换了随机地址，微信读书整包重编（真机 164 s、锁屏近 3 分钟）。
+- 指纹不一样、但启动镜像本身（`framework/<isa>/boot*.art` / `boot*.oat`）那几行一样：只留 dalvik-cache 里的 `system@framework@boot*`，
+  其余清掉。应用 odex 里记的镜像校验和 / 偏移还对，不用重编；留下的那份 ART 开机时还会和系统里的启动镜像比校验和，不一致自己重新生成。
+- 宿主编译（compile.sh 的 compile_flags）加 `--compile-pic`：位置无关的 odex 在启动镜像换地址以后仍是 kOatUpToDate（7.1 的 ART 对 PIC
+  不比对地址），只有启动镜像内容变了才作废。以前本机编的 odex 不带重定位信息（has-patch-info=false），“relocating”实际都是整包 dex2oat。

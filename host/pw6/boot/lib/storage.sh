@@ -180,6 +180,8 @@ st_extend() {
         nw=$(st_img_mb); [ "$nw" -gt "$cur" ] || return 1
         cur=$nw
     done
+    # 文件大小记在 vfat 的目录项里：单独对这个文件落一次盘（#711：扩容早就做完了，之后文件又变回原来的大小）
+    dd if=/dev/null of="$SYSTEM_IMG" bs=1 count=0 conv=notrunc,fsync 2>/dev/null; sync
     [ "$(st_img_mb)" = "$1" ]
 }
 # 把镜像文件截短到 MB。只有超级块说文件系统不超过这个大小才动手：这是“绝不丢数据”的最后一道闸。
@@ -245,6 +247,24 @@ st_fill() {   # 镜像没挂着、刚 e2fsck -f 过
     "$r" "$SYSTEM_IMG" >> $ST_LOG 2>&1
 }
 
+# 镜像文件比里面的文件系统短（#711，PW5：自动扩容早就做完了，之后死机，重启后文件又变回扩容前的大小）：内核报 bad geometry，
+# 怎么挂都挂不上，e2fsck 也不肯修。把文件补回文件系统的大小，再完整检查一遍；少掉的那段里写过的东西找不回来，其余都在。
+st_short() { fk=$(st_fs_kb) || return 1; ik=$(st_img_kb); [ -n "$ik" ] && [ "$fk" -gt "$ik" ]; }
+# 0 = 补好了；1 = 没补成（SM_ERR / SM_NEED 说明原因，veradroid.sh 拿去提示）。镜像必须没挂着
+st_unshort() {
+    us_from=$(st_img_mb); us_to=$(( ($(st_fs_kb) + 1023) / 1024 ))
+    us_kf=$(df -kP /mnt/base-us 2>/dev/null | awk 'NR == 2 { printf "%d", $4 / 1024 }')
+    st_log "image file is $us_from MB but its filesystem is $us_to MB (kindle free ${us_kf:-?} MB): extending the file back"
+    if st_isfat && [ "${us_kf:-0}" -lt $((us_to - us_from + 16)) ]; then
+        SM_ERR=short; SM_NEED=$((us_to - us_from + 16 - ${us_kf:-0})); st_log "not enough room: $SM_NEED MB short"; return 1
+    fi
+    type splash >/dev/null 2>&1 && splash "$(vp_pick "VeraDroid：正在修复系统盘，请稍候…" "VeraDroid: repairing the system disk, please wait…" "VeraDroid：システムディスクを修復しています。お待ちください…")" 36
+    if st_extend "$us_to" && st_fsck; then
+        st_last ok grow "$us_from" "$us_to" file-was-short; return 0
+    fi
+    SM_ERR=short; SM_NEED=0; st_last failed grow "$us_from" "$us_to" file-was-short; return 1
+}
+
 # storage_mount 在挂载前调：把上次没做完的调整收尾。返回 1 = 另一个进程正在调整，现在不能挂。
 st_recover() {
     [ -f "$SYSTEM_IMG" ] || return 0
@@ -259,7 +279,7 @@ st_recover() {
         op=$(sed -n 's/^op=//p' $ST_STATE | tr -cd 'a-z'); from=$(sed -n 's/^from=//p' $ST_STATE | tr -cd '0-9')
         to=$(sed -n 's/^to=//p' $ST_STATE | tr -cd '0-9'); ph=$(sed -n 's/^phase=//p' $ST_STATE | tr -cd 'a-z')
         st_log "interrupted $op $from -> $to MB (phase ${ph:-?}): recovering"
-        type splash >/dev/null 2>&1 && splash "VeraDroid：正在检查存储空间，请稍候…" 36
+        type splash >/dev/null 2>&1 && splash "$(vp_pick "VeraDroid：正在检查存储空间，请稍候…" "VeraDroid: checking storage, please wait…" "VeraDroid：ストレージを確認しています。お待ちください…")" 36
         if ! st_num "$to" || ! st_num "$from"; then
             st_fsck; rm -f $ST_STATE; st_last failed "${op:-resize}" "$from" "$to" badstate
         elif [ "$ph" = check ]; then
@@ -293,7 +313,7 @@ st_recover() {
         if st_num "$to" && [ "$to" -gt "$ST_IMG" ] && [ -z "$(st_check "$to")" ] && st_tool resize2fs >/dev/null; then
             from=$ST_IMG
             st_log "pending grow $from -> $to MB"
-            type splash >/dev/null 2>&1 && splash "VeraDroid：正在扩大存储空间，请稍候…" 36
+            type splash >/dev/null 2>&1 && splash "$(vp_pick "VeraDroid：正在扩大存储空间，请稍候…" "VeraDroid: expanding storage, please wait…" "VeraDroid：ストレージを拡張しています。お待ちください…")" 36
             st_state grow "$from" "$to" extend
             if st_fsck && st_extend "$to" && st_fill && st_fsck; then
                 st_last ok grow "$from" "$to" auto; st_notify "grown $from $to"
@@ -319,7 +339,7 @@ st_grow_online() {
     sync
     st_state grow "$from" "$1" resize
     if losetup -c "$dev" 2>> $ST_LOG && "$r" "$dev" >> $ST_LOG 2>&1; then
-        sync; rm -f $ST_STATE; return 0
+        sync; st_log "online grow done: file $(st_img_mb) MB, filesystem $(( $(st_fs_kb || echo 0) / 1024 )) MB"; rm -f $ST_STATE; return 0
     fi
     # 内核不肯在线扩：文件已经加长了，文件系统还是原样（没有坏处）。标记留着，下次启动（或接下来的离线流程）补上。
     st_log "online resize2fs failed"

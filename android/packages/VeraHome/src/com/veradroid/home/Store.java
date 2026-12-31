@@ -103,8 +103,34 @@ final class Store {
         return f;
     }
 
+    /**
+     * 要跟着 Android 内部存储走的文件（阅读器笔记 book_notes/…、生词本 vocab.json）：放在 DIR/files 下，卸载留下的 media-keep、
+     * “全新安装（清 Android 数据）”都保留它们；老位置（私有目录）的数据第一次用时接过来，规则见 Carry。DIR 写不了时退回私有目录。
+     */
+    static File carried(Context c, String rel) {
+        File d = dir("files");
+        if (!d.canWrite()) {
+            File o = new File(c.getFilesDir(), rel), p = o.getParentFile();
+            if (p != null && !p.isDirectory()) p.mkdirs();
+            return o;
+        }
+        return Carry.file(d, c.getFilesDir(), rel);
+    }
+    static void carriedDelete(Context c, String rel) { Carry.delete(dir("files"), c.getFilesDir(), rel); }
+    static void carriedMove(Context c, String from, String to) {
+        File d = dir("files");
+        if (!d.canWrite()) {
+            File a = new File(c.getFilesDir(), from), b = new File(c.getFilesDir(), to);
+            if (a.isFile() && !b.exists()) a.renameTo(b);
+            return;
+        }
+        Carry.move(d, c.getFilesDir(), from, to);
+    }
+
     /** Replacement for getCacheDir() for caches that are expensive to rebuild (book covers). */
     static File cache(String sub) { return dir("cache/" + sub); }
+    /** 要长期留着、不能当缓存清掉的子目录（比如用户自己换的封面 covers-own）。 */
+    static File data(String sub) { return dir(sub); }
 
     private static void copy(File from, File to) {
         try {

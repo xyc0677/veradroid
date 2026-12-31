@@ -177,6 +177,25 @@ static int g_last_tick_frozen = 0;
 #define IDLE_TICK_MS        1000
 #define IDLE_SCAN_MS        2000
 #define FROZEN_TICK_MS      5000
+/* perf/sys (2026-12-17): within the active window the full /proc walk ran on every 250 ms tick, i.e. exactly while the user
+   reads / turns pages. Real-device diagnostics: vdmemd 35 s of CPU per hour on average on legacy (single core), up to
+   63-84 s/h (user-device 0.9.133: 21:54 in 20.8 h; c9959f8b08c7f4b5 0.9.138: 10:12 in 7.3 h), PW5 user-device 15 s/h.
+   Now in the active window: a full walk every tick only for LAUNCH_FAST_MS after the foreground package changed (thaw / boost
+   the app being opened, pick up its new process quickly); otherwise at most every ACTIVE_SCAN_MS. A fg change, emergency
+   memory and the touch sprint thaw are handled at once as before. */
+#define ACTIVE_SCAN_MS      1000
+#define LAUNCH_FAST_MS      3000
+/* Battery (#624, legacy 0.9.208, single core, 2026-12-24): reading in WeRead, the battery log shows vdmemd as the top CPU
+   user in every 10 minute sample, 5 % of the core (WeRead itself 4 %): someone who turns a page every few seconds never
+   leaves the active window, so the /proc walk (about 35 ms with the Kindle framework's processes) ran every second.
+   When the walk has nothing to act on between two walks (scan_quiet) only a new process could change anything, and a
+   foreground change, emergency memory or the launch window still walk at once. Then walk at most every
+   ACTIVE_SCAN_QUIET_MS while the user touches and every IDLE_SCAN_QUIET_MS otherwise. Processes we stopped are watched
+   on every tick (quiet_watch_changed); while a background app is still waiting to be stopped the intervals above stay. */
+#define ACTIVE_SCAN_QUIET_MS 3000
+#define IDLE_SCAN_QUIET_MS   10000
+static int64_t g_fg_change_ms = 0;
+static char g_prev_fg[MAX_PKG_LEN];
 static int g_adaptive = 0;
 static int64_t g_last_scan_ms = 0;
 static int64_t g_last_pgmaj_ms = 0;
@@ -474,6 +493,94 @@ static int64_t read_touch_ts_ms(int64_t now)
     return (int64_t)a;
 }
 
+/* Free-page headroom on kernels that have neither watermark_scale_factor nor extra_free_kbytes (3.0.35; 翻页卡顿, 2026-12-25).
+   A page turn allocates at least one full-screen bitmap (6 MB) at once while the kernel keeps only about 1 MB above its
+   minimum: the allocation falls into direct reclaim in the app's own thread (#624: allocstall 21438). There kswapd cannot be
+   told to keep more, so vdmemd does it while the user reads: no touch for PREFREE_IDLE_MS, MemFree below VDMEMD_PREFREE_KB
+   (two screen frames + the minimum, set by the host; 0 = off) -> a child maps the missing amount, writes one byte per page
+   and unmaps it again. The reclaim the page turn would have paid for is done by that child, off the UI path, and the pages
+   end up on the free list. The child gives up at once when the user touches the screen again, has oom_score_adj 1000 (if
+   memory is really gone it is the one to die) and nice 10. At most once every PREFREE_COOLDOWN_MS, never more than
+   PREFREE_MAX_KB, not when MemAvailable is close to the emergency level (nothing cheap left to reclaim). */
+#define PREFREE_IDLE_MS      2000
+#define PREFREE_COOLDOWN_MS  10000
+#define PREFREE_MAX_KB       (24 * 1024)
+static int g_prefree_kb = 0;
+static long g_cur_free_kb = -1;          /* MemFree of the last read_meminfo() */
+static int64_t g_last_prefree_ms = 0;
+static int g_prefree_count = 0;
+static long g_prefree_last_need_kb = 0;
+static int g_helper_fork = 0;            /* main loop only: the unit tests do not fork */
+
+static void prefree_child(long need_kb, int64_t touch_ts)
+{
+    int fd = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        if (write(fd, "1000\n", 5) != 5) { /* keep going */ }
+        close(fd);
+    }
+    (void)setpriority(PRIO_PROCESS, 0, 10);
+    size_t len = (size_t)need_kb * 1024u;
+    long pg = sysconf(_SC_PAGESIZE);
+    if (pg <= 0)
+        pg = 4096;
+    char *p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED)
+        _exit(1);
+    size_t n = 0;
+    for (size_t off = 0; off < len; off += (size_t)pg, n++) {
+        p[off] = 1;
+        if ((n & 127u) == 127u && g_touch_ts_map && (int64_t)*g_touch_ts_map != touch_ts)
+            break;      /* the user is back: hand the memory over now */
+    }
+    (void)munmap(p, len);
+    _exit(0);
+}
+
+static void prefree_tick(int64_t now, int64_t touch_ts, int cur_avail_mb)
+{
+    if (g_prefree_kb <= 0 || g_cur_free_kb < 0)
+        return;
+    if (touch_ts <= 0 || now < touch_ts || now - touch_ts < PREFREE_IDLE_MS)
+        return;
+    if (g_last_prefree_ms > 0 && now - g_last_prefree_ms < PREFREE_COOLDOWN_MS)
+        return;
+    if (g_cur_free_kb >= g_prefree_kb)
+        return;
+    if (cur_avail_mb < g_emer_mb + 8)
+        return;
+    long need = (long)g_prefree_kb - g_cur_free_kb;
+    if (need > PREFREE_MAX_KB)
+        need = PREFREE_MAX_KB;
+    if (need < 1024)
+        return;
+    g_last_prefree_ms = now;
+    g_prefree_count++;
+    g_prefree_last_need_kb = need;
+    if (g_verbose)
+        fprintf(stderr, "vdmemd: prefree %ld kB (MemFree %ld kB < %d kB, idle %lld ms)\n",
+                need, g_cur_free_kb, g_prefree_kb, (long long)(now - touch_ts));
+    if (!g_helper_fork)
+        return;
+    /* one small line for the diagnostics: how often, and the last one */
+    char path[320];
+    snprintf(path, sizeof(path), "%s/vdmemd.prefree", g_work_dir);
+    FILE *f = fopen(path, "w");
+    if (f) {
+        fprintf(f, "count=%d last_ms=%lld free_kb=%ld need_kb=%ld target_kb=%d\n",
+                g_prefree_count, (long long)now, g_cur_free_kb, need, g_prefree_kb);
+        fclose(f);
+    }
+    pid_t c = fork();
+    if (c == 0)
+        prefree_child(need, touch_ts);
+}
+
+/* The write to compact_memory returns only when every zone has been compacted: hundreds of ms of CPU on a single core, and it
+   ran in this process at normal priority 5 s after the last touch -- a page turn at that moment had to share the core with
+   it (翻页卡顿, 2026-12-25). In the main loop (g_compact_fork) it is done by a child at SCHED_IDLE / nice 19, which runs only
+   when nothing else wants the CPU; the unit tests keep the direct write. */
+static int g_compact_fork = 0;
 static int trigger_compact_memory(void)
 {
     if (g_compact_disabled || !g_compact_path || !g_compact_path[0])
@@ -484,15 +591,76 @@ static int trigger_compact_memory(void)
             g_compact_disabled = 1;
         return -1;
     }
+    if (g_compact_fork) {
+        pid_t c = fork();
+        if (c == 0) {
+            struct sched_param sp;
+            memset(&sp, 0, sizeof(sp));
+            (void)sched_setscheduler(0, SCHED_IDLE, &sp);
+            (void)setpriority(PRIO_PROCESS, 0, 19);
+            if (write(fd, "1\n", 2) != 2) { /* nothing to do about it */ }
+            _exit(0);
+        }
+        if (c > 0) {
+            close(fd);
+            return 0;
+        }
+        /* fork failed: do it here as before */
+    }
     ssize_t n = write(fd, "1\n", 2);
     close(fd);
     return (n == 2) ? 0 : -1;
+}
+
+/* Lab126's 3.0.35 kernel appends a debug report to /proc/meminfo ("shared page count", "RSS sum by tasks", ...): every read
+   walks all page structs and all tasks. 5 ms per read on the kv emulator against 0.1 ms for /proc/vmstat, 20-30 ms on a real
+   KPW3 -- read on every tick it was nearly all of vdmemd's 6-8 % CPU while reading (#702; #624 before it). These kernels have
+   no MemAvailable either, and what we compute instead (free + buffers + cached) is in /proc/vmstat, which the tick reads
+   anyway: after the first look at meminfo (MemTotal) only vmstat is read there. file LRU + shmem == Buffers + Cached. */
+static int g_mem_vmstat = 0;            /* 1 = this kernel's meminfo is the expensive one */
+static long g_mem_total_kb = 0;
+static int g_vm_pgmaj_ok = 0;           /* pgmajfault of the vmstat read_meminfo has just parsed, for read_pgmajfault */
+static uint64_t g_vm_pgmaj = 0;
+
+static long vmstat_val(const char *buf, const char *key)
+{
+    size_t n = strlen(key);
+    for (const char *p = buf; p && *p; p = strchr(p, '\n') ? strchr(p, '\n') + 1 : NULL)
+        if (strncmp(p, key, n) == 0 && p[n] == ' ')
+            return strtol(p + n + 1, NULL, 10);
+    return -1;
+}
+
+/* 0 = filled in from /proc/vmstat */
+static int read_mem_vmstat(int *total_mb, int *avail_mb)
+{
+    char path[128];
+    char buf[PROC_BUF_SZ * 2];
+    snprintf(path, sizeof(path), "%s/vmstat", g_proc_root);
+    if (read_file_buf(path, buf, sizeof(buf)) <= 0)
+        return -1;
+    long fr = vmstat_val(buf, "nr_free_pages"), af = vmstat_val(buf, "nr_active_file");
+    long inf = vmstat_val(buf, "nr_inactive_file"), sh = vmstat_val(buf, "nr_shmem");
+    if (fr < 0 || af < 0 || inf < 0 || sh < 0)
+        return -1;
+    g_cur_free_kb = fr * 4;
+    *total_mb = (int)(g_mem_total_kb / 1024);
+    *avail_mb = (int)((fr + af + inf + sh) * 4 / 1024);
+    const char *p = strstr(buf, "pgmajfault ");
+    if (p) {
+        g_vm_pgmaj = strtoull(p + 11, NULL, 10);
+        g_vm_pgmaj_ok = 1;
+    }
+    return 0;
 }
 
 static int read_meminfo(int *total_mb, int *avail_mb)
 {
     char path[128];
     char buf[PROC_BUF_SZ];
+    g_vm_pgmaj_ok = 0;
+    if (g_mem_vmstat && read_mem_vmstat(total_mb, avail_mb) == 0)
+        return 0;
     snprintf(path, sizeof(path), "%s/meminfo", g_proc_root);
     if (read_file_buf(path, buf, sizeof(buf)) <= 0)
         return -1;
@@ -521,9 +689,13 @@ static int read_meminfo(int *total_mb, int *avail_mb)
 
     if (mem_total <= 0)
         return -1;
-    if (mem_avail < 0)
+    if (mem_avail < 0) {
         mem_avail = mem_free + cached + buffers; /* Linux 3.0.35 fallback */
+        g_mem_total_kb = mem_total;
+        g_mem_vmstat = 1;                        /* from the next tick on (falls back to meminfo when vmstat has no such lines) */
+    }
 
+    g_cur_free_kb = mem_free;
     *total_mb = (int)(mem_total / 1024);
     *avail_mb = (int)(mem_avail / 1024);
     return 0;
@@ -531,6 +703,10 @@ static int read_meminfo(int *total_mb, int *avail_mb)
 
 static int read_pgmajfault(uint64_t *out_val)
 {
+    if (g_vm_pgmaj_ok) {
+        *out_val = g_vm_pgmaj;
+        return 0;
+    }
     char path[128];
     char buf[PROC_BUF_SZ * 2];
     snprintf(path, sizeof(path), "%s/vmstat", g_proc_root);
@@ -661,7 +837,12 @@ static void refresh_container_id(void)
         g_has_root_id = 0;
         return;
     }
-    if (ip == g_init_pid && (g_has_pidns || g_has_root_id)) {
+    /* Kernels without /proc/<pid>/ns/pid (3.0) tell the container by init's root directory. vdmemd starts before the
+       container has changed its root (kv-5136: 2 s earlier), so the root remembered at the first walk was the host's: with the
+       same init pid it was never looked at again and no app was ever recognised -- no foreground boost, no background stop
+       (走查 2.0.205, kv-5136). The namespace link cannot change for a live pid; the root can, so it is read on every walk
+       (one stat). */
+    if (ip == g_init_pid && g_has_pidns) {
         if (vd_kill(ip, 0) == 0)
             return;
     }
@@ -1020,6 +1201,58 @@ static void usage(const char *prog)
            prog);
 }
 
+
+/* #624: 1 = the next /proc walk would do nothing new to any tracked process, so it can wait (ACTIVE_SCAN_QUIET_MS /
+   IDLE_SCAN_QUIET_MS). The first version asked for "only the foreground package is tracked": never true on a normal device,
+   the launcher and the keyboard are always in the list (走查 2.0.205: the interval stayed 1 s / 2 s). An entry is settled when it is
+     - of the foreground package (or adj 0) and not stopped / demoted by us, and no subprocess of it is still to be killed;
+     - of a whitelisted package (launcher, keyboard ...: never stopped or demoted);
+     - kept by its adj (below the cached range) and not stopped / demoted by us;
+     - stopped (or, with freezing off, demoted) by us: it stays that way until the system raises it, which quiet_watch_changed()
+       looks at on every tick -- one small read per such process instead of the whole walk, and sooner than the walk used to.
+   Not settled: a cached background app still waiting out the grace period before it is stopped. */
+static int scan_quiet(const char *fg_pkg)
+{
+    if (!fg_pkg || !fg_pkg[0])
+        return 0;
+    for (int i = 0; i < g_proc_count; i++) {
+        const ProcEntry *e = &g_procs[i];
+        if (e->kill_sent)
+            continue;
+        if (e->is_parasite && parasite_kills_of(e->cmdline) < PARASITE_MAX_KILLS)
+            return 0;
+        if (strcmp(e->pkg, fg_pkg) == 0 || e->last_adj == 0 || is_whitelisted_pkg(e->pkg)) {
+            if (e->frozen || e->idle_demoted)
+                return 0;       /* the next walk thaws / restores it */
+            continue;
+        }
+        if (e->frozen)
+            continue;           /* watched */
+        if (e->last_adj < FREEZE_MIN_ADJ) {
+            if (e->idle_demoted)
+                return 0;       /* the next walk restores it */
+            continue;
+        }
+        if (g_freeze_enabled || !e->idle_demoted)
+            return 0;           /* cached, still to be stopped (grace period) or demoted */
+    }
+    return 1;
+}
+
+/* 1 = a process we stopped or demoted is gone, or the system raised it out of the cached range (a broadcast, a service, the
+   user coming back to it): walk now, the walk thaws / restores it. */
+static int quiet_watch_changed(void)
+{
+    for (int i = 0; i < g_proc_count; i++) {
+        const ProcEntry *e = &g_procs[i];
+        if ((!e->frozen && !e->idle_demoted) || e->kill_sent)
+            continue;
+        int adj = 0;
+        if (read_proc_oom_adj(e->pid, &adj) != 0 || adj < FREEZE_MIN_ADJ)
+            return 1;
+    }
+    return 0;
+}
 static void vdmemd_tick(int64_t now, uint32_t gen, int total_mb,
                         uint64_t *prev_pgmaj, int *have_pgmaj, int64_t *last_kill_ms)
 {
@@ -1054,11 +1287,31 @@ static void vdmemd_tick(int64_t now, uint32_t gen, int total_mb,
     int fg_is_third_party = 0;
     read_fg_pkg(fg_pkg, sizeof(fg_pkg));
 
-    /* #134: idle (no touch for ACTIVE_WINDOW_MS): no full /proc walk unless something changed or IDLE_SCAN_MS passed */
+    if (strcmp(fg_pkg, g_prev_fg) != 0) {
+        g_fg_change_ms = now;
+        snprintf(g_prev_fg, sizeof(g_prev_fg), "%s", fg_pkg);
+    }
+
+    /* #134: idle (no touch for ACTIVE_WINDOW_MS): no full /proc walk unless something changed or IDLE_SCAN_MS passed.
+       perf/sys: active window: the same, with ACTIVE_SCAN_MS, except right after a foreground change (LAUNCH_FAST_MS).
+       #624: longer intervals while the tracked list is quiet (see ACTIVE_SCAN_QUIET_MS). */
+    /* Free-page headroom for the next page turn on kernels that cannot keep it themselves (every tick, not only on walks) */
+    prefree_tick(now, touch_ts, cur_avail_mb);
+
     int skip_scan = 0;
-    if (g_adaptive && !in_touch_sprint && !g_last_tick_active && g_last_scan_ms > 0 &&
-        now - g_last_scan_ms < IDLE_SCAN_MS && strcmp(fg_pkg, g_last_scan_fg) == 0 && cur_avail_mb >= g_emer_mb)
-        skip_scan = 1;
+    if (g_adaptive && !in_touch_sprint && g_last_scan_ms > 0 &&
+        strcmp(fg_pkg, g_last_scan_fg) == 0 && cur_avail_mb >= g_emer_mb) {
+        int quiet = scan_quiet(fg_pkg);
+        if (!g_last_tick_active) {
+            if (now - g_last_scan_ms < (quiet ? IDLE_SCAN_QUIET_MS : IDLE_SCAN_MS))
+                skip_scan = 1;
+        } else if (now - g_fg_change_ms >= LAUNCH_FAST_MS &&
+                   now - g_last_scan_ms < (quiet ? ACTIVE_SCAN_QUIET_MS : ACTIVE_SCAN_MS)) {
+            skip_scan = 1;
+        }
+        if (skip_scan && quiet && quiet_watch_changed())
+            skip_scan = 0;
+    }
 
     if (skip_scan) {
         /* nothing: the tracked list from the last scan stays; the thrashing guard below still runs */
@@ -1097,10 +1350,12 @@ static void vdmemd_tick(int64_t now, uint32_t gen, int total_mb,
                 if (pid <= 1 || pid == getpid())
                     continue;
 
+                /* container check first: one readlink / stat rejects the Kindle's own processes (most of /proc), so their
+                   /proc/<pid>/status (generated by the kernel on every read) is no longer read 1-4 times a second */
+                if (!pid_in_container(pid))
+                    continue;
                 uid_t uid = 0;
                 if (read_proc_uid(pid, &uid) != 0 || uid < 10000)
-                    continue;
-                if (!pid_in_container(pid))
                     continue;
 
                 char cmdline[MAX_PKG_LEN];
@@ -1369,6 +1624,17 @@ int main(int argc, char **argv)
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
+    signal(SIGCHLD, SIG_IGN);   /* the compaction / prefree children are never waited for */
+    g_compact_fork = 1;
+    g_helper_fork = 1;
+    {
+        const char *env_pf = getenv("VDMEMD_PREFREE_KB");
+        if (env_pf && *env_pf) {
+            int v = atoi(env_pf);
+            if (v >= 2048 && v <= 65536)
+                g_prefree_kb = v;
+        }
+    }
 
     int total_mb = 512, avail_mb = 128;
     if (read_meminfo(&total_mb, &avail_mb) == 0 && g_emer_mb == 0) {

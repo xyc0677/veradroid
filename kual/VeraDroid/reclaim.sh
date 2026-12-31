@@ -22,7 +22,7 @@ screen() { # 多行文字整屏显示：fbink + Kindle 自带中文字体，没�
             fi
         done
     fi
-    r=1; printf '%s\n' "${EN:-$txt}" | tr '|' '\n' | while IFS= read -r l; do eips 1 $r "$l" >/dev/null 2>&1 || true; r=$((r + 2)); done
+    r=1; printf '%s\n' "${EN:-$txt}" | tr '|!' '\n.' | while IFS= read -r l; do case "$l" in -*) l=" $l" ;; esac; eips 1 $r "$l" >/dev/null 2>&1 || true; r=$((r + 2)); done   # 行首的 - 会被 eips 当成参数（行号印到左上角），! 没有字形、后面的字也不画
 }
 [ "$(id -u 2>/dev/null)" = 0 ] || { EN="VeraDroid reclaim: root needed."; screen "VeraDroid 清理残留空间" "需要 root 权限，请确认越狱已生效。"; sleep 8; exit 1; }
 mkdir -p /mnt/base-us/veradroid/logs 2>/dev/null || true

@@ -14,7 +14,7 @@ import java.util.Locale;
  * 统一生词本（功能清单 R2）：VeraDroid 阅读器里查过、点了“加入生词本”的词，和 Kindle 原生阅读器里查过的词
  * （宿主 kvocab.sh 只读拷来的 /sdcard/VeraDroid/.kindle-vocab.db）合成一本，按遗忘曲线每天出要复习的词。
  *
- * 存在应用自己的 files/vocab.json：[{w, ctx, book, src, t, lv, due}]，due 是“第几天”（从 1970 起的本地日期）。
+ * 存在 Store 的 files/vocab.json（以前在应用私有目录，见 Carry）：[{w, ctx, book, src, t, lv, due}]，due 是“第几天”（从 1970 起的本地日期）。
  * Kindle 的词导进来以后状态也记在这里；删掉的词记在 gone 里，下次导入不再加回来。Kindle 的 vocab.db 绝不写。
  */
 final class Vocab {
@@ -42,7 +42,8 @@ final class Vocab {
         return (int) ((System.currentTimeMillis() + off) / 86400000L);
     }
 
-    private static File file(Context c) { return new File(c.getFilesDir(), "vocab.json"); }
+    // .vdhome/state/files/vocab.json：跟着 Android 内部存储走（卸载重装、全新安装都留着）；以前在私有目录 files/，第一次用时接过来（Carry）
+    private static File file(Context c) { return Store.carried(c, "vocab.json"); }
 
     private static synchronized void load(Context c) {
         if (words != null) return;
@@ -204,6 +205,71 @@ final class Vocab {
             save(c);
         }
         if (added > 0) android.util.Log.i(TAG, "kindle vocab: " + added + " new words");
+        return added;
+    }
+
+    // ------------------------------------------------------------------ 批 F：导出 Anki / 表格，导入 KOReader 生词本
+
+    /** 导出用：全部生词（按加入时间，早的在前）。 */
+    static synchronized List<VocabExport.Row> rows(Context c) {
+        load(c);
+        List<Word> l = new ArrayList<Word>(words);
+        Collections.sort(l, new Comparator<Word>() { @Override public int compare(Word a, Word b) { return Long.compare(a.t, b.t); } });
+        List<VocabExport.Row> out = new ArrayList<VocabExport.Row>();
+        for (Word w : l) out.add(new VocabExport.Row(w.w, w.ctx, w.book, w.src, w.t));
+        return out;
+    }
+
+    /** KOReader 生词本放在哪：用户拷到 Kindle 书库根目录、VeraDroid 文件夹或下载目录（KOReader 自己的 settings 目录 Android 里看不到）。 */
+    static File koreaderDb() {
+        String[] c = { "/data/media/0/KindleLibrary/vocabulary_builder.sqlite3", "/data/media/0/VeraDroid/vocabulary_builder.sqlite3",
+            "/data/media/0/Download/vocabulary_builder.sqlite3", "/data/media/0/koreader/settings/vocabulary_builder.sqlite3" };
+        for (String p : c) { File f = new File(p); if (f.isFile()) return f; }
+        return null;
+    }
+
+    /**
+     * 合进 KOReader 的生词本（只读）：vocabulary(word, title_id, create_time 秒, prev_context, next_context) + title(id, name)。
+     * 已有的词不重复加（没有例句时补上），删掉过的不加回来。返回新加了几个；读不了返回 -1。后台线程调。
+     */
+    static int importKoreader(Context c, File f) {
+        List<Word> got = new ArrayList<Word>();
+        android.database.sqlite.SQLiteDatabase db = null;
+        android.database.Cursor cur = null;
+        try {
+            db = android.database.sqlite.SQLiteDatabase.openDatabase(f.getPath(), null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY);
+            cur = db.rawQuery("SELECT v.word, v.prev_context, v.next_context, t.name, v.create_time FROM vocabulary v LEFT JOIN title t ON v.title_id = t.id ORDER BY v.create_time", null);
+            while (cur.moveToNext()) {
+                Word w = new Word();
+                w.w = cur.getString(0) == null ? "" : cur.getString(0).trim();
+                w.ctx = VocabExport.koContext(cur.getString(1), w.w, cur.getString(2));
+                w.book = cur.getString(3) == null ? "" : cur.getString(3).trim();
+                w.t = cur.getLong(4);
+                if (w.t < 1000000000000L) w.t *= 1000;
+                w.src = "koreader";
+                if (w.w.length() > 0 && w.w.length() <= 64) got.add(w);
+            }
+        } catch (Throwable t) {
+            android.util.Log.w(TAG, "koreader vocab: " + t);
+            return -1;
+        } finally {
+            if (cur != null) try { cur.close(); } catch (Throwable ignored) { }
+            if (db != null) try { db.close(); } catch (Throwable ignored) { }
+        }
+        int added = 0;
+        synchronized (Vocab.class) {
+            load(c);
+            int d = today();
+            for (Word w : got) {
+                String k = w.key();
+                if (gone.contains(k)) continue;
+                Word have = find(k);
+                if (have != null) { if (have.ctx.length() == 0 && w.ctx.length() > 0) have.ctx = w.ctx; continue; }
+                w.lv = 0; w.due = d;
+                words.add(w); added++;
+            }
+            save(c);
+        }
         return added;
     }
 }

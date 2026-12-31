@@ -181,7 +181,7 @@ J=android/packages/VeraHome/src/com/veradroid/home/ScreensaverActivity.java
 grep -q 'Kindle 盘 → veradroid → screensaver' "$J" || F "screensaver page: USB place"
 grep -q '内部存储 → Screensaver' "$J" || F "screensaver page: Android place"
 grep -q '传书网页' "$J" || F "screensaver page: transfer page"
-grep -q 'foundText.setText(found(nSd, nVd));' "$J" || F "screensaver page does not show how many images were found"
+grep -q 'foundText.setText(L.t(found(nSd, nVd)));' "$J" || F "screensaver page does not show how many images were found"
 grep -q '"找到 " + (nSd + nVd) + " 张你的图片' "$J" || F "screensaver page count text"
 
 [ $fail = 0 ] && echo "where-ux: ok"

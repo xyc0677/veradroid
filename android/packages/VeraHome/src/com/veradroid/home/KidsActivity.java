@@ -247,7 +247,7 @@ public class KidsActivity extends Activity {
         for (int i = appsPage * per; i < Math.min(apps.size(), appsPage * per + per); i++) {
             final String pkg = apps.get(i)[0];
             boolean in = allow.contains(pkg);
-            TextView r = Ui.text(this, (in ? "☑  " : "☐  ") + apps.get(i)[1] + (Kids.isPlay(pkg) ? "" : "  · 阅读"), 19, in);
+            TextView r = Ui.text(this, (in ? "✓  " : "　  ") + apps.get(i)[1] + (Kids.isPlay(pkg) ? "" : "  · 阅读"), 19, in);
             r.setPadding(0, dp(12), 0, dp(12));
             r.setSingleLine(true);
             r.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {

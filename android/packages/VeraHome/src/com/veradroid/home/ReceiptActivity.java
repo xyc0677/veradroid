@@ -62,6 +62,12 @@ public class ReceiptActivity extends Activity {
         try { week = Stats.weekMs(this); } catch (Throwable ignored) { }
         if (week > 0) row(card, "日均", Stats.shortDuration(week / 7));
         card.addView(dash(), dashLp());
+        // 微信读书（R28）：单独一行，不和上面本机的统计相加（在微信读书 App 里读的时间本机也记了一份，加起来会重复）
+        String wr = WeRead.weekHours(this);
+        if (wr != null) {
+            row(card, "微信读书本周", wr + " 小时（来自微信读书）");
+            card.addView(dash(), dashLp());
+        }
 
         int[] hb = null;
         try { hb = HostLink.hostBattery(); } catch (Throwable ignored) { }

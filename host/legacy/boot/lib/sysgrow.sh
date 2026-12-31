@@ -201,7 +201,7 @@ sg_grow_now() {
     SG_FROM=$ST_IMG; SG_TO=$to; from=$ST_IMG
     rm -f $SG_SKIP
     st_log "sysgrow: growing $from -> $to MB (fs free $ST_FS_FREE MB, used $ST_FS_USED MB, kindle free $ST_KFREE MB, keep $SG_KEEP MB; limit: target $SG_TARGET MB, kindle keeps >= max($SG_KEEP_MIN MB, $SG_KEEP_PCT %), fat cap $ST_FATCAP MB)"
-    SG_SPLASH="VeraDroid：正在扩大存储空间（$from → $to MB），请勿关机…"
+    SG_SPLASH=$(vp_pick "VeraDroid：正在扩大存储空间（$from → $to MB），请勿关机…" "VeraDroid: expanding storage ($from → $to MB). Do not turn off…" "VeraDroid：ストレージを拡張中（$from → $to MB）。電源を切らないでください…")
     type splash >/dev/null 2>&1 && splash "$SG_SPLASH" 36
     st_state grow "$from" "$to" check
     if ! sg_fsck; then
@@ -218,7 +218,7 @@ sg_grow_now() {
     fi
     sync
     st_state grow "$from" "$to" resize
-    type splash >/dev/null 2>&1 && splash "VeraDroid：正在扩大存储空间（$from → $to MB）：整理文件系统，请勿关机…" 36
+    type splash >/dev/null 2>&1 && splash "$(vp_pick "VeraDroid：正在扩大存储空间（$from → $to MB）：整理文件系统，请勿关机…" "VeraDroid: expanding storage ($from → $to MB): resizing the file system. Do not turn off…" "VeraDroid：ストレージを拡張中（$from → $to MB）：ファイルシステムを整理しています。電源を切らないでください…")" 36
     sg_resize; rc=$?
     if [ $rc -ne 0 ]; then
         # resize2fs 自己失败了（没被杀）：先修文件系统
@@ -241,7 +241,7 @@ sg_grow_now() {
         fi
     fi
     sync
-    type splash >/dev/null 2>&1 && splash "VeraDroid：正在扩大存储空间：再次检查，请勿关机…" 36
+    type splash >/dev/null 2>&1 && splash "$(vp_pick "VeraDroid：正在扩大存储空间：再次检查，请勿关机…" "VeraDroid: expanding storage: checking again. Do not turn off…" "VeraDroid：ストレージを拡張中：もう一度確認しています。電源を切らないでください…")" 36
     if ! sg_fsck; then
         st_log "sysgrow: e2fsck after the resize failed: NOT mounting it this time (marker kept, the next start retries)"
         sg_nomount; return 1
@@ -252,7 +252,7 @@ sg_grow_now() {
     return 0
 }
 sg_nomount() {
-    type splash >/dev/null 2>&1 && splash "VeraDroid：扩大存储空间没有完成，这次不启动 Android（数据没动）。请再打开一次 VeraDroid，会接着检查" 36
+    type splash >/dev/null 2>&1 && splash "$(vp_pick "VeraDroid：扩大存储空间没有完成，这次不启动 Android（数据没动）。请再打开一次 VeraDroid，会接着检查" "VeraDroid: expanding storage did not finish, so Android will not start this time (your data is untouched). Open VeraDroid again to continue checking" "VeraDroid：ストレージの拡張が完了しなかったため、今回は Android を起動しません（データはそのままです）。もう一度 VeraDroid を開くと、確認を続けます")" 36
     return 0
 }
 

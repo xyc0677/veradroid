@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>三体：地球往事</title>
+<style>
+body{font-family:serif;max-width:46em;margin:2em auto;padding:0 1em;color:#000;line-height:1.6}
+h1{font-size:1.6em;margin:1.6em 0 .2em}h2{font-size:1.15em;margin:1.4em 0 .4em;border-bottom:1px solid #000}
+.meta{color:#444;font-size:.9em}.hl{margin:.8em 0;padding:.4em 0 .4em .9em;border-left:3px solid #000;page-break-inside:avoid}
+.note{margin:.3em 0 0;font-style:italic}.time{color:#555;font-size:.8em}
+@media print{body{margin:0;max-width:none}.book{page-break-before:always}.book:first-of-type{page-break-before:auto}}
+</style>
+</head>
+<body>
+<p class="meta">导出时间：2026-12-18 16:00</p>
+<section class="book">
+<h1>三体：地球往事</h1>
+<p class="meta">刘慈欣 · 4 条划线，2 条笔记</p>
+<h2>第一章 科学边界</h2>
+<div class="hl"><div class="text">物理学从来就没有存在过，将来也不会存在。</div>
+<div class="time">2026-12-17 16:00</div>
+</div>
+<div class="hl"><div class="text">第一行<br>
+第二行 &lt;b&gt;&amp;&quot;引号&quot;&lt;/b&gt;</div>
+<p class="note">我的想法：<br>
+换行	制表</p>
+<div class="time">2026-12-17 17:00</div>
+</div>
+<h2>第 4 章</h2>
+<div class="hl"><div class="text">没有目录名的章节</div>
+<p class="note">a\b &quot;q&quot;</p>
+</div>
+<h2>未定位</h2>
+<div class="hl"><div class="text">导入时没对上位置</div>
+<div class="time">2026-12-17 18:00</div>
+</div>
+</section>
+</body>
+</html>

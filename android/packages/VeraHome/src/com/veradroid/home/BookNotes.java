@@ -12,17 +12,15 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.nio.charset.Charset;
 import java.security.MessageDigest;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.Date;
 import java.util.List;
-import java.util.Locale;
 
 /**
- * 阅读器高亮与笔记存储（按书路径哈希分文件保存在应用私有目录 JSON，同时支持导出 Markdown 到
- * /sdcard/VeraDroid/notes/<书名>.md 方便通过 USB 直接读取）。
+ * 阅读器高亮与笔记存储（按书路径哈希分文件保存 JSON，在 /data/media/0/.vdhome/state/files/book_notes，跟着 Android 内部存储走，
+ * 卸载重装、全新安装都留着；以前在应用私有目录，第一次用时接过来，见 Carry。同时支持导出 Markdown 到
+ * /sdcard/VeraDroid/notes/<书名>.md 方便通过 USB 直接读取；更多格式、推送、导入见 NotesExport / NotesHub / NotesActivity）。
  */
 final class BookNotes {
     private static final String TAG = "VeraHome";
@@ -77,21 +75,22 @@ final class BookNotes {
     /** 书改名 / 挪了位置：笔记文件跟着换名（笔记按路径的哈希存）。 */
     static void move(Context ctx, String from, String to) {
         try {
-            File a = storeFile(ctx, from), b = storeFile(ctx, to);
-            if (a.isFile() && !b.exists()) a.renameTo(b);
+            Store.carriedMove(ctx, rel(from), rel(to));
         } catch (Throwable ignored) { }
     }
 
     /** 书的文件删掉了：笔记一起删（导出的 Markdown 留在 VeraDroid/notes 里）。 */
     static void purge(Context ctx, String bookPath) {
-        try { File a = storeFile(ctx, bookPath); if (a.isFile()) a.delete(); } catch (Throwable ignored) { }
+        try { Store.carriedDelete(ctx, rel(bookPath)); } catch (Throwable ignored) { }   // 私有目录里老的那份一起删，不会再“复活”
     }
 
-    private static File storeFile(Context ctx, String bookPath) {
-        File dir = new File(ctx.getFilesDir(), "book_notes");
-        if (!dir.exists()) dir.mkdirs();
-        return new File(dir, keyFor(bookPath) + ".json");
-    }
+    private static String rel(String bookPath) { return "book_notes/" + keyFor(bookPath) + ".json"; }
+
+    /** 在 Store 的 files/book_notes 里（跟着 Android 内部存储走：卸载重装、全新安装都留着），见 Carry。 */
+    private static File storeFile(Context ctx, String bookPath) { return Store.carried(ctx, rel(bookPath)); }
+
+    /** 笔记文件的修改时间（0 = 没有）：阅读器放在后台时，别处改过笔记就重新打开。 */
+    static long stamp(Context ctx, String bookPath) { return storeFile(ctx, bookPath).lastModified(); }
 
     static List<Entry> load(Context ctx, String bookPath) {
         List<Entry> out = new ArrayList<Entry>();
@@ -127,6 +126,9 @@ final class BookNotes {
 
     static void save(Context ctx, String bookPath, List<Entry> list) {
         Collections.sort(list, ORDER);
+        lastCtx = ctx == null ? null : ctx.getApplicationContext();
+        lastPath = bookPath;
+        lastList = list;
         File f = storeFile(ctx, bookPath);
         File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
         try {
@@ -158,95 +160,37 @@ final class BookNotes {
         }
     }
 
-    static String safeFileName(String title) {
-        String s = title == null ? "" : title.trim();
-        s = s.replaceAll("[\\\\/:*?\"<>|\\r\\n]+", "_");
-        if (s.isEmpty()) s = "book";
-        if (s.length() > 64) s = s.substring(0, 64);
-        return s;
+    static String safeFileName(String title) { return NotesExport.safeName(title, "book"); }
+
+    /** 这本书有没有存过笔记（导出页列书用；不读内容）。 */
+    static boolean has(Context ctx, String bookPath) {
+        File f = storeFile(ctx, bookPath);
+        return f.isFile() && f.length() > 4;
     }
 
-    /** 导出 Markdown 到 /sdcard/VeraDroid/notes/<书名>.md（USB 可直接读取）。 */
+    // 阅读器保存笔记时先 save(ctx, 路径, 列表) 再 exportMarkdown(书名, 同一个列表) / NotesSync.push：记下刚存的那本书的路径，
+    // 导出时就能带上作者、章节名，推送时能按书找（阅读器那边不用改）。只认同一个列表对象。
+    private static volatile Object lastList;
+    private static volatile String lastPath;
+    private static volatile Context lastCtx;
+
+    /** 刚保存的是这个列表的话，返回它的书路径；否则 null。 */
+    static String pathOf(List<Entry> list) { return list != null && list == lastList ? lastPath : null; }
+    static Context ctxOf(List<Entry> list) { return list != null && list == lastList ? lastCtx : null; }
+
+    /** 导出 Markdown 到 /sdcard/VeraDroid/notes/<书名>.md（USB、传书网页可直接读取）；内容由 NotesExport 统一生成。 */
     static File exportMarkdown(String bookTitle, List<Entry> list) {
         String title = (bookTitle == null || bookTitle.trim().isEmpty()) ? "未命名书籍" : bookTitle.trim();
-        SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US);
-        StringBuilder sb = new StringBuilder();
-        sb.append("# ").append(title).append("\n\n");
-        sb.append("> 导出时间：").append(fmt.format(new Date()))
-          .append(" · 共 ").append(list.size()).append(" 条高亮/笔记\n\n");
-        for (int i = 0; i < list.size(); i++) {
-            Entry e = list.get(i);
-            String ts = e.createdAt > 0 ? fmt.format(new Date(e.createdAt)) : "";
-            sb.append("### ").append(i + 1).append(". 第 ").append(e.chapter + 1).append(" 章");
-            if (!ts.isEmpty()) sb.append(" · ").append(ts);
-            sb.append("\n\n");
-            String quote = e.text.replace("\r", "").trim();
-            for (String line : quote.split("\n")) {
-                sb.append("> ").append(line.trim()).append("\n");
-            }
-            sb.append("\n");
-            if (e.hasNote()) {
-                sb.append("**笔记**：").append(e.note.trim()).append("\n\n");
-            }
-            sb.append("---\n\n");
-        }
-        String fn = safeFileName(title) + ".md";
-        File[] dirs = { new File("/sdcard/VeraDroid/notes"), new File("/data/media/0/VeraDroid/notes") };
-        for (File dir : dirs) {
-            try {
-                if (!dir.exists()) dir.mkdirs();
-                if (!dir.isDirectory()) continue;
-                File out = new File(dir, fn);
-                FileOutputStream fos = new FileOutputStream(out);
-                fos.write(sb.toString().getBytes(UTF8));
-                fos.flush();
-                fos.close();
-                return out;
-            } catch (Throwable ignored) { }
-        }
-        return null;
-    }
-
-    private static boolean isSentenceEnd(char c) {
-        return c == '。' || c == '！' || c == '？' || c == '；' || c == '!' || c == '?' || c == ';' || c == '\n' || c == '\r';
-    }
-
-    private static boolean isCloseQuote(char c) {
-        return c == '”' || c == '’' || c == '」' || c == '』' || c == '》' || c == '）' || c == '"' || c == ')' || c == ']';
-    }
-
-    private static boolean isBlank(char c) {
-        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u3000';
+        return NotesHub.autoMarkdown(ctxOf(list), pathOf(list), title, list);
     }
 
     /** 取 text 中包含 offset 的完整句子 [start, end)；去掉首尾空白。 */
     static int[] sentenceBounds(String text, int offset) {
-        if (text == null || text.isEmpty()) return null;
-        int len = text.length();
-        int pos = Math.max(0, Math.min(len - 1, offset));
-        int s = pos;
-        while (s > 0 && !isSentenceEnd(text.charAt(s - 1))) s--;
-        int e = pos + 1;
-        while (e < len && !isSentenceEnd(text.charAt(e - 1))) e++;
-        while (e < len && isCloseQuote(text.charAt(e))) e++;
-        while (s < e && isBlank(text.charAt(s))) s++;
-        while (e > s && isBlank(text.charAt(e - 1))) e--;
-        if (e <= s) return paragraphBounds(text, offset);
-        return new int[] { s, e };
+        return ReaderHighlight.sentenceBounds(text, offset);
     }
 
     /** 取 text 中包含 offset 的完整段落 [start, end)；去掉首尾空白。 */
     static int[] paragraphBounds(String text, int offset) {
-        if (text == null || text.isEmpty()) return null;
-        int len = text.length();
-        int pos = Math.max(0, Math.min(len - 1, offset));
-        int s = pos;
-        while (s > 0 && text.charAt(s - 1) != '\n' && text.charAt(s - 1) != '\r') s--;
-        int e = pos + 1;
-        while (e < len && text.charAt(e) != '\n' && text.charAt(e) != '\r') e++;
-        while (s < e && isBlank(text.charAt(s))) s++;
-        while (e > s && isBlank(text.charAt(e - 1))) e--;
-        if (e <= s) return null;
-        return new int[] { s, e };
+        return ReaderHighlight.paragraphBounds(text, offset);
     }
 }

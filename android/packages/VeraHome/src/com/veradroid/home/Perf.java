@@ -40,6 +40,7 @@ final class Perf {
                 done = true;
                 long now = SystemClock.uptimeMillis();
                 Log.i("VeraPerf", "home cold start: process->first draw " + (now - proc) + " ms, onCreate->first draw " + (now - created) + " ms");
+                record("home cold start", now - created, now - proc);
                 final ViewTreeObserver.OnDrawListener self = this;
                 root.post(new Runnable() { @Override public void run() {
                     try { root.getViewTreeObserver().removeOnDrawListener(self); } catch (Throwable ignored) { }
@@ -56,6 +57,40 @@ final class Perf {
             @Override public void onViewAttachedToWindow(View x) { x.removeOnAttachStateChangeListener(this); r.run(); }
             @Override public void onViewDetachedFromWindow(View x) { }
         });
+    }
+
+    /**
+     * 512 MB 机型开机后停了 logd（宿主 afterboot.sh），上面的 VeraPerf 日志诊断包里一直是空的（S9）。书库 / 书架、阅读器打开、
+     * 桌面冷启动这几种另记一行到 files/timing.log（宿主的诊断包带走，名字 verahome-timing.log）。翻页、设置页滚动这类
+     * 频繁的不记；写盘在书库的后台线程上做（Lib.later），超过 16 KB 只留后 8 KB。
+     */
+    static final String TIMING = "/data/data/com.veradroid.home/files/timing.log";
+
+    static boolean recorded(String what) {
+        return what.startsWith("library") || what.equals("blocks library page") || what.equals("reader") || what.startsWith("home cold start");
+    }
+
+    static void record(final String what, final long buildMs, final long inputMs) {
+        if (what == null || !recorded(what)) return;
+        final long wall = System.currentTimeMillis();
+        Lib.later(new Runnable() { @Override public void run() { append(wall, what + " build->draw " + buildMs + "ms" + (inputMs >= 0 ? " input->draw " + inputMs + "ms" : "")); } });
+    }
+
+    private static void append(long wall, String line) {
+        java.io.File f = new java.io.File(TIMING);
+        try {
+            if (f.length() > 16384) {
+                byte[] b = new byte[8192];
+                java.io.RandomAccessFile r = new java.io.RandomAccessFile(f, "r");
+                try { r.seek(f.length() - b.length); r.readFully(b); } finally { r.close(); }
+                int i = 0; while (i < b.length && b[i] != '\n') i++;
+                java.io.FileOutputStream o = new java.io.FileOutputStream(f, false);
+                try { if (i + 1 < b.length) o.write(b, i + 1, b.length - i - 1); } finally { o.close(); }
+            }
+            String ts = new java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US).format(new java.util.Date(wall));
+            java.io.FileOutputStream o = new java.io.FileOutputStream(f, true);
+            try { o.write((ts + " up=" + (SystemClock.elapsedRealtime() / 10) / 100.0 + " " + line + "\n").getBytes("UTF-8")); } finally { o.close(); }
+        } catch (Throwable ignored) { }
     }
 
     /** 在 what 这个页面开始搭建时调用：下一次 root 画完时打一行。 */
@@ -92,6 +127,7 @@ final class Perf {
                 long now = SystemClock.uptimeMillis();
                 Log.i("VeraPerf", what + ": build->draw " + (now - built) + " ms"
                     + (from > 0 && now - from < 10000 ? ", input->draw " + (now - from) + " ms" : ""));
+                record(what, now - built, from > 0 && now - from < 10000 ? now - from : -1);
                 final ViewTreeObserver.OnDrawListener self = this;
                 root.post(new Runnable() { @Override public void run() {
                     try { root.getViewTreeObserver().removeOnDrawListener(self); } catch (Throwable ignored) { }

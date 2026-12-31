@@ -511,7 +511,9 @@ vd_reclaim() {
 # 包里自带的文件名记在 state/bundled.<文件夹>（整包安装时写）：带过去时跳过旧包自带的（新包有自己的那份；新包去掉的也不复活）。
 # 目标里已有同名文件的不动（包里有的以包为准）。这一段在 bootstrap*.sh 和各机型 boot/lib/tidy.sh 里是同一份
 # （tests/user-files-test.sh 核对）。set -eu 下不能失败。
-VD_USER_DIRS="fonts screensaver apps kindle-crash webview-alt covers"   # covers：书库入口的自定义封面（#166；漏了它，2.0.87 / 2.10.83 升级把用户的封面丢了，#203 #204）
+VD_USER_DIRS="fonts screensaver apps kindle-crash webview-alt covers plugins"   # covers：书库入口的自定义封面（#166；漏了它，2.0.87 / 2.10.83 升级把用户的封面丢了，#203 #204）
+#   plugins：用户的宿主钩子 plugins/hooks/{on-boot,on-afterboot,on-stop}.sh 和 KOReader 插件 plugins/koreader/（common.sh vd_run_user_hook、
+#   container.sh）。以前不带，整包更新以后用户放的脚本悄悄没了（#437）
 #
 # vd_user_carry 从 到 "文件夹…" [mv]：$1/<d>/ 下（含子文件夹）用户的文件拷进 $2/<d>/；mv=mv 时挪过去（同一个盘，卸载留下的那份）。
 # 同一个文件系统上先试硬链接（不多占地方，host.bak 里的那份照样能回退），不行再拷。输出带过去的文件数。
@@ -715,6 +717,13 @@ done
 vd_android_front() { [ "${VD_FROM_HOME:-0}" = 1 ] && [ -f "$W/pid" ] && [ ! -f "$W/frozen" ] && kill -0 "$(cat "$W/pid" 2>/dev/null)" 2>/dev/null; }
 # 一行提示的中文部分（“English / 中文”取斜杠后面；没有斜杠就是整句）：整屏进度画面和 VeraHome 的进度卡片用
 vd_zh() { case "$*" in *" / "*) printf '%s' "${*#* / }" ;; *) printf '%s' "$*" ;; esac; }
+# eips 画不出的字符换掉（老固件没有 ! # $ % ' ; \ ^ ` { } 的字形，碰到就停）：和进度画面的 vp_eg 同一条
+# 新固件（5.15 内核：PW6 / Colorsoft / 入门款 2026，pw6-5202 / pw6-517104 / cs-5192 / kt7 模拟器实测）的 eips 只是转接 eips_v2 的外壳，
+# 转接时不加引号：行尾的空格丢掉、中间连续的空格压成一个，所以“补空格盖掉上一行更长的尾巴”在这些机器上没用
+# （“(last: curl 28)8)”、“VERADROID SETUPoading the installer...”）。有 eips_v2 就直接调它（带引号的整串，空格照画；18x24 的格子和外壳
+# 换算的一样：第 3 行 = -x 18 -y 72），调不成或没有就照旧用 eips。vd_eline 行 文字 [补到多少列，默认 46]
+vd_eline() { if command -v eips_v2 >/dev/null 2>&1 && eips_v2 text -x 18 -y $(($1 * 24)) "$(printf "%-${3:-46}s" "$2")" >/dev/null 2>&1; then :; elif command -v eips >/dev/null 2>&1; then eips 1 "$1" "$(printf "%-${3:-46}s" "$2")" >/dev/null 2>&1 || true; fi; return 0; }
+vd_eg() { sed 's/%/\/100/g; s/#/>/g; s/!/./g; s/;/,/g' | tr -d "\$'\\\\^\`{}"; }
 show() {
     printf '%s\n' "$*"
     # 进度状态（update.status，VeraHome 的卡片）每条提示都更新；整屏进度画面在时提示画在画面里，不再用 eips 写在顶上
@@ -727,10 +736,10 @@ show() {
         # 屏幕上留着上一条英文。补空格到 60 列，盖住上一行更长的尾巴。
         sa_=$*; [ "${VP_LANG:-$(vp_lang)}" = en ] && sa_=$(vp_tr "$*")   # 英文界面：先翻成英文，eips 就能整句画出来
         case "$sa_" in *" / "*) se=${sa_%% / *} ;; *) se=$sa_ ;; esac
-        se=$(printf '%s' "$se" | tr -cd ' -~' | cut -c1-60)
+        se=$(printf '%s' "$se" | tr -cd ' -~' | cut -c1-60); case "$se" in -*) se=" $se" ;; esac   # 行首的 - 会被 eips 当成参数
         # 纯中文的进度行（“下载 45% [####-----]”）去掉中文后还剩百分比和进度条，照样画
         if [ "$(printf '%s' "$se" | tr -cd 'A-Za-z' | wc -c)" -ge 4 ] || case "$se" in *%*) true ;; *) false ;; esac; then
-            eips 1 3 "$(printf '%-60s' "$se")" >/dev/null 2>&1 || true
+            vd_eline 3 "$(printf '%s' "$se" | vd_eg)" 60
         fi
     fi
 }
@@ -747,11 +756,201 @@ progress_line() { # pct label
         vp_progress "$pct" "$(vd_zh "$2")" "${VP_L2:-}"
         [ -n "${VP_ON:-}" ] && return 0
         vd_android_front && return 0
-        command -v eips >/dev/null 2>&1 && { se=$(printf '%s' "${2%% / *} ${pct}% [${bar}${pad}]" | tr -cd ' -~' | cut -c1-60); eips 1 3 "$(printf '%-60s' "$se")" >/dev/null 2>&1 || true; }
+        command -v eips >/dev/null 2>&1 && { se=$(printf '%s' "${2%% / *} ${pct}% [${bar}${pad}]" | tr -cd ' -~' | cut -c1-60); case "$se" in -*) se=" $se" ;; esac; vd_eline 3 "$(printf '%s' "$se" | vd_eg)" 60; }
         return 0
     fi
     show "$2 ${pct}% [${bar}${pad}]"
 }
+# BEGIN vd_sys_reclaim（bootstrap.sh / bootstrap-legacy.sh / Mini 的 bootstrap-mini.sh 三份一样，tests/install-holder-test.sh 比对）
+# #447（KT6 2.10.151 -> 2.10.152 在线更新卡在“解压安装包”，代码 32）：旧版（2.10.149-2.10.151 / 2.0.153-2.0.155 / 0.9.157-0.9.159、
+# Mini 0.4.89-0.4.90）退出或停 Android 时系统盘卸不干净（#437：命令监听占着系统盘上的 veradroid.log，盘只能延迟卸载，loop 一直摘不掉）。
+# 以前安装器只会重试摘 loop，必然失败，只能让用户重启 Kindle。安装器是独立运行的，不能用旧版的 common.sh，这里自己做：
+#  1. 找出还占着系统盘的进程：打开着盘上的文件、当前目录 / 根目录 / 程序在盘上、映射了盘上的文件、挂载命名空间里还挂着它；
+#  2. 是 VeraDroid 的（命令行带 veradroid、程序 / 根目录在盘上、在 Android 容器的挂载命名空间里）就结束掉（先 TERM，1 秒后 KILL），
+#     Kindle 自己的只记进日志不动；安装器自己和它派出的子进程不算；
+#  3. 关掉盘上的交换文件（盘已延迟卸载时把同一个 loop 再挂一次、从那里关）；
+#  4. 卸掉残留挂载（不行就延迟卸载）、摘 loop（盘上的 system.sqsh 这类先摘，镜像最后）。
+# 之后由调用方再看一次镜像还在不在 loop 上。占用者和处理结果都写进安装日志。
+# 用法：vd_sys_reclaim <镜像文件名> <系统盘挂载点> <写日志的命令> [scan]（scan：只把占用者写进日志，什么都不动）
+# 要在 Kindle 自带的老 BusyBox 1.28 上能跑（门禁用 oldbb_check.sh 查；它的 awk 把 x = x (…) 当函数调用、运行时才报错，拼接要写成 x = x "" (…)）；不用 pgrep / pkill / fuser / lsof（老固件没有）。
+vr_loops() { # 镜像文件名 挂载点 -> 每行 “loopN 主:次”：抓着镜像的 loop，和文件在这块盘上的 loop（system.sqsh 等）
+    for vr_b in /sys/block/loop*/loop/backing_file; do
+        [ -r "$vr_b" ] || continue
+        vr_f=$(cat "$vr_b" 2>/dev/null) || vr_f=
+        case "$vr_f" in
+            */"$1"|*/"$1"" (deleted)"|"$2"/*) ;;
+            # 系统盘延迟卸载以后，盘上文件的路径不再从 / 算起（只剩盘里的相对路径），按这个路径找不到；Kindle 自己的 sqsh 都找得到
+            /*.sqsh|/*.img) [ -e "$vr_f" ] && continue ;;
+            *) continue ;;
+        esac
+        vr_d=${vr_b%/loop/backing_file}
+        echo "${vr_d##*/} $(cat "$vr_d/dev" 2>/dev/null)"
+    done
+    return 0
+}
+vr_mine() { # pid：是安装器自己或它派出的子进程
+    vr_q=$1; vr_n=0
+    while [ -n "$vr_q" ] && [ "$vr_q" != 0 ] && [ "$vr_q" != 1 ] && [ $vr_n -lt 64 ]; do
+        [ "$vr_q" = "$$" ] && return 0
+        vr_q=$(sed -n 's/^PPid:[[:space:]]*//p' /proc/$vr_q/status 2>/dev/null) || vr_q=
+        vr_n=$((vr_n + 1))
+    done
+    return 1
+}
+vr_anc() { # pid：是安装器的祖先（桌面里点的更新：命令监听就是安装器的祖先，也是 #437 的占用者）
+    vr_q=$(sed -n 's/^PPid:[[:space:]]*//p' /proc/$$/status 2>/dev/null) || vr_q=; vr_n=0
+    while [ -n "$vr_q" ] && [ "$vr_q" != 0 ] && [ $vr_n -lt 64 ]; do
+        [ "$vr_q" = "$1" ] && return 0
+        vr_q=$(sed -n 's/^PPid:[[:space:]]*//p' /proc/$vr_q/status 2>/dev/null) || vr_q=
+        vr_n=$((vr_n + 1))
+    done
+    return 1
+}
+vr_holders() { # 设好 VR_DEVS（“主:次” 列表）后：每行 “pid 怎么占着的”
+    vr_dec=; vr_hex=
+    for vr_m in $VR_DEVS; do
+        vr_ma=${vr_m%%:*}; vr_mi=${vr_m##*:}
+        case "$vr_ma$vr_mi" in ''|*[!0-9]*) continue ;; esac
+        vr_dec="$vr_dec $((vr_ma * 256 + vr_mi))"
+        vr_hex="$vr_hex $(printf '%02x:%02x' "$vr_ma" "$vr_mi")"
+    done
+    [ -n "$vr_dec" ] || return 0
+    # 别的挂载命名空间里还挂着这块盘（Android 容器那边的进程；3.0 内核没有 /proc/<pid>/ns/mnt，直接看各进程的 mountinfo）：
+    # 只在安装器自己这边已经没挂着它的时候才这样认（挂着的话人人的 mountinfo 里都有）
+    vr_mymi=$(awk -v s=" $VR_DEVS " 'index(s, " " $3 " ") { print "y"; exit }' /proc/$$/mountinfo 2>/dev/null) || vr_mymi=
+    for vr_p in /proc/[0-9]*; do
+        vr_p=${vr_p#/proc/}
+        [ "$vr_p" = "$$" ] && continue
+        vr_why=$(stat -L -c '%d %n' /proc/$vr_p/cwd /proc/$vr_p/root /proc/$vr_p/exe /proc/$vr_p/fd/* 2>/dev/null |
+            awk -v s=" $vr_dec " 'index(s, " " $1 " ") { n = $2; sub(/^\/proc\/[0-9]+\//, "", n); w = w "" (w == "" ? "" : ",") n } END { print w }') || vr_why=
+        if [ -z "$vr_why" ]; then
+            vr_why=$(awk -v s=" $vr_hex " 'index(s, " " $4 " ") && $5 != 0 { print "maps"; exit }' /proc/$vr_p/maps 2>/dev/null) || vr_why=
+        fi
+        if [ -z "$vr_why" ] && [ -z "$vr_mymi" ]; then
+            vr_why=$(awk -v s=" $VR_DEVS " 'index(s, " " $3 " ") { print "mountns"; exit }' /proc/$vr_p/mountinfo 2>/dev/null) || vr_why=
+        fi
+        [ -n "$vr_why" ] || continue
+        vr_mine "$vr_p" && vr_why="$vr_why,self"
+        echo "$vr_p $vr_why"
+    done
+    return 0
+}
+vr_isvd() { # pid 怎么占着的 -> 0 = VeraDroid 的进程
+    case "$(tr '\000' ' ' 2>/dev/null < /proc/$1/cmdline)" in *veradroid*|*VeraDroid*) return 0 ;; esac
+    case ",$2," in *,root,*|*,exe,*|*,mountns,*) return 0 ;; esac
+    vr_n1=$(readlink /proc/1/ns/mnt 2>/dev/null) || vr_n1=
+    vr_np=$(readlink /proc/$1/ns/mnt 2>/dev/null) || vr_np=
+    [ -n "$vr_n1" ] && [ -n "$vr_np" ] && [ "$vr_n1" != "$vr_np" ] && return 0
+    return 1
+}
+vr_desc() { # pid -> “名字: 命令行”（日志用，截短）
+    vr_c=$(cat /proc/$1/comm 2>/dev/null) || vr_c=?
+    vr_a=$(tr '\000' ' ' 2>/dev/null < /proc/$1/cmdline | cut -c1-100) || vr_a=
+    echo "$vr_c: $vr_a"
+}
+vd_sys_reclaim() { # 镜像文件名 挂载点 写日志的命令 [scan]
+    vr_img=$1; vr_sys=$2; vr_lg=$3; vr_scan=${4:-}
+    vr_l=$(vr_loops "$vr_img" "$vr_sys")
+    VR_DEVS=$(printf '%s\n' "$vr_l" | awk 'NF == 2 { printf "%s ", $2 }')
+    $vr_lg "sys reclaim${vr_scan:+ (scan)}: loops still holding the system disk: $(printf '%s\n' "$vr_l" | awk 'NF { printf "%s ", $1 }')"
+    vr_h=$(vr_holders)
+    vr_kill=
+    if [ -z "$vr_h" ]; then
+        $vr_lg "sys reclaim: no process holds it (a lazily unmounted tree or a swap file may still be releasing)"
+    fi
+    vr_old_ifs=$IFS
+    IFS='
+'
+    for vr_e in $vr_h; do
+        IFS=$vr_old_ifs
+        vr_p=${vr_e%% *}; vr_w=${vr_e#* }
+        vr_t="kindle process, not touched"
+        vr_ds=$(vr_desc "$vr_p")
+        if [ "${vr_w%,self}" != "$vr_w" ]; then
+            vr_t="the installer itself, not touched"
+        elif vr_isvd "$vr_p" "$vr_w"; then
+            vr_t="veradroid process"
+            if [ -z "$vr_scan" ]; then
+                vr_t="veradroid process, stopped"
+                vr_anc "$vr_p" && vr_t="veradroid process (installer's ancestor), stopped"
+                kill -CONT "$vr_p" 2>/dev/null || true
+                kill -TERM "$vr_p" 2>/dev/null || true
+                vr_kill="$vr_kill $vr_p"
+            fi
+        fi
+        $vr_lg "sys reclaim: pid $vr_p ($vr_ds) holds it via $vr_w: $vr_t"
+    done
+    IFS=$vr_old_ifs
+    if [ -n "$vr_scan" ]; then
+        vr_sw=$(awk 'NR > 1 && $2 == "file" { printf "%s ", $1 }' /proc/swaps 2>/dev/null) || vr_sw=
+        [ -z "$vr_sw" ] || $vr_lg "sys reclaim: swap files on: $vr_sw"
+        return 0
+    fi
+    if [ -n "$vr_kill" ]; then
+        sleep 1
+        for vr_p in $vr_kill; do
+            [ -d /proc/$vr_p ] || continue
+            kill -KILL "$vr_p" 2>/dev/null || true
+            $vr_lg "sys reclaim: pid $vr_p did not exit on TERM, killed"
+        done
+        sleep 1
+    fi
+    # 盘上的交换文件（不在任何进程里，只在内核里抓着盘）：路径还在就直接 swapoff；盘已经延迟卸载了，/proc/swaps 里只剩盘内的
+    # 相对路径（按它找不到文件，模拟器 kv-5136 0.9.159 实测 “/vdswap.img”）：把同一个 loop 再挂一次（内核给的是同一个文件系统），从那里 swapoff
+    vr_sw=$(awk 'NR > 1 && $2 == "file" { print $1 }' /proc/swaps 2>/dev/null) || vr_sw=
+    vr_gone=
+    for vr_s in $vr_sw; do
+        case "$vr_s" in
+            "$vr_sys"/*) if swapoff "$vr_s" 2>/dev/null; then $vr_lg "sys reclaim: swap file $vr_s off"; else $vr_lg "sys reclaim: swapoff $vr_s failed"; fi ;;
+            /*) [ -e "$vr_s" ] || vr_gone="$vr_gone $vr_s" ;;
+        esac
+    done
+    if [ -n "$vr_gone" ]; then
+        vr_tm=/tmp/vd-reclaim-swap.$$
+        for vr_x in $(printf '%s\n' "$vr_l" | awk 'NF { print $1 }'); do
+            [ -n "$vr_gone" ] || break
+            vr_dv=/dev/$vr_x; [ -b "$vr_dv" ] || vr_dv=/dev/loop/${vr_x#loop}
+            mkdir -p "$vr_tm" 2>/dev/null || break
+            mount "$vr_dv" "$vr_tm" 2>/dev/null || { rmdir "$vr_tm" 2>/dev/null; continue; }
+            vr_left=
+            for vr_s in $vr_gone; do
+                if [ -e "$vr_tm$vr_s" ] && swapoff "$vr_tm$vr_s" 2>/dev/null; then $vr_lg "sys reclaim: swap file $vr_s (on the detached system disk) off"
+                else vr_left="$vr_left $vr_s"; fi
+            done
+            vr_gone=$vr_left
+            umount "$vr_tm" 2>/dev/null || umount -l "$vr_tm" 2>/dev/null || true
+            rmdir "$vr_tm" 2>/dev/null || true
+        done
+        [ -z "$vr_gone" ] || $vr_lg "sys reclaim: swap files still on:$vr_gone"
+    fi
+    # 残留挂载：系统盘挂载点和它下面的（最深的先），以及挂着这些 loop 的任何地方
+    vr_mt=$(awk -v d="$vr_sys" -v s=" $(printf '%s\n' "$vr_l" | awk 'NF { printf "%s ", $1 }')" '
+        { m = $2; dv = $1; sub(/^\/dev\/(block\/)?/, "", dv); sub(/^loop\//, "loop", dv)
+          if (m == d || index(m, d "/") == 1 || index(s, " " dv " ")) print length(m), m }' /proc/mounts 2>/dev/null | sort -rn | awk '{ print $2 }') || vr_mt=
+    for vr_m in $vr_mt; do
+        if umount "$vr_m" 2>/dev/null; then $vr_lg "sys reclaim: unmounted $vr_m"
+        elif umount -l "$vr_m" 2>/dev/null; then $vr_lg "sys reclaim: lazily unmounted $vr_m"
+        else $vr_lg "sys reclaim: could not unmount $vr_m"; fi
+    done
+    # 盘上的 loop（system.sqsh 等）先摘，镜像自己的最后
+    for vr_pass in 1 2; do
+        for vr_x in $(printf '%s\n' "$vr_l" | awk 'NF { print $1 }'); do
+            vr_bf=$(cat /sys/block/$vr_x/loop/backing_file 2>/dev/null) || continue
+            case "$vr_bf" in */"$vr_img"|*/"$vr_img"" (deleted)") [ $vr_pass = 1 ] && continue ;; *) [ $vr_pass = 2 ] && continue ;; esac
+            vr_dv=/dev/$vr_x; [ -b "$vr_dv" ] || vr_dv=/dev/loop/${vr_x#loop}
+            losetup -d "$vr_dv" 2>/dev/null || true
+        done
+        sleep 1
+    done
+    vr_n=0
+    while [ $vr_n -lt 5 ] && [ -n "$(vr_loops "$vr_img" "$vr_sys")" ]; do
+        sleep 1; vr_n=$((vr_n + 1))
+    done
+    vr_left=$(vr_loops "$vr_img" "$vr_sys" | awk 'NF { printf "%s ", $1 }')
+    $vr_lg "sys reclaim: done, loops left: ${vr_left:-none}"
+    return 0
+}
+# END vd_sys_reclaim
 # 与 boot/lib/common.sh 的 loop_mount 相同：有的机型（KT6）只有 /dev/loop/N 节点，mount -o loop 会失败
 # 和 boot/lib/common.sh 的 storage_mount 一样：镜像如果还挂在某个 loop 设备上（上次延迟卸载的挂载树没放手），
 # 再挂一次就是两个文件系统实例同时写同一个镜像，数据必坏。先摘掉残留的 loop，摘不掉就不装。
@@ -760,18 +959,25 @@ img_loops() {
         case "$(cat "$b" 2>/dev/null)" in *veradroid-sys.img) d=${b%/loop/backing_file}; echo "${d##*/}" ;; esac
     done
 }
-img_free() {
+img_free() { # [最多等几秒，默认 25]
     i=0
     while [ -n "$(img_loops)" ]; do
         for l in $(img_loops); do n=${l#loop}; losetup -d /dev/loop$n 2>/dev/null || losetup -d /dev/loop/$n 2>/dev/null; done
         [ -z "$(img_loops)" ] && return 0
-        i=$((i + 1)); [ $i -ge 25 ] && return 1
+        i=$((i + 1)); [ $i -ge ${1:-25} ] && return 1
         sleep 1
     done
     return 0
 }
 loop_mount() { # img dir
-    img_free || die "系统盘还在被上次的进程占用：请重启 Kindle 后再安装"
+    # #447：摘不掉就先自己清理旧一轮的占用者（vd_sys_reclaim），清理后还不行才报代码 32，占用者写进 install-detail.log
+    if ! img_free 3; then
+        vlog "the system image is still on a loop device: cleaning up what the previous VeraDroid left behind"
+        vd_sys_reclaim "${1##*/}" "$2" vlog
+        img_free 10 || {
+            vd_sys_reclaim "${1##*/}" "$2" vlog scan
+            die "系统盘还在被上次的进程占用：请重启 Kindle 后再安装"; }
+    fi
     # 3.0 内核的 ext3 要带 user_xattr（见 boot/lib/common.sh 的 LOOPOPT：没有它 Android 每次开机删光应用数据）
     lo=rw,noatime; case "$(uname -r)" in 3.*) lo=rw,noatime,user_xattr ;; esac
     mount -o loop,$lo "$1" "$2" 2>/dev/null && return 0
@@ -792,7 +998,7 @@ die() {
     #  - 提示按错误代码分类，不再一律说 Wi-Fi / 空间（同 bootstrap.sh 的 die：11–15 网络，16 离线包损坏，21 空间，3x 机器这边）；
     #  - 真正的原因永远是日志里最后一条“安装失败（代码 N）：原因”；提示行写在它前面，
     #    离线 / 联网安装脚本（VeraDroid-Offline.sh 等）取日志最后一条有内容的行上屏时就是原因，不是提示。
-    [ -n "${RFW:-}" ] && kill "$RFW" 2>/dev/null; [ -n "${TMP:-}" ] && : > "$TMP/rfw.stop" 2>/dev/null
+    [ -n "${RFW:-}" ] && kill "$RFW" 2>/dev/null; [ -d "${TMP:-/nonexistent}" ] && : > "$TMP/rfw.stop" 2>/dev/null      # 目录还没建就停下时不能写：“: >” 打不开会让 sh 当场退出，用户看不到原因（PW3 实测）
     dc=${DIE_CODE:-}
     if [ -z "$dc" ]; then
         case "$*" in
@@ -812,15 +1018,26 @@ die() {
         *)  dh="这台机器这边出了问题（原因在上一行和 veradroid/logs/install.log）；按电源键回到原生后重试，还不行把日志发给我们" ;;
     esac
     dh="$dh（详细办法：veradroid.wenjin.jp/err/$dc）"   # 官网每个代码一页说明
-    vlog "FAILED code $dc: $*"
-    if [ -n "${VP_ON:-}" ]; then
-        show "Update/install failed, nothing changed / 安装失败（代码 $dc）：$*"
-    else
-        show "$dh"
-        show "Update/install failed, nothing changed / 安装失败（代码 $dc）：$*"
+    dm=$*; dn=; de="Update/install failed, nothing changed"
+    # 这次新建的系统盘还在机器上：空间不够就删掉还给用户，别的原因留着给下次用。留着的话去掉“什么都没有改动”，说清楚留下了什么、怎么清
+    [ "$dc" != 21 ] || vd_img_drop || true
+    [ "${VD_CHANGED:-0}" = 0 ] || de="Update/install failed"
+    if vd_img_kept; then
+        de="Update/install failed"
+        for dx in 什么都没有改动 没有改动任何文件 本机未改动 什么都没改; do dm=$(printf '%s' "$dm" | sed -e "s/，$dx//g" -e "s/。$dx//g" -e "s/；$dx//g" -e "s/$dx//g"); done
+        dn="已经建好的系统盘文件 veradroid-sys.img（$(vd_img_mb) MB）留在 Kindle 上，下次安装直接接着用。不装了可以删掉：KUAL → VeraDroid → 清理残留空间，或用 USB 连电脑删掉根目录的这个文件"
     fi
-    vd_result error "$dc" "更新没有装上" "$*"
-    type vp_error >/dev/null 2>&1 && vp_error "$dc" "更新没有装上" "$*
+    vlog "FAILED code $dc: $*"
+    [ -z "$dn" ] || vd_img_detach || vlog "the new system disk could not be unmounted: reclaim works after a restart"
+    [ -z "$dn" ] || vlog "left behind: $SYSTEM_IMG ($(vd_img_mb) MB, new and empty, reused by the next install)"
+    [ -n "${VP_ON:-}" ] || show "$dh"
+    [ -z "$dn" ] || show "$dn"
+    [ -z "${VP_ERR_EN:-}" ] || echo "EN: $VP_ERR_EN"      # 书库脚本拿去在屏幕上写英文（eips 没有中文字形）
+    show "$de / 安装失败（代码 $dc）：$dm"
+    vd_result error "$dc" "更新没有装上" "$dm${dn:+
+$dn}"
+    type vp_error >/dev/null 2>&1 && vp_error "$dc" "更新没有装上" "$dm${dn:+
+$dn}
 详细办法：veradroid.wenjin.jp/err/$dc"
     if [ -n "${VP_ON:-}" ]; then sleep 15; else sleep 8; fi
     exit 1
@@ -841,6 +1058,86 @@ verify_sha() { # file expected
 # first file that already exists ("File exists"), so list the archive first and
 # extract just the missing names (-T); existing/newer user files are never touched.
 
+vd_channel() {
+    _vc=${VD_CHANNEL:-}
+    [ -n "$_vc" ] || _vc=$(cat "$VD/channel" 2>/dev/null | tr -d '\r\n' || true)
+    if [ -z "$_vc" ] && [ -f "$SYS/settings.conf" ]; then
+        _vc=$(sed -n 's/^UPDATE_CHANNEL=//p' "$SYS/settings.conf" 2>/dev/null | tail -1 | tr -d '\r\n' || true)
+    fi
+    case "$_vc" in beta) echo beta ;; *) echo stable ;; esac
+}
+vd_meta_url() {
+    if [ "$(vd_channel)" = beta ]; then
+        case "$(uname -r)" in
+            3.*|4.1.*) echo "$BASE/static/bootstrap-legacy-beta.json?t=$(date +%s)" ;;
+            4.*) echo "$BASE/static/bootstrap-k49-beta.json?t=$(date +%s)" ;;
+            *)   echo "$BASE/static/bootstrap-pw6-beta.json?t=$(date +%s)" ;;
+        esac
+    else
+        case "$(uname -r)" in
+            3.*|4.1.*) echo "$BASE/static/bootstrap-legacy.json?t=$(date +%s)" ;;
+            4.*) echo "$BASE/static/bootstrap-k49.json?t=$(date +%s)" ;;
+            *)   echo "$BASE/api/bootstrap" ;;
+        esac
+    fi
+}
+# BEGIN vd_room
+# 老机型（emulator-only）安装前一定要做一份备份：至少要多少 MB（含写备份时要留的 100 MB）-> BK_ROOM；不用备份 = 0。
+# 完整备份放不下会退到只备份设置和阅读进度，所以“至少”按后者算；选好的清单本来就是轻量的直接用它。算一次记在 BK_MINK。
+vd_bk_room() {
+    BK_ROOM=0
+    [ "${TESTED:-}" = emulator-only ] && [ "${BK_MODE:-off}" != off ] && [ -s "$BKL" ] || return 0
+    if [ -z "${BK_MINK:-}" ]; then
+        BK_MINK=$BK_NEEDK
+        if [ "$BK_BUDGETK" != 0 ]; then
+            BK_MINK=$( BKL=$BKL.min; BKC=$BKC.min; BK_BUDGETK=0; bk_select >/dev/null 2>&1 || true; rm -f "$BKL" "$BKC"; echo "$BK_NEEDK" )
+            case "$BK_MINK" in ''|*[!0-9]*) BK_MINK=$BK_NEEDK ;; esac
+        fi
+        vlog "backup room: at least ${BK_MINK}K + 100M (selected: ${BK_NEEDK}K)"
+    fi
+    [ "$BK_MINK" = 0 ] || BK_ROOM=$(( (BK_MINK + 1023) / 1024 + 100 ))
+}
+# 从拿安装包到备份完，/mnt/base-us 上最多同时占多少 MB。两个时刻取大的：
+#  - 安装包和解开的内容同时在（解压完就删安装包）：包 x 2.1 + 64；
+#  - 解开的内容 + 备份（备份另外要留 100 MB）。以前没算备份：3 GB 的 PW3 建盘、拷包、解压十分钟以后才报“空间不够做书库备份”。
+vd_unpack_need_mb() { # 安装包字节数
+    vd_bk_room
+    un_a=$(( ${1:-0} / 1048576 * 21 / 10 + 64 )); un_b=$(( ${1:-0} / 1048576 * 11 / 10 + BK_ROOM ))
+    if [ "$un_a" -ge "$un_b" ]; then echo "$un_a"; else echo "$un_b"; fi
+}
+# 建系统盘之前就要知道安装包多大：离线包看文件，在线问服务器；问不到按 170 MB（2026-12 的老机型包约 163 MB）
+vd_bundle_bytes() {
+    bb_=
+    if [ -n "${VD_BUNDLE:-}" ]; then bb_=$(fsize "$VD_BUNDLE")
+    else bb_=$(vd_meta "$(vd_meta_url)" --connect-timeout 10 --max-time 15 2>/dev/null | sed -n 's/.*"size": *\([0-9]*\).*/\1/p' | head -n 1) || bb_=; fi
+    case "$bb_" in ''|*[!0-9]*|??????????*) bb_= ;; esac
+    [ -n "$bb_" ] && [ "$bb_" -ge 10485760 ] || bb_=178257920
+    echo "$bb_"
+}
+# 这次新建的系统盘（VD_IMG_NEW=1，里面还没装系统）。空间不够而停下时删掉它，把地方还给用户；别的原因停下时留着，
+# 下次安装接着用（老机型建一次要好几分钟），但要如实说。返回 0 = 没有这样的镜像留在机器上。
+vd_img_kept() { [ "${VD_IMG_NEW:-0}" = 1 ] && [ -f "$SYSTEM_IMG" ]; }
+# 把它从 $SYS 卸下来、放掉 loop：还挂着的话“清理残留空间”不会碰它，用 USB 删了空间也不还（下次安装会自己重新挂上）
+vd_img_detach() {
+    grep -q " $SYS " /proc/mounts || return 0
+    umount "$SYS" 2>/dev/null || return 1
+    img_free 5
+}
+vd_img_drop() {
+    vd_img_kept || return 0
+    # 只在确实是空盘时删：没有系统、没有 Android 数据，也没有搬进来的旧备份 / 书
+    if [ -e "$SYS/rootfs" ] || [ -e "$SYS/data" ] || ls -d "$SYS"/veradroid.bak.* >/dev/null 2>&1; then return 1; fi
+    if grep -q " $SYS " /proc/mounts; then
+        [ -s "$STABLE" ] && cp "$STABLE" /mnt/base-us/veradroid-device-id 2>/dev/null   # root-legacy：下次安装会搬回系统盘
+        vd_img_detach || return 1
+    fi
+    rm -f "$SYSTEM_IMG"; [ ! -f "$SYSTEM_IMG" ] || return 1
+    if [ -d "$SYS.pre-ext4.${stamp:-none}" ]; then rmdir "$SYS" 2>/dev/null && mv "$SYS.pre-ext4.$stamp" "$SYS" 2>/dev/null; fi
+    VD_IMG_NEW=0; VD_IMG_FRESH=0; vlog "the new empty system disk was removed again (install stopped before anything was put on it)"
+    return 0
+}
+# END vd_room
+
 # 下载前空间预检：下载目录（$TMP 所在分区）和 /mnt/base-us 都要够放下安装包+余量。
 # 不够就明确报需要/剩余 MB，安全退出，不改任何已有安装。
 space_check_before_download() { # size_bytes
@@ -849,19 +1146,57 @@ space_check_before_download() { # size_bytes
     # 安装包先下载到 $TMP，再在同一个分区里解压（解压出来和安装包差不多大），两份同时存在。
     # 以前只按“安装包 + 64 MB”检查：空间刚好够下载的设备会白下 270 MB，然后在解压时报“No space left”。
     # 按 MB 算，避免 32 位 shell 里字节数相乘溢出。
-    need_mb=$(( need_b / 1048576 * 21 / 10 + 64 ))
+    vd_bk_room      # 先在这里算好（下面在 $( ) 里算的留不下来）
+    need_mb=$(vd_unpack_need_mb "$need_b")
     parent=$(dirname "$TMP")
     mkdir -p "$parent" 2>/dev/null || true
-    dl_mb=$(df -m "$parent" 2>/dev/null | awk 'NR==2{print $4}')
-    us_mb=$(df -m /mnt/base-us 2>/dev/null | awk 'NR==2{print $4}')
-    vlog "pre-download space: need ${need_mb}M (bundle + unpacked + 64M) dl=${dl_mb:-?}M base-us=${us_mb:-?}M"
-    short=
+    dl_mb=$(df -mP "$parent" 2>/dev/null | awk 'NR==2{print $4}')
+    us_mb=$(df -mP /mnt/base-us 2>/dev/null | awk 'NR==2{print $4}')
+    vlog "pre-download space: need ${need_mb}M (bundle + unpacked + 64M, or unpacked + backup ${BK_ROOM}M) dl=${dl_mb:-?}M base-us=${us_mb:-?}M"
+    short=      # 哪个分区不够（只写日志；屏幕上说还差多少）
     [ -n "$dl_mb" ] && [ "$dl_mb" -lt "$need_mb" ] 2>/dev/null && short="下载目录只剩 ${dl_mb} MB"
     [ -n "$us_mb" ] && [ "$us_mb" -lt "$need_mb" ] 2>/dev/null && short="${short:+$short；}用户存储(/mnt/base-us)只剩 ${us_mb} MB"
     if [ -n "$short" ]; then
-        die "空间不够，无法下载安装包：需要约 ${need_mb} MB（安装包+余量），${short}。没有改动任何文件，请清理空间后重试"
+        vlog "pre-download space: $short"
+        sp_min=${us_mb:-0}; [ -n "$dl_mb" ] && [ "$dl_mb" -lt "$sp_min" ] 2>/dev/null && sp_min=$dl_mb
+        VP_ERR_EN="Free $((need_mb - sp_min)) MB more storage, then install again."
+        DIE_CODE=21 die "空间不够：安装需要约 ${need_mb} MB，现在只有 ${sp_min} MB，还差 $((need_mb - sp_min)) MB。还没有下载，请清理一些书或文件后重试"
     fi
 }
+
+# BEGIN vd_img_unshort
+# 系统盘镜像文件比里面的文件系统短（#711：扩容做完之后死机，重启后文件变回扩容前的大小）：内核怎么都不肯挂，以前重装也只会报
+# “无法挂载系统盘”。没挂着时把文件补回文件系统的大小（每 8 MB 落盘一次），再完整检查。0 = 不用补 / 补好了；1 = 没补成（VSU_NEED = 还差多少 MB）
+vd_img_unshort() {
+    VSU_NEED=0
+    [ -f "$SYSTEM_IMG" ] || return 0
+    [ "$(dd if="$SYSTEM_IMG" bs=1 skip=1080 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')" = 53ef ] || return 0
+    vsu_b=$(dd if="$SYSTEM_IMG" bs=1 skip=1028 count=4 2>/dev/null | od -An -tu4 | tr -d ' \n'); vsu_l=$(dd if="$SYSTEM_IMG" bs=1 skip=1048 count=4 2>/dev/null | od -An -tu4 | tr -d ' \n')
+    case "$vsu_b$vsu_l" in ''|*[!0-9]*) return 0 ;; esac
+    [ "$vsu_l" -le 6 ] 2>/dev/null || return 0
+    set -- $(stat -c %s "$SYSTEM_IMG" 2>/dev/null | awk -v b="$vsu_b" -v l="$vsu_l" '{ f = b * (2 ^ l); printf "%d %d %d", (int($1 / 1024) < f), int($1 / 1048576), int((f + 1023) / 1024) }')
+    [ "${1:-0}" = 1 ] || return 0
+    vsu_o=$2; vsu_to=$3; vsu_f=$(df -kP /mnt/base-us 2>/dev/null | awk 'NR == 2 { printf "%d", $4 / 1024 }')
+    vlog "system image file is $vsu_o MB but its filesystem is $vsu_to MB (free ${vsu_f:-?} MB): extending the file back"
+    [ "${vsu_f:-0}" -ge $((vsu_to - vsu_o + 16)) ] || { VSU_NEED=$((vsu_to - vsu_o + 16 - ${vsu_f:-0})); return 1; }
+    show "正在修复系统盘…"
+    # 文件长度不是整 MB：最后那不满 1 MB 里可能就是文件系统的块，从整 MB 处写零会盖掉它。先在末尾补齐到整 MB
+    vsu_r=$(stat -c %s "$SYSTEM_IMG" 2>/dev/null | awk '{ r = $1 % 1048576; printf "%d", (r ? 1048576 - r : 0) }')
+    if [ "${vsu_r:-0}" -gt 0 ]; then
+        [ $((vsu_r / 4096)) = 0 ] || dd if=/dev/zero bs=4096 count=$((vsu_r / 4096)) >> "$SYSTEM_IMG" 2>/dev/null || return 1
+        [ $((vsu_r % 4096)) = 0 ] || dd if=/dev/zero bs=1 count=$((vsu_r % 4096)) >> "$SYSTEM_IMG" 2>/dev/null || return 1
+        vsu_o=$((vsu_o + 1))
+    fi
+    while [ "$vsu_o" -lt "$vsu_to" ]; do
+        vsu_n=$((vsu_to - vsu_o)); [ "$vsu_n" -le 8 ] || vsu_n=8
+        ${LOWPRI:-} dd if=/dev/zero of="$SYSTEM_IMG" bs=1048576 count=$vsu_n seek=$vsu_o conv=notrunc 2>/dev/null || return 1
+        sync; vsu_o=$((vsu_o + vsu_n)); [ -z "${LOWPRI:-}" ] || sleep 1
+    done
+    vsu_e=$(command -v e2fsck 2>/dev/null) || { [ -x "$VD/bin/e2fsck" ] && vsu_e=$VD/bin/e2fsck; }
+    if [ -n "$vsu_e" ]; then "$vsu_e" -f -y "$SYSTEM_IMG" >/dev/null 2>&1; vlog "system image repaired: e2fsck rc=$?"; fi
+    return 0
+}
+# END vd_img_unshort
 
 # BEGIN vd_sys_room_early
 # 镜像机型（LOOP=1：系统盘是 /mnt/base-us 上的一个 ext4 镜像）的系统盘空间，在下载之前就查（和后面“空间预检”同一个算法）。
@@ -890,7 +1225,7 @@ vd_rootfs_mb() {
     return 0
 }
 vd_sys_room_free() {
-    vr_f=$(df -m "$SYS" 2>/dev/null | awk 'NR==2{print $4}')
+    vr_f=$(df -mP "$SYS" 2>/dev/null | awk 'NR==2{print $4}')
     vr_o=$(vd_rootfs_mb)
     echo $(( ${vr_f:-0} + ${vr_o:-0} ))
 }
@@ -943,7 +1278,7 @@ vd_img_extend() { # 目标 MB
     ve_pri=; command -v nice >/dev/null 2>&1 && nice -n 10 true 2>/dev/null && ve_pri="nice -n 10"
     while [ "$ve_cur" -lt "$1" ]; do
         ve_n=$(($1 - ve_cur)); [ "$ve_n" -le 8 ] || ve_n=8
-        ve_k=$(df -m /mnt/base-us 2>/dev/null | awk 'NR==2{print $4}')
+        ve_k=$(df -mP /mnt/base-us 2>/dev/null | awk 'NR==2{print $4}')
         case "$ve_k" in ''|*[!0-9]*) ;; *)
             [ "$ve_k" -ge $((ve_n + ${VD_EXT_KEEP:-128})) ] || { vlog "space: kindle has only ${ve_k}M free, image extend stops at ${ve_cur}M"; return 1; } ;;
         esac
@@ -977,7 +1312,7 @@ vd_sys_room_early() {
     # 扩多少：缺的 + 256 MB 余量，按 64 MB 取整；Kindle 那边要留 256 MB + 下载和备份的地方；FAT 上单个文件最多 4095 MB
     vr_img=$(stat -c %s "$SYSTEM_IMG" 2>/dev/null | awk '{ printf "%d", $1 / 1048576 }')
     vr_to=$(( (vr_img + vr_need - vr_free + 256 + 63) / 64 * 64 ))
-    vr_k=$(df -m /mnt/base-us 2>/dev/null | awk 'NR==2{print $4}')
+    vr_k=$(df -mP /mnt/base-us 2>/dev/null | awk 'NR==2{print $4}')
     if [ -n "$PARTS" ]; then vr_dl=${pp_tot:-0}; else vr_dl=${size:-0}; fi
     vr_dl=$(( vr_dl / 1048576 * 2 + 128 ))
     vr_why=
@@ -1017,12 +1352,14 @@ restore_missing() { # backup.tgz destdir
 }
 # 2026-11-10 数据安全（在 eink-emulator 里复现 / 排除过）
 vlog() { echo "[$(date '+%F %T')] $*" >> /mnt/base-us/veradroid/logs/install-detail.log 2>/dev/null || true; }
-fsize() { { wc -c < "$1"; } 2>/dev/null | tr -d ' ' || true; }
+# 先用 stat：busybox 的 wc -c 会把整个文件读一遍（PW3 上量一次 163 MB 的安装包要 50 秒）
+fsize() { stat -L -c %s "$1" 2>/dev/null || { { wc -c < "$1"; } 2>/dev/null | tr -d ' ' || true; }; }
 # 整屏进度画面（方块风格，和新机型安装器、老机型宿主的开机画面同一份代码：host/pw6/boot/lib/progress.sh，tools/sync-progress.sh 同步）。
 # 2026-11-20 老机型“在 Android 里点更新”：以前这里是几个只写一行 eips 英文的空壳，用户回到 Kindle 只看到一行“Backup …”，
 # 中文的失败原因（eips 画不出中文）一个字都看不到，安装器退出后 Android 又自己起来了，像是“点了更新什么都没发生”。
 # 现在：手动更新（不是后台自动更新）停掉 Android 以后画整屏进度（vd_vp_show），每一步的状态也写进 $W/kfb/ctl/update.status
 # 给 VeraHome 的进度卡片（Android 还在跑的下载阶段看得到）；失败时画出错画面，并在 Android 重新起来后把原因写回给 VeraHome。
+# SPDX-License-Identifier: GPL-3.0-or-later
 # BEGIN vd_progress
 # “方块”风格的进度画面（安装器、开机画面、回到 Kindle 共用；docs/progress-ui.md）。同一份代码在 cloud/static/bootstrap.sh 里
 # 也有一份（# BEGIN vd_progress … # END vd_progress 之间，两份必须一样：tools/sync-progress.sh 从这里拷过去）。
@@ -1068,11 +1405,15 @@ VP_FZB=$(vp_font $VPF/STHeitiBold.ttf $VPF/STHeitiMedium.ttf "${VD:-/mnt/base-us
 VP_FZR=$(vp_font $VPF/STHeitiMedium.ttf $VPF/STHeitiBold.ttf "${VD:-/mnt/base-us/veradroid}/fonts/DroidSansFallback.ttf")
 VP_FEN=$(vp_font $VPF/Amazon-Ember-Bold.ttf $VPF/AmazonEmberBold-Bold.ttf $VPF/Amazon-Ember-Medium.ttf)
 [ -n "$VP_FEN" ] || VP_FEN=$VP_FZB
+VP_FTITLE=$(vp_font $VPF/STSongMedium.ttf $VPF/STSong.ttf $VPF/Bookerly-Regular.ttf "$VP_FZB")
 # 找一个能跑的 FBInk：每个候选真的跑一次 -e（KT6 上越狱自带的那个会段错误）。$@ = 额外的候选（放在前面）
 vp_fb_find() {
     for f in "$@" "${VD:-/mnt/base-us/veradroid}/bin/fbink" /mnt/us/libkh/bin/fbink /mnt/us/koreader/fbink /usr/bin/fbink /usr/local/bin/fbink; do
         [ -n "$f" ] && [ -x "$f" ] || continue
-        e=$("$f" -e 2>/dev/null) || continue
+        # 花括号外面再丢一次 stderr：候选段错误时 “Segmentation fault” 是 sh 自己打的，会混进安装日志
+        vf_rc=0; { e=$("$f" -e); } 2>/dev/null || vf_rc=$?
+        [ $vf_rc -lt 128 ] || vp_log "progress: $f crashed (rc $vf_rc), skipped"
+        [ $vf_rc = 0 ] || continue
         w=$(printf '%s' "$e" | tr ';' '\n' | sed -n 's/^viewWidth=//p' | head -1)
         h=$(printf '%s' "$e" | tr ';' '\n' | sed -n 's/^viewHeight=//p' | head -1)
         [ "${w:-0}" -gt 300 ] 2>/dev/null && [ "${h:-0}" -gt 300 ] 2>/dev/null || continue
@@ -1082,6 +1423,9 @@ vp_fb_find() {
     return 1
 }
 vp_sc() { echo $(( $1 * VP_W / 1272 )); }
+# vp_pick 中文 英文 日文：宿主有 vd_lang（settings.conf 的 VD_LANG）时按语言挑；没设语言（auto）或安装器里（没有 vd_lang）= 中文，
+# 安装器的 vp_t 再按 vp_tab 翻（docs/i18n.md 2.6）
+vp_pick() { case "$(vd_lang 2>/dev/null)" in en) printf '%s' "$2" ;; ja) printf '%s' "$3" ;; *) printf '%s' "$1" ;; esac; }
 vp_r() { "$VP_FB" -q -b -B "$5" -k "top=$2,left=$1,width=$3,height=$4" >/dev/null 2>&1 || true; }   # x y w h BLACK|WHITE
 # x y w h px font fg bg center(0/1) text：先用背景色清掉这块，再写字（可以多行）
 vp_t() {
@@ -1112,7 +1456,9 @@ vp_tr() {
             if (s in X) return X[s]
             for (i = 1; i <= np; i++) {
                 k = PK[i]; n = split(k, f, /\{[0-9]\}/)
-                if (index(s, f[1]) != 1) continue
+                # 句式以变量开头时 f[1] 是空串：BusyBox awk 的 index(s, "") 返回 0（mawk、macOS 的 awk 返回 1），不加这个判断
+                # Kindle 上所有 “{0} …” 句式都匹配不上，英文 / 日文界面里 “解压安装包 · 完成”“x / y MB · 已用 1:26” 一直是中文
+                if (f[1] != "" && index(s, f[1]) != 1) continue
                 pos = length(f[1]) + 1; ok = 1
                 for (j = 2; j <= n; j++) {
                     rest = substr(s, pos)
@@ -1256,6 +1602,9 @@ Downloading / 下载中 {0} MB {1} KB/s	Downloading {0} MB {1} KB/s	ダウンロ
 增量补丁不可用/失败，回退整包	Incremental patch unavailable or failed, using the full package	差分パッチが使えないか失敗したため、パッケージ全体に切り替えます
 补丁包没装上，改用下面的方式更新	Patch not applied, updating another way	パッチを適用できなかったため、別の方法で更新します
 增量更新：只下载了 {0} MB（整包 {1} MB）	Incremental update: downloaded only {0} MB (full package {1} MB)	差分アップデート：ダウンロードは {0} MB のみ（パッケージ全体は {1} MB）
+增量更新：只需下载 {0} MB，已经下完	Incremental update: only {0} MB needed, download finished	差分アップデート：必要なのは {0} MB のみ、ダウンロード完了
+新版本已下好：回到 Kindle 或息屏后自动安装	Update downloaded: it installs once you go back to Kindle or the screen turns off	アップデートはダウンロード済み：Kindle に戻るか画面が消えると自動でインストールします
+网络断了，等它恢复后接着下，下好的部分不会丢…	Network is down: the download continues when it is back, nothing downloaded is lost…	ネットワークが切れました。復帰したら続きをダウンロードします（ダウンロード済みの分は残ります）…
 # 系统盘扩容
 系统盘空间不够，先扩大到 {0} MB	System disk is too small, expanding to {0} MB first	システムディスクの容量不足のため、先に {0} MB へ拡張します
 在线扩大，不用停 Android，几秒钟	Expands online without stopping Android, takes a few seconds	Android を止めずに拡張します（数秒）
@@ -1344,6 +1693,7 @@ Android system / 安装系统	Android system	Android システム
 已有完整安装 VeraDroid {0}，但暂时无法查询服务器；保留现有安装	VeraDroid {0} is fully installed, but the server can't be reached right now; keeping the current install	VeraDroid {0} は完全にインストール済みですが、今はサーバーを確認できません。現在のインストールをそのまま使います
 已有安装但版本未知，执行完整重装以确认版本	Existing install with unknown version, doing a full reinstall to confirm it	既存のインストールのバージョンが不明なため、完全に再インストールして確認します
 检测到已有安装但不完整，开始修复安装…	Existing install is incomplete, repairing…	既存のインストールが不完全なため、修復インストールを開始します…
+没有装过 VeraDroid，开始全新安装…	VeraDroid is not installed yet, starting a fresh install…	VeraDroid は未インストールです。新規インストールを開始します…
 VD_FACTORY=1：强制完整安装	VD_FACTORY=1: forcing a full install	VD_FACTORY=1：完全インストールを強制します
 自检通过：model={0} firmware={1} framebuffer={2}	Self-check passed: model={0} firmware={1} framebuffer={2}	セルフチェック合格：model={0} firmware={1} framebuffer={2}
 未下载、未安装（VD_DRY_RUN=1）	Nothing downloaded or installed (VD_DRY_RUN=1)	ダウンロードもインストールもしていません（VD_DRY_RUN=1）
@@ -1391,6 +1741,8 @@ Wi-Fi 连上了，但上不了网（域名解析失败）。不是机器的问�
 Kindle 存储空间不够。	Not enough storage on the Kindle.	Kindle のストレージが足りません。
 删掉一些书或文件，留出空间后再点一次安装。什么都没有删除。	Delete some books or files to free space, then tap install again. Nothing was deleted.	本やファイルを削除して空きを作ってから、もう一度インストールをタップしてください。何も削除していません。
 机器这边出了问题（详细原因在日志里）。	Something went wrong on the device (details in the log).	端末側で問題が起きました（詳しい原因はログにあります）。
+这台 Kindle 的固件太旧，VeraDroid 装不了。不是机器坏了，重启也没有用。	The firmware on this Kindle is too old for VeraDroid. Nothing is broken, and restarting will not help.	この Kindle のファームウェアは古すぎて VeraDroid をインストールできません。故障ではなく、再起動しても変わりません。
+先把 Kindle 固件升级到上面写的版本或更新，再点一次安装。这台 Kindle 没有改动。	Update the Kindle firmware to the version shown above or later, then tap install again. Nothing on this Kindle was changed.	先に Kindle のファームウェアを上に表示されたバージョン以降に更新してから、もう一度インストールをタップしてください。この Kindle は何も変更されていません。
 长按电源键重启 Kindle 后再点一次安装；还不行请把两个日志发给我们。	Hold the power button to restart the Kindle, then tap install again; if it still fails, send us both logs.	電源ボタン長押しで Kindle を再起動してから、もう一度インストールをタップしてください。それでもだめなら 2 つのログを送ってください。
 详细办法：veradroid.wenjin.jp/err/{0}	Details: veradroid.wenjin.jp/err/{0}	詳しい対処法：veradroid.wenjin.jp/err/{0}
 已自动上传日志，编号 {0}：反馈时写上这个编号就行	Logs uploaded automatically, ID {0}: just include this ID in your feedback	ログを自動でアップロードしました。番号 {0}：フィードバックにこの番号を書いてください
@@ -1463,6 +1815,7 @@ Update/install failed, nothing changed / 安装失败（代码 {0}）：空间�
 Update/install failed, nothing changed / 安装失败（代码 {0}）：空间不够做书库备份（需要约 {1} MB）。什么都没有改动；请先把一些书拷到电脑上再装	Install failed (code {0}), nothing changed: Not enough space to back up the library (needs about {1} MB). Nothing was changed; copy some books to a computer first, then install	インストール失敗（コード {0}）、何も変更していません：ライブラリのバックアップに必要な容量がありません（約 {1} MB 必要）。何も変更していません。先に本の一部をパソコンにコピーしてからインストールしてください
 Update/install failed, nothing changed / 安装失败（代码 {0}）：安装前的书库备份没做成（{1}），为了安全没有继续。什么都没有改动，旧版本照常用；可以过一会儿再点一次更新，或用离线包安装	Install failed (code {0}), nothing changed: The pre-install library backup failed ({1}), so the install stopped for safety. Nothing was changed and the old version still works; tap update again later, or install with the offline package	インストール失敗（コード {0}）、何も変更していません：インストール前のライブラリのバックアップに失敗したため（{1}）、安全のため中止しました。何も変更しておらず、旧バージョンはそのまま使えます。しばらくしてからもう一度更新をタップするか、オフラインパッケージでインストールしてください
 Update/install failed, nothing changed / 安装失败（代码 {0}）：{1}	Install failed (code {0}), nothing changed: {1}	インストール失敗（コード {0}）、何も変更していません：{1}
+Update/install failed / 安装失败（代码 {0}）：{1}	Install failed (code {0}): {1}	インストール失敗（コード {0}）：{1}
 安装失败（代码 {0}）：空间不够，无法下载安装包：需要约 {1} MB（安装包+余量），下载目录只剩 {2} MB；用户存储(/mnt/base-us)只剩 {3} MB。没有改动任何文件，请清理空间后重试	Install failed (code {0}): Not enough space to download the package: needs about {1} MB (package + margin), only {2} MB left in the download folder; only {3} MB left in user storage (/mnt/base-us). No files were changed; free some space and try again	インストール失敗（コード {0}）：容量不足でパッケージをダウンロードできません：約 {1} MB 必要（パッケージ＋余裕分）、ダウンロード先の残りは {2} MB、ユーザーストレージ（/mnt/base-us）の残りは {3} MB。ファイルは何も変更していません。空きを作ってから再試行してください
 安装失败（代码 {0}）：空间不够，无法下载安装包：需要约 {1} MB（安装包+余量），下载目录只剩 {2} MB。没有改动任何文件，请清理空间后重试	Install failed (code {0}): Not enough space to download the package: needs about {1} MB (package + margin), only {2} MB left in the download folder. No files were changed; free some space and try again	インストール失敗（コード {0}）：容量不足でパッケージをダウンロードできません：約 {1} MB 必要（パッケージ＋余裕分）、ダウンロード先の残りは {2} MB。ファイルは何も変更していません。空きを作ってから再試行してください
 安装失败（代码 {0}）：空间不够，无法下载安装包：需要约 {1} MB（安装包+余量），用户存储(/mnt/base-us)只剩 {2} MB。没有改动任何文件，请清理空间后重试	Install failed (code {0}): Not enough space to download the package: needs about {1} MB (package + margin), only {2} MB left in user storage (/mnt/base-us). No files were changed; free some space and try again	インストール失敗（コード {0}）：容量不足でパッケージをダウンロードできません：約 {1} MB 必要（パッケージ＋余裕分）、ユーザーストレージ（/mnt/base-us）の残りは {2} MB。ファイルは何も変更していません。空きを作ってから再試行してください
@@ -1509,6 +1862,7 @@ Kindle 剩余空间只有 {0} MB	only {0} MB free on the Kindle	Kindle の空き
 扩大后还是不够	still not enough after expanding	拡張しても足りません
 {0} 下面还有挂载（上次的 VeraDroid 没有停干净）。为了不误删 Kindle 的书，安装已停止：请重启 Kindle 后再装	{0} still has mounts under it (VeraDroid didn't stop cleanly last time). Install stopped to avoid deleting Kindle books by mistake: restart the Kindle, then install	{0} の下にまだマウントがあります（前回 VeraDroid が正しく停止していません）。Kindle の本を誤って削除しないようインストールを中止しました：Kindle を再起動してからインストールしてください
 固件 {0} 太旧；VeraDroid 需要 {1} 或更新	Firmware {0} is too old; VeraDroid needs {1} or later	ファームウェア {0} は古すぎます。VeraDroid には {1} 以降が必要です
+固件 {0} 低于新装要求的 {1}，但这台机器已经装着并且开过机：继续更新	Firmware {0} is below the {1} needed for a new install, but VeraDroid is already installed and has booted on this Kindle: continuing with the update	ファームウェア {0} は新規インストールに必要な {1} より古いですが、この Kindle にはインストール済みで起動した実績があるため、更新を続けます
 这台 Kindle 的内核（{0}）没有 binder，VeraDroid 不能运行；本机未改动	This Kindle's kernel ({0}) has no binder, so VeraDroid can't run; nothing on this device was changed	この Kindle のカーネル（{0}）には binder がないため VeraDroid は動きません。この端末は変更していません
 这台 Kindle 的固件（{0}）内核还没有适配，暂时不能安装（不是 Wi-Fi 或空间问题，什么都没有改动）。请把这条信息发给我们：{1}	This Kindle's firmware ({0}) kernel isn't supported yet and can't be installed for now (not a Wi-Fi or storage problem; nothing was changed). Please send us this info: {1}	この Kindle のファームウェア（{0}）のカーネルはまだ未対応のため、今はインストールできません（Wi-Fi や容量の問題ではなく、何も変更していません）。次の情報を送ってください：{1}
 需要 root/越狱环境	Needs root / a jailbroken Kindle	root / 脱獄（ジェイルブレイク）環境が必要です
@@ -1517,8 +1871,14 @@ Kindle 剩余空间只有 {0} MB	only {0} MB free on the Kindle	Kindle の空き
 /mnt/base-us 是 {0}，不能保存 Android 的符号链接	/mnt/base-us is {0} and can't store Android's symlinks	/mnt/base-us は {0} のため、Android のシンボリックリンクを保存できません
 缺少 /dev/shm	Missing /dev/shm	/dev/shm がありません
 Kindle 空间不够：至少需要约 {0} MB，现在只有 {1} MB	Not enough space on the Kindle: needs at least about {0} MB, only {1} MB free	Kindle の容量不足：少なくとも約 {0} MB 必要ですが、空きは {1} MB だけです
+Kindle 空间不够：至少需要约 {0} MB，现在只有 {1} MB，还差 {2} MB。请清理一些书或文件后重试	Not enough space on the Kindle: needs at least about {0} MB, only {1} MB free, {2} MB short. Remove some books or files, then try again	Kindle の容量不足：少なくとも約 {0} MB 必要ですが、空きは {1} MB で、あと {2} MB 足りません。本やファイルを整理してからもう一度お試しください
+空间不够：安装需要约 {0} MB，现在只有 {1} MB，还差 {2} MB。还没有下载，请清理一些书或文件后重试	Not enough space: the install needs about {0} MB, only {1} MB free, {2} MB short. Nothing was downloaded; remove some books or files, then try again	容量不足：インストールには約 {0} MB 必要ですが、空きは {1} MB で、あと {2} MB 足りません。まだダウンロードしていません。本やファイルを整理してからもう一度お試しください
+空间不够做书库备份：需要约 {0} MB，还差 {1} MB。请先把一些书拷到电脑上再装	Not enough space to back up the library: needs about {0} MB, {1} MB short. Copy some books to a computer first, then install	ライブラリのバックアップに必要な容量がありません：約 {0} MB 必要で、あと {1} MB 足りません。先に本をパソコンへ移してからインストールしてください
+已经建好的系统盘文件 veradroid-sys.img（{0} MB）留在 Kindle 上，下次安装直接接着用。不装了可以删掉：KUAL → VeraDroid → 清理残留空间，或用 USB 连电脑删掉根目录的这个文件	The system disk file veradroid-sys.img ({0} MB) stays on the Kindle and is reused by the next install. To remove it: KUAL → VeraDroid → reclaim space, or delete the file from the top folder over USB	作成済みのシステムディスク veradroid-sys.img（{0} MB）は Kindle に残り、次回のインストールで使われます。不要なら KUAL → VeraDroid →「清理残留空间」、または USB 接続でルートのこのファイルを削除してください
+安装前备份的文件清单做不出来	Couldn't build the file list for the pre-install backup	インストール前バックアップのファイル一覧を作成できませんでした
 无法创建系统盘	Can't create the system disk	システムディスクを作成できません
 mkfs.{0} 失败	mkfs.{0} failed	mkfs.{0} に失敗しました
+正在修复系统盘…	Repairing the system disk…	システムディスクを修復しています…
 无法挂载 ext4 系统盘	Can't mount the ext4 system disk	ext4 システムディスクをマウントできません
 无法重新挂载 ext4 系统盘	Can't remount the ext4 system disk	ext4 システムディスクを再マウントできません
 系统镜像下载失败（curl {0}）。什么都没有改动	System image download failed (curl {0}). Nothing was changed	システムイメージのダウンロードに失敗しました（curl {0}）。何も変更していません
@@ -1572,34 +1932,29 @@ vp_ref() { # x y w h [waveform]：局部刷新（不闪）
     VP_REF=$((VP_REF + 1))
     "$VP_FB" -q -W "${5:-GL16}" -s "top=$2,left=$1,width=$3,height=$4" >/dev/null 2>&1 || true
 }
-# 双线框 + 投影：x y w h（w/h 含投影）
+# 极简细黑线框（对齐现代简约方格桌面风格，无投影、无双线内框）：x y w h
 vp_frame() {
-    sh_=$(vp_sc 9); st_=$(vp_sc 4); [ $st_ -ge 2 ] || st_=2; in_=$(vp_sc 11); is_=$(vp_sc 2); [ $is_ -ge 1 ] || is_=1
-    vp_r $(($1 + sh_)) $(($2 + sh_)) $(($3 - sh_)) $(($4 - sh_)) BLACK
-    vp_r "$1" "$2" $(($3 - sh_)) $(($4 - sh_)) BLACK
-    vp_r $(($1 + st_)) $(($2 + st_)) $(($3 - sh_ - 2 * st_)) $(($4 - sh_ - 2 * st_)) WHITE
-    if [ "${5:-0}" = 1 ]; then
-        vp_r $(($1 + in_)) $(($2 + in_)) $(($3 - sh_ - 2 * in_)) $(($4 - sh_ - 2 * in_)) BLACK
-        vp_r $(($1 + in_ + is_)) $(($2 + in_ + is_)) $(($3 - sh_ - 2 * in_ - 2 * is_)) $(($4 - sh_ - 2 * in_ - 2 * is_)) WHITE
-    fi
+    st_=$(vp_sc 2); [ $st_ -ge 2 ] || st_=2
+    vp_r "$1" "$2" "$3" "$4" BLACK
+    vp_r $(($1 + st_)) $(($2 + st_)) $(($3 - 2 * st_)) $(($4 - 2 * st_)) WHITE
 }
 # 版面（按 1272 宽的 PW6 定，其余按宽度等比；四种屏幕的宽高比都在 0.73–0.75，竖向同样按宽度缩）
 vp_geom() {
-    G_M=$(vp_sc 64); G_BW=$((VP_W - 2 * G_M)); G_SH=$(vp_sc 9); G_ST=$(vp_sc 4); [ $G_ST -ge 2 ] || G_ST=2
-    G_HY=$(vp_sc 100); G_HH=$(vp_sc 240)
-    G_SY=$(vp_sc 380); G_SHH=$(vp_sc 610)
-    G_LY=$(vp_sc 1030); G_RH=$(vp_sc 60)
+    G_M=$(vp_sc 64); G_BW=$((VP_W - 2 * G_M)); G_SH=0; G_ST=$(vp_sc 2); [ $G_ST -ge 2 ] || G_ST=2
+    G_HY=$(vp_sc 100); G_HH=$(vp_sc 220)
+    G_SY=$(vp_sc 360); G_SHH=$(vp_sc 600)
+    G_LY=$(vp_sc 1000); G_RH=$(vp_sc 60)
     G_PAD=$(vp_sc 36)
-    G_BARY=$((G_SY + $(vp_sc 232))); G_BARH=$(vp_sc 62)
+    G_BARY=$((G_SY + $(vp_sc 224))); G_BARH=$(vp_sc 36)
     G_BX=$((G_M + G_PAD)); G_BARW=$((G_BW - G_SH - 2 * G_PAD))
-    G_GAP=$(vp_sc 8); G_CW=$(( (G_BARW - G_GAP * (VP_N - 1)) / VP_N ))
-    G_PCTX=$((G_M + G_BW - G_SH - G_PAD - $(vp_sc 240))); G_PCTY=$((G_SY + $(vp_sc 104))); G_PCTW=$(vp_sc 240); G_PCTH=$(vp_sc 112)
-    G_I1Y=$((G_SY + $(vp_sc 318))); G_I1H=$(vp_sc 58)
-    G_I2Y=$((G_SY + $(vp_sc 388))); G_I2H=$(vp_sc 190)
+    G_GAP=$(vp_sc 6); G_CW=$(( (G_BARW - G_GAP * (VP_N - 1)) / VP_N ))
+    G_PCTX=$((G_M + G_BW - G_SH - G_PAD - $(vp_sc 240))); G_PCTY=$((G_SY + $(vp_sc 96))); G_PCTW=$(vp_sc 240); G_PCTH=$(vp_sc 108)
+    G_I1Y=$((G_SY + $(vp_sc 296))); G_I1H=$(vp_sc 58)
+    G_I2Y=$((G_SY + $(vp_sc 368))); G_I2H=$(vp_sc 196)
     G_IX=$G_BX; G_IW=$G_BARW
 }
 vp_cell() { # i filled(0/1)
-    x=$((G_BX + $1 * (G_CW + G_GAP))); b=$(vp_sc 4); [ $b -ge 2 ] || b=2
+    x=$((G_BX + $1 * (G_CW + G_GAP))); b=$(vp_sc 2); [ $b -ge 1 ] || b=1
     vp_r $x $G_BARY $G_CW $G_BARH BLACK
     [ "$2" = 1 ] || vp_r $((x + b)) $((G_BARY + b)) $((G_CW - 2 * b)) $((G_BARH - 2 * b)) WHITE
 }
@@ -1625,15 +1980,15 @@ vp_row() {
     fi
 }
 vp_rows() { past=1; [ "$(vp_idx "$VP_CUR")" -gt 0 ] || past=; for s in $VP_STEPS; do if [ "$s" = "$VP_CUR" ]; then vp_row $s cur; past=; elif [ -n "$past" ]; then vp_row $s done; else vp_row $s todo; fi; done; }
-# 步骤框（标题条 + 英文小字 + 步骤名 + 百分比 + 方格 + 两块说明文字）
+# 步骤框（极简细线标题条 + 步骤名 + 百分比 + 纤细方格进度条 + 两块说明文字）
 vp_stepbox() {
     bx=$G_M; by=$G_SY; bw=$G_BW
     vp_r $((bx + G_ST)) $((by + G_ST)) $((bw - G_SH - 2 * G_ST)) $((G_SHH - G_SH - 2 * G_ST)) WHITE
     n=$(vp_nsteps); i=$(vp_idx "$VP_CUR")
     hd="第 $i 步 / 共 $n 步"; [ "$i" = 0 ] && hd="${VP_HEAD:-请稍候}"
-    vp_t $((bx + G_ST)) $((by + G_ST)) $((bw - G_SH - 2 * G_ST)) $(vp_sc 62) $(vp_sc 32) "$VP_FZB" WHITE BLACK 1 "$hd"
-    vp_t $G_BX $((by + $(vp_sc 92))) $(vp_sc 700) $(vp_sc 34) $(vp_sc 24) "$VP_FEN" BLACK WHITE 0 "$(vp_caps "$VP_CUR")"
-    vp_t $G_BX $((by + $(vp_sc 126))) $((G_PCTX - G_BX)) $(vp_sc 90) $(vp_sc 66) "$VP_FZB" BLACK WHITE 0 "$VP_CUR_LABEL"
+    vp_t $G_BX $((by + $(vp_sc 22))) $G_BARW $(vp_sc 44) $(vp_sc 28) "$VP_FZB" BLACK WHITE 0 "$hd"
+    vp_r $G_BX $((by + $(vp_sc 72))) $G_BARW $G_ST BLACK
+    vp_t $G_BX $((by + $(vp_sc 108))) $((G_PCTX - G_BX)) $(vp_sc 90) $(vp_sc 60) "$VP_FTITLE" BLACK WHITE 0 "$VP_CUR_LABEL"
     VP_CELLS=-1; VP_PCT=-1; VP_DL1=; VP_DL2=
 }
 # 整屏画一次（第一次出现 / 步骤变了而画面可能被别人盖掉时）：闪刷一次
@@ -1641,17 +1996,17 @@ vp_screen() {
     [ "$VP_MODE" = fb ] || return 0
     vp_geom
     vp_r 0 0 "$VP_W" "$VP_H" WHITE
-    vp_frame $G_M $G_HY $G_BW $G_HH 1
-    in_=$(vp_sc 34)
-    vp_t $((G_M + in_)) $((G_HY + $(vp_sc 36))) $((G_BW - 2 * in_ - G_SH)) $(vp_sc 34) $(vp_sc 24) "$VP_FEN" BLACK WHITE 0 "$VP_CAPS"
-    vp_t $((G_M + in_)) $((G_HY + $(vp_sc 72))) $((G_BW - 2 * in_ - G_SH)) $(vp_sc 84) $(vp_sc 60) "$VP_FZB" BLACK WHITE 0 "$VP_TITLE"
-    vp_t $((G_M + in_)) $((G_HY + $(vp_sc 162))) $((G_BW - 2 * in_ - G_SH)) $(vp_sc 44) $(vp_sc 28) "$VP_FZR" BLACK WHITE 0 "$VP_SUB"
+    vp_frame $G_M $G_HY $G_BW $G_HH 0
+    in_=$(vp_sc 36)
+    vp_t $((G_M + in_)) $((G_HY + $(vp_sc 42))) $((G_BW - 2 * in_ - G_SH)) $(vp_sc 84) $(vp_sc 62) "$VP_FTITLE" BLACK WHITE 0 "$VP_TITLE"
+    vp_t $((G_M + in_)) $((G_HY + $(vp_sc 138))) $((G_BW - 2 * in_ - G_SH)) $(vp_sc 46) $(vp_sc 28) "$VP_FZR" BLACK WHITE 0 "$VP_SUB"
     vp_frame $G_M $G_SY $G_BW $G_SHH 0
     vp_stepbox
     if [ -n "$VP_STEPS" ]; then
         n=$(vp_nsteps); lh=$(( $(vp_sc 66) + n * G_RH + $(vp_sc 26) ))
         vp_frame $G_M $G_LY $G_BW $lh 0
-        vp_t $((G_M + G_ST)) $((G_LY + G_ST)) $((G_BW - G_SH - 2 * G_ST)) $(vp_sc 56) $(vp_sc 28) "$VP_FZB" WHITE BLACK 1 "步骤"
+        vp_t $G_BX $((G_LY + $(vp_sc 14))) $G_BARW $(vp_sc 40) $(vp_sc 26) "$VP_FZB" BLACK WHITE 0 "$(vp_pick 步骤 Steps 手順)"
+        vp_r $G_BX $((G_LY + $(vp_sc 58))) $G_BARW $G_ST BLACK
         vp_rows
         fy=$((G_LY + lh + $(vp_sc 22)))
     else
@@ -1666,9 +2021,18 @@ vp_screen() {
     VP_ON=1; VP_LASTDRAW=$(vp_now)
 }
 # ---- eips 退路：几行字（每行先补空格盖掉上一次的字） ----
+# 老固件（3.0 / 4.1 内核，kv-5136 / pw3-5162 / pw4-5181 模拟器逐个字符实测）的 eips 没有 ! # $ % ' ; \ ^ ` { } 的字形，碰到就停，
+# 后面的字和补的空格都不画（进度条 “45% [####----]” 只剩 “45”，盖不掉上一行的尾巴）：% 写成 /100，# 写成 >，其余换掉或去掉
+vp_eg() { sed 's/%/\/100/g; s/#/>/g; s/!/./g; s/;/,/g' | tr -d "\$'\\\\^\`{}"; }
+# 新固件（5.15 内核：PW6 / Colorsoft / 入门款 2026，pw6-5202 / pw6-517104 / cs-5192 / kt7 模拟器实测）的 eips 只是转接 eips_v2 的外壳，
+# 转接时不加引号：行尾的空格丢掉、中间连续的空格压成一个，所以“补空格盖掉上一行更长的尾巴”在这些机器上没用
+# （“(last: curl 28)8)”、“VERADROID SETUPoading the installer...”）。有 eips_v2 就直接调它（带引号的整串，空格照画；18x24 的格子和外壳
+# 换算的一样：第 3 行 = -x 18 -y 72），调不成或没有就照旧用 eips。vp_eline 行 文字 [补到多少列，默认 46]
+vp_eline() { if command -v eips_v2 >/dev/null 2>&1 && eips_v2 text -x 18 -y $(($1 * 24)) "$(printf "%-${3:-46}s" "$2")" >/dev/null 2>&1; then :; elif command -v eips >/dev/null 2>&1; then eips 1 "$1" "$(printf "%-${3:-46}s" "$2")" >/dev/null 2>&1 || true; fi; return 0; }
 vp_eips() { # eips 只能画 ASCII：英文界面先翻译，日文 / 中文照旧（画不出的字由调用方挑掉）
     ve_=$2; [ "${VP_LANG:-$(vp_lang)}" = en ] && ve_=$(vp_tr "$2")
-    command -v eips >/dev/null 2>&1 && { eips 1 "$1" "$(printf '%-46s' "$ve_")" >/dev/null 2>&1 || true; }; return 0; }
+    case "$ve_" in -*) ve_=" $ve_" ;; esac   # 行首的 - 会被 eips 当成参数（行号印到左上角）
+    vp_eline "$1" "$(printf '%s' "$ve_" | vp_eg)" 46; return 0; }
 vp_ebar() { n=$(( ${1:-0} * 20 / 100 )); b=$(printf '%*s' $n '' | tr ' ' '#'); p=$(printf '%*s' $((20 - n)) '' | tr ' ' '-'); echo "[$b$p] ${1:-0}%"; }
 vp_eips_all() {
     # eips 只有 ASCII 字形（中文字符它画不出来：“paint_char> character not available”），这里全用英文
@@ -1680,8 +2044,10 @@ vp_eips_all() {
     if [ -n "${VP_EN2:-}" ]; then vp_eips 7 "$VP_EN2"; else vp_eips 7 "$(vp_ascii "$VP_L2" | head -c 46)"; fi
     VP_LASTDRAW=$(vp_now)
 }
-vp_ascii() { printf '%s' "$1" | head -1 | sed 's/剩余/left/g; s/已用/elapsed/g; s/·/|/g; s/速度/speed/g; s/正常/ok/g; s/很慢/slow/g; s/一般要/usually/g; s/左右//g' | tr -cd ' -~' | sed 's/  */ /g'; }
+# 全角标点先换成半角：否则去掉中文后两段英文粘在一起（“0 KB/sslow”）
+vp_ascii() { printf '%s' "$1" | head -1 | sed 's/剩余/left/g; s/已用/elapsed/g; s/·/|/g; s/速度/speed/g; s/正常/ok/g; s/很慢/slow/g; s/一般要/usually/g; s/左右//g; s/，/, /g; s/、/, /g; s/：/: /g; s/（/ (/g; s/）/)/g' | tr -cd ' -~' | sed 's/  */ /g; s/^[ :,|]*//; s/[ :,|]*$//'; }
 vp_en_err() {
+    [ -z "${VP_ERR_EN:-}" ] || { echo "$VP_ERR_EN"; return 0; }      # 出错的地方说得更具体（还差多少空间）
     case "$1" in 11|12|13) [ -n "${NC_EN:-}" ] && { echo "$NC_EN"; return 0; } ;; esac   # vp_netcheck 说得更具体
     case "$1" in
         11) echo "No Wi-Fi. Connect in Kindle settings, then tap install again." ;;
@@ -1736,7 +2102,7 @@ vp_status() { # 写状态文件（KEY=value…）；VP_KV 里是这一步固定�
 # vp_step id [第一行说明]：进入新的一步。整屏画面在：只重画步骤框和列表里变了的两行
 vp_step() {
     type vlog >/dev/null 2>&1 && vlog "step $1: up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null) memavail=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo 2>/dev/null)MB boot=$(cut -c1-8 /proc/sys/kernel/random/boot_id 2>/dev/null)"
-    prev=$VP_CUR; VP_CUR=$1; VP_CUR_LABEL=$(vp_label "$1"); VP_ST0=$(vp_now); VP_L1=${2:-}; VP_L2=${3:-}; VP_PCT=-1
+    prev=$VP_CUR; VP_CUR=$1; VP_CUR_LABEL=$(vp_label "$1"); VP_ST0=$(vp_now); VP_L1=${2:-}; VP_L2=${3:-}; VP_PCT=-1; VP_CELLS=-1
     vp_status "state=$(vp_state "$1")" "step=$1" "label=$VP_CUR_LABEL" "index=$(vp_idx "$1")" "steps=$(echo $VP_STEPS | tr ' ' ',')"
     [ -n "$VP_ON" ] || return 0
     case "$VP_MODE" in
@@ -1945,7 +2311,7 @@ vp_netdiag() { # 输出文件 [服务器根地址]
     sp=0
     [ -n "$u" ] && sp=$(curl_do -s -o /dev/null --connect-timeout 10 --max-time 6 -w '%{speed_download}' "$u" 2>/dev/null | cut -d. -f1)
     case "$sp" in ''|*[!0-9]*) sp=0 ;; esac
-    min=$(( 141557760 / (sp + 1) / 60 ))
+    min=$(( ${VD_PKG_BYTES:-170000000} / (sp + 1) / 60 ))   # 整包现在约 162 MB（以前写死 135 MB）
     if [ -z "$u" ]; then v=noserver; c="服务器连得上，但查不到安装包"; l="□ 查不到安装包信息"
     elif [ "$sp" -ge 204800 ]; then v=ok; c="网络正常"; l="■ 速度 $(vp_rate $sp)（整包约 $((min + 1)) 分钟）"
     elif [ "$sp" -ge 51200 ]; then v=slow; c="网络慢"; l="□ 速度 $(vp_rate $sp)（整包约 $((min + 1)) 分钟）"
@@ -1956,6 +2322,7 @@ $l" "line2=$w" "start=$t0"
     return 0
 }
 # END vd_progress
+vp_log() { vlog "$*"; }
 NET_SUM=; UNPACK_PRI=
 # ---- 在 Android 里点的更新：进度、结果（2026-11-20）----
 case "$0" in */vd-fullupdate-bootstrap.sh) VD_FROM_HOME=1 ;; esac      # 0.8.13 及以前的宿主不设 VD_FROM_HOME，看脚本名
@@ -1995,7 +2362,7 @@ vd_guard() {
           i=0; while [ $i -lt 45 ] && ! vg_up; do sleep 2; i=$((i + 1)); done
           if ! vg_up; then
               vlog "guard: android not running after the installer ended: starting it"
-              setsid sh "$VD/boot/veradroid.sh" home </dev/null >/dev/null 2>&1
+              VD_SCREEN_INSTALLER=$(vd_scr) setsid sh "$VD/boot/veradroid.sh" home </dev/null >/dev/null 2>&1
               i=0; while [ $i -lt 90 ] && ! vg_up; do sleep 2; i=$((i + 1)); done
               vg_up || { vlog "guard: android did not start: back to the kindle ui"; rm -f $W/restarting; sh "$VD/boot/stop.sh" >/dev/null 2>&1; }
           fi
@@ -2022,6 +2389,9 @@ dl_fail_msg() {
     esac
 }
 ui_run() { shift 4; "$@"; }   # ui_run in <文件> <字节> <说明> 命令…：只跑命令
+# 启动 VeraDroid 时告诉宿主“屏上现在是安装进度那一页”（整屏进度画面开着、又不是后台自动更新）：宿主存 Kindle 画面时
+# 看到 VD_SCREEN_INSTALLER=1 就做记号，第一次回 Kindle 时不把这一页写回屏幕（framework.sh）。
+vd_scr() { [ -n "${VP_ON:-}" ] && [ "${VD_AUTOUPDATE:-0}" != 1 ] && echo 1 || echo 0; }
 # BEGIN vd_dl
 # ---- 分段并行下载 + 镜像（docs/download-speed.md）----
 # 这一块在 bootstrap.sh 和 bootstrap-legacy.sh 里一字不差（tests/dl-block-test.sh）。要用到：curl_do、vlog、fsize、vp_now、$TMP、$BASE。
@@ -2098,10 +2468,39 @@ vd_pick() {
     echo "$(vp_now) $p_i" > "$TMP/dl.pick" 2>/dev/null || true
     echo "$p_best $p_seg"
 }
-# 已经下好的字节数（整个文件 + 各段）
+# 已经下好的字节数（整个文件 + 各段；按 plan 对每段封顶，忽略超段长的异常 .part，防止源忽略 Range 返回 200 整文件把进度虚推到 98% 后删除 .part 暴跌回 8%）
 vd_have() {
-    h_s=$(fsize "$1"); h_s=${h_s:-0}
-    for h_f in "$1".seg/[0-9]*; do [ -f "$h_f" ] && h_s=$((h_s + $(fsize "$h_f"))); done
+    h_o=$(fsize "$1"); h_o=${h_o:-0}
+    h_d="$1.seg"
+    if [ ! -d "$h_d" ]; then echo $h_o; return 0; fi
+    if [ -f "$h_d/plan" ]; then
+        h_t=; h_n=; read -r h_t h_n < "$h_d/plan" 2>/dev/null || true
+        case "$h_t" in ''|*[!0-9]*|0) h_t=0 ;; esac
+        case "$h_n" in ''|*[!0-9]*|0) h_n=0 ;; esac
+        if [ "$h_t" -gt 0 ] && [ "$h_n" -gt 0 ]; then
+            if [ -f "$h_d/merging" ]; then echo $h_t; return 0; fi
+            h_len=$(( (h_t + h_n - 1) / h_n ))
+            h_s=0; h_i=0
+            while [ $h_i -lt $h_n ]; do
+                h_a=$((h_i * h_len)); h_b=$((h_a + h_len - 1)); [ $h_b -lt $h_t ] || h_b=$((h_t - 1))
+                h_cap=$((h_b - h_a + 1))
+                h_c=$(fsize "$h_d/$h_i"); h_c=${h_c:-0}
+                [ "$h_c" -le "$h_cap" ] 2>/dev/null || h_c=$h_cap
+                h_p=$(fsize "$h_d/$h_i.part"); h_p=${h_p:-0}
+                if [ "$h_p" -gt 0 ] && [ $((h_c + h_p)) -le "$h_cap" ] 2>/dev/null; then
+                    h_s=$((h_s + h_c + h_p))
+                else
+                    h_s=$((h_s + h_c))
+                fi
+                h_i=$((h_i + 1))
+            done
+            [ "$h_o" -gt "$h_s" ] 2>/dev/null && h_s=$h_o
+            [ "$h_s" -gt "$h_t" ] 2>/dev/null && h_s=$h_t
+            echo $h_s; return 0
+        fi
+    fi
+    h_s=$h_o
+    for h_f in "$h_d"/[0-9]*; do [ -f "$h_f" ] && h_s=$((h_s + $(fsize "$h_f"))); done
     echo $h_s
 }
 # vd_fetch 主站地址 输出 总字节：下一次（选源 + 单连接续传或分段并行）；返回 curl 的退出码。在后台跑（vd_download 看进度）。
@@ -2109,7 +2508,7 @@ vd_fetch() {
     f_u=$1; f_o=$2; f_t=${3:-0}; f_d=$2.seg
     if [ -f "$f_d/plan" ]; then
         set -- $(vd_pick "$f_u"); f_src=$1; f_n=$(cut -d' ' -f2 "$f_d/plan")
-        [ "$2" != 1 ] || { vlog "download: $f_src has no Range now, dropping the segments"; rm -rf "$f_d"; f_n=1; }
+        [ "$2" != 1 ] || { vlog "download: $f_src has no Range now, dropping the segments"; rm -rf "$f_d"; echo "no_range" > "$TMP/dl.reset" 2>/dev/null || true; f_n=1; }
     elif [ "$VD_SEGS" -gt 1 ] && [ "$f_t" -ge $VD_SEG_MIN ] 2>/dev/null && [ ! -s "$f_o" ]; then set -- $(vd_pick "$f_u"); f_src=$1; f_n=$2
         [ "$f_n" -gt 0 ] || f_n=1
     elif [ -n "$VD_MIRRORS" ]; then
@@ -2137,9 +2536,27 @@ vd_fetch() {
         f_h=$(fsize "$f_d/$f_i"); f_h=${f_h:-0}
         [ $((f_a + f_h)) -le $((f_b + 1)) ] || { rm -f "$f_d/$f_i"; f_h=0; }   # 比这一段还长：坏了，重下这段
         if [ $((f_a + f_h)) -le $f_b ]; then
-            # 输出用 >> 接在已下好的后面；--stderr 带上目录名，安装器清理残留进程时能按目录找到它
-            curl_do -fsSL --connect-timeout 20 --max-time 1800 --speed-limit $f_sl --speed-time $f_st --stderr "$f_d/err.$f_i" \
-                -r $((f_a + f_h))-$f_b "$f_src" >> "$f_d/$f_i" &
+            # 先写到临时增量文件 .part，校验 HTTP 206 且不超段长再并入段文件；非 206（如源忽略 Range 返回 200 整文件）直接丢弃 .part，不污染/不删已下好的进度
+            (
+                rm -f "$f_d/$f_i.part"
+                f_c=0
+                f_hc=$(curl_do -fsSL --connect-timeout 20 --max-time 1800 --speed-limit $f_sl --speed-time $f_st --stderr "$f_d/err.$f_i" \
+                    -w '%{http_code}' -r $((f_a + f_h))-$f_b -o "$f_d/$f_i.part" "$f_src") || f_c=$?
+                f_ps=$(fsize "$f_d/$f_i.part"); f_ps=${f_ps:-0}
+                if [ "$f_hc" = 206 ] && [ "$f_ps" -gt 0 ] 2>/dev/null; then
+                    if [ $((f_h + f_ps)) -le $((f_b - f_a + 1)) ]; then
+                        if [ "$f_h" = 0 ]; then mv -f "$f_d/$f_i.part" "$f_d/$f_i" || f_c=23
+                        else cat "$f_d/$f_i.part" >> "$f_d/$f_i" && rm -f "$f_d/$f_i.part" || f_c=23; fi
+                    else
+                        rm -f "$f_d/$f_i.part"; [ $f_c != 0 ] || f_c=18
+                    fi
+                else
+                    rm -f "$f_d/$f_i.part"
+                    [ "$f_hc" = 200 ] && f_c=33
+                    [ $f_c != 0 ] || f_c=18
+                fi
+                exit $f_c
+            ) &
             f_pids="$f_pids $!"
         fi
         f_i=$((f_i + 1))
@@ -2158,6 +2575,7 @@ vd_fetch() {
         fi
         f_i=$((f_i + 1))
     done
+    : > "$f_d/merging" 2>/dev/null || true
     f_i=1
     while [ $f_i -lt $f_n ]; do cat "$f_d/$f_i" >> "$f_d/0" && rm -f "$f_d/$f_i" || return 23; f_i=$((f_i + 1)); done
     mv -f "$f_d/0" "$f_o" && rm -rf "$f_d" || return 23
@@ -2182,13 +2600,35 @@ vd_meta() {
 # vd_download 地址 输出文件 总字节（0 = 不知道）：vd_fetch 断点续传 / 分段，卡住 / 断了自动重试（连续 8 次没进展才放弃，
 # DL_RC = curl 的退出码）；每 5 秒一行进度。和新安装器的 vd_download 同样的约定，画面只是一行字
 DL_RC=0
+# #572：断网（没有默认路由）时 curl 报 6 / 7 不是镜像的错。以前照样记一次失败、把镜像标坏，5 秒一轮，半分钟就把重试次数用掉大半
+#（后台自动更新时 Wi-Fi 在休眠前断开的那台：几秒内到 4/8）。现在：不计数、不标坏，等默认路由回来再接着下，
+# 每次最多等 2 分钟，一次下载里最多等 6 次（12 分钟），超过了回到原来的计数逻辑。有默认路由、或者读不到路由表：和以前完全一样。
+vd_net_down() {
+    [ -r /proc/net/route ] || return 1
+    awk 'NR > 1 && $2 == "00000000" && ($4 + 0) % 2 == 1 { f = 1 } END { exit f ? 1 : 0 }' /proc/net/route 2>/dev/null
+}
+vd_net_wait() {   # 0 = 刚才是断网，已经等过，调用方直接重试；1 = 照常处理
+    case "${DL_RC:-0}" in 6|7) ;; *) return 1 ;; esac
+    vd_net_down || return 1
+    VD_NETW=$((${VD_NETW:-0} + 1)); [ $VD_NETW -le 6 ] || return 1
+    vlog "download: no default route (curl $DL_RC), waiting for the network ($VD_NETW/6), not counted as a retry"
+    show "网络断了，等它恢复后接着下，下好的部分不会丢…"
+    nw_i=0; while [ $nw_i -lt 24 ] && vd_net_down; do sleep 5; nw_i=$((nw_i + 1)); done
+    return 0
+}
 vd_download() {
     dw_u=$1; dw_o=$2; dw_t=${3:-0}; [ "$dw_t" -gt 0 ] 2>/dev/null || dw_t=0
-    dw_n=0; dw_last=$(vd_have "$dw_o"); DL_RC=0
+    dw_n=0; dw_tot=0; dw_max=${VD_MAX_TRIES:-20}; dw_rst=0
+    dw_peak=$(vd_have "$dw_o"); dw_max_sz=$dw_peak; dw_max_pct=0; rm -f "$TMP/dl.reset"; DL_RC=0
+    if [ $dw_t -gt 0 ] && [ "$dw_max_sz" -gt 0 ] 2>/dev/null; then
+        dw_max_pct=$(( dw_max_sz / 1024 * 100 / (dw_t / 1024 + 1) ))
+        [ $dw_max_pct -gt 100 ] && dw_max_pct=100; [ $dw_max_pct -lt 0 ] && dw_max_pct=0
+    fi
     while :; do
         # 结束标记文件 + kill -0 一起看：只看 kill -0 时，Linux 上的 busybox 测试偶尔一直转圈（进程早就结束了）
         rm -f "$dw_o.rc"
         # 剩余空间不够放下剩下的部分（+ 4 MB 余量）：不再下，清掉半截文件，明确报“空间不足”（curl 23 = 写入失败）
+        [ $dw_t -gt 0 ] && [ -f "$dw_o" ] && [ "$(fsize "$dw_o")" -gt "$dw_t" ] 2>/dev/null && { vlog "download: partial file larger than expected ($dw_t B), restarting clean"; rm -f "$dw_o"; }
         dw_a=$(vd_have "$dw_o")
         if [ $dw_t -gt 0 ]; then
             dw_fk=$(vd_freekb "$(dirname "$dw_o")"); dw_nk=$(( (dw_t - dw_a) / 1024 + 4096 ))
@@ -2201,14 +2641,25 @@ vd_download() {
         { vd_fetch "$dw_u" "$dw_o" "$dw_t" && echo 0 > "$dw_o.rc" || echo $? > "$dw_o.rc"; } &
         dw_p=$!; dw_t0=$(vp_now); dw_k=0; dw_ps=$dw_a; dw_pt=$dw_t0
         while [ ! -s "$dw_o.rc" ] && kill -0 $dw_p 2>/dev/null; do
-            sleep 1; dw_k=$((dw_k + 1)); [ $((dw_k % 5)) = 0 ] || continue
+            sleep 1
+            if [ -f "$TMP/dl.reset" ]; then
+                rm -f "$TMP/dl.reset"
+                dw_max_pct=0; dw_max_sz=0
+                show "当前源不支持分段续传，已切换来源重新下载…"
+            fi
+            dw_k=$((dw_k + 1)); [ $((dw_k % 5)) = 0 ] || continue
             dw_sz=$(vd_have "$dw_o"); dw_now=$(vp_now); dw_dt=$((dw_now - dw_t0)); [ $dw_dt -ge 1 ] || dw_dt=1
             if [ "$dw_sz" -gt "$dw_ps" ] 2>/dev/null; then dw_ps=$dw_sz; dw_pt=$dw_now; fi
             dw_kb=$(( (dw_sz - dw_a) / 1024 / dw_dt ))
+            dw_dsz=$dw_sz
+            if [ "$dw_dsz" -lt "$dw_max_sz" ] 2>/dev/null; then dw_dsz=$dw_max_sz; else dw_max_sz=$dw_dsz; fi
             if [ $dw_t -gt 0 ]; then
-                dw_pct=$(( dw_sz / 1024 * 100 / (dw_t / 1024 + 1) )); [ $dw_pct -gt 100 ] && dw_pct=100
-                progress_line $dw_pct "Downloading / 下载中 $(vp_mb $dw_sz)/$(vp_mb $dw_t) MB ${dw_kb} KB/s"
-            else show "下载中 $(vp_mb $dw_sz) MB ${dw_kb} KB/s"; fi
+                dw_pct=$(( dw_dsz / 1024 * 100 / (dw_t / 1024 + 1) )); [ $dw_pct -gt 100 ] && dw_pct=100; [ $dw_pct -lt 0 ] && dw_pct=0
+                [ -f "$dw_o.seg/merging" ] && dw_pct=99
+                if [ "$dw_pct" -lt "$dw_max_pct" ] 2>/dev/null; then dw_pct=$dw_max_pct; else dw_max_pct=$dw_pct; fi
+                progress_line $dw_pct "Downloading / 下载中 $(vp_mb $dw_dsz)/$(vp_mb $dw_t) MB ${dw_kb} KB/s"
+            else show "下载中 $(vp_mb $dw_dsz) MB ${dw_kb} KB/s"; fi
+            [ -f "$dw_o.seg/merging" ] && dw_pt=$dw_now
             if [ $((dw_now - dw_pt)) -ge 60 ]; then
                 vlog "download: stalled at $dw_sz bytes for $((dw_now - dw_pt))s, restarting fetch"
                 for _kp in /proc/[0-9]*; do
@@ -2225,26 +2676,48 @@ vd_download() {
         dw_sz=$(vd_have "$dw_o")
         # 日志：哪个镜像（只写域名）、curl 退出码、这一轮用了多久、下了多少（没有 IP / 路径 / 查询 / 用户信息）
         dw_h=$(vd_host "$(cat "$TMP/dl.src" 2>/dev/null)"); dw_dtt=$(( $(vp_now) - dw_t0 ))
-        if [ $DL_RC = 0 ]; then vlog "dlok: mirror=$dw_h elapsed=${dw_dtt}s got=$((dw_sz - dw_a))B total=${dw_sz}B"; rm -f "$TMP"/dl.fc.* 2>/dev/null; return 0; fi
         dw_osz=$(fsize "$dw_o"); dw_osz=${dw_osz:-0}
-        [ $dw_t -gt 0 ] && [ -f "$dw_o" ] && [ "$dw_osz" -ge "$dw_t" ] 2>/dev/null && { vlog "dlok: mirror=$dw_h elapsed=${dw_dtt}s total=${dw_sz}B (already complete)"; return 0; }
-        # 服务器不支持断点续传（33 / 36）：只能从头来
-        case "$DL_RC" in 33|36) rm -rf "$dw_o" "$dw_o.seg"; dw_sz=0 ;; esac
-        [ $((dw_sz - dw_last)) -gt 524288 ] && dw_n=0; dw_last=$dw_sz
-        dw_n=$((dw_n + 1))
-        vlog "download: curl rc=$DL_RC at $dw_sz bytes ($(head -c 200 "$TMP/curl.err" 2>/dev/null | tr '\n' ' ')), attempt $dw_n/8"
+        if [ $DL_RC = 0 ] && { [ $dw_t -le 0 ] || [ "$dw_osz" -eq "$dw_t" ] 2>/dev/null; }; then vlog "dlok: mirror=$dw_h elapsed=${dw_dtt}s got=$((dw_sz - dw_a))B total=${dw_sz}B"; rm -f "$TMP"/dl.fc.* 2>/dev/null; return 0; fi
+        [ $DL_RC != 0 ] || DL_RC=18
+        [ $dw_t -gt 0 ] && [ -f "$dw_o" ] && [ "$dw_osz" -eq "$dw_t" ] 2>/dev/null && { vlog "dlok: mirror=$dw_h elapsed=${dw_dtt}s total=${dw_sz}B (already complete)"; return 0; }
+        vd_net_wait && continue   # 断网：等网络回来再试，不算一次失败（#572）
+        # 服务器不支持断点续传（33 / 36）或单流 416（curl -f 返回 22）：
+        # 分段模式下遇到 33（某源忽略 Range 返回 200）不删已下好的分段，标坏当前源换下一个；单流才从头来（最多重置 1 次，防止 98%->0% 死循环）
+        dw_was_rst=0
+        case "$DL_RC" in
+            33|36)
+                if [ ! -d "$dw_o.seg" ]; then
+                    if [ $dw_rst -lt 1 ]; then rm -rf "$dw_o" "$dw_o.seg"; dw_sz=0; dw_rst=$((dw_rst + 1)); dw_was_rst=1; fi
+                fi ;;
+            22)
+                if [ ! -d "$dw_o.seg" ] && [ -s "$dw_o" ] && [ $dw_rst -lt 1 ]; then
+                    rm -f "$dw_o"; dw_sz=0; dw_rst=$((dw_rst + 1)); dw_was_rst=1
+                fi ;;
+        esac
+        if [ "$dw_was_rst" = 1 ]; then dw_max_pct=0; dw_max_sz=0; fi
+        # 只有真正突破历史最高水位 + 512 KB 才重置连续失败计数（防止 75%~90% 反复删段重下导致无限循环）；同时受总轮次上限 dw_max 保护
+        if [ $((dw_sz - dw_peak)) -gt 524288 ]; then dw_n=0; dw_peak=$dw_sz; fi
+        dw_n=$((dw_n + 1)); dw_tot=$((dw_tot + 1))
+        vlog "download: curl rc=$DL_RC at $dw_sz bytes ($(head -c 200 "$TMP/curl.err" 2>/dev/null | tr '\n' ' ')), attempt $dw_n/8 (total $dw_tot/$dw_max)"
         vlog "dlfail: mirror=$dw_h curl=$DL_RC${dw_killed:+ ($dw_killed)} elapsed=${dw_dtt}s got=$((dw_sz - dw_a))B total=${dw_sz}B attempt=$dw_n/8"
         # 这一轮几乎没下到东西 / 超时 / 卡住（curl 28；新固件的 curl 把低速中止报成 100 / 102，文字都是 "Operation too slow"）：这个镜像本次不再用，下一轮换下一个（下好的部分和各段保留，续传）
         # 同一个镜像连续失败两轮也不再用（掉线型的镜像每轮正好下到 512 KB 以上，上面的条件永远不触发，试满 5 轮才放弃，别的镜像和主站一次都没试）
         dw_fc="$TMP/dl.fc.$(printf '%s' "$dw_h" | tr -c 'A-Za-z0-9' _)"; dw_nf=$(( $(cat "$dw_fc" 2>/dev/null || echo 0) + 1 )); echo $dw_nf > "$dw_fc" 2>/dev/null
-        if [ $((dw_sz - dw_a)) -lt 524288 ] || [ $dw_nf -ge 2 ] || [ "$DL_RC" = 28 ] || [ "$DL_RC" = 100 ] || [ "$DL_RC" = 102 ] || grep -qi 'too slow' "$TMP/curl.err" 2>/dev/null || [ -n "$dw_killed" ]; then
-            [ -z "$dw_h" ] || { vd_bad "$dw_h"; vlog "download: $dw_h marked bad, switching to the next source"; }
+        dw_switched=0
+        if [ $((dw_sz - dw_a)) -lt 524288 ] || [ $dw_nf -ge 2 ] || [ "$DL_RC" = 28 ] || [ "$DL_RC" = 33 ] || [ "$DL_RC" = 100 ] || [ "$DL_RC" = 102 ] || grep -qi 'too slow' "$TMP/curl.err" 2>/dev/null || [ -n "$dw_killed" ]; then
+            [ -z "$dw_h" ] || { vd_bad "$dw_h"; dw_switched=1; vlog "download: $dw_h marked bad, switching to the next source"; }
         fi
-        if [ $dw_n -ge 8 ]; then
+        if [ $dw_n -ge 8 ] || [ $dw_tot -ge $dw_max ]; then
             rm -rf "$dw_o" "$dw_o.seg" "$dw_o.rc"   # 放弃了：不留半截文件占空间
             return 1
         fi
-        show "网络断了 / 卡住了，正在重试（$dw_n/8），下好的部分不会丢…"
+        if [ "$dw_was_rst" = 1 ]; then
+            show "当前源不支持续传，正在切换来源重新下载（$dw_n/8）…"
+        elif [ "$dw_switched" = 1 ]; then
+            show "当前镜像连接异常，正在切换镜像重试（$dw_n/8），下好的部分不会丢…"
+        else
+            show "网络断了 / 卡住了，正在重试（$dw_n/8），下好的部分不会丢…"
+        fi
         sleep 5
     done
 }
@@ -2266,7 +2739,7 @@ vd_parts_get() {
         pg_n=$((pg_n + 1))
         [ -f "$pg_f" ] && verify_sha "$pg_f" "$2" && return 0
         [ -f "$pg_f" ] && [ "$(fsize "$pg_f")" -ge "$3" ] 2>/dev/null && rm -f "$pg_f"   # 下全了却不对：从头来
-        vp_step dl "$4" "$NET_SUM"
+        if [ "$pg_n" -gt 1 ]; then vp_step dl "校验未通过，改从主站重下：$4" "$NET_SUM"; else vp_step dl "$4" "$NET_SUM"; fi
         vd_download "$(vd_parts_url "$1" "$2")" "$pg_f" "$3" || { vlog "parts: $1: download failed (curl $DL_RC)"; return 1; }
         PARTS_DL=$((PARTS_DL + $3))
         verify_sha "$pg_f" "$2" && return 0
@@ -2353,6 +2826,7 @@ vd_parts_prepare() { # 元数据 json；成功：$TMP/veradroid-pw6 就绪（没
         [ $pp_i -lt 2 ] && [ -n "$VD_MIRRORS" ] || { vlog "parts: index unavailable"; return 1; }
         vlog "parts: index download failed or sha256 mismatch: again from the main site only"
         VD_MIRRORS=; rm -f "$TMP/dl.pick"
+        vp_step dl "增量更新：清单校验未通过，改从主站重下" "$NET_SUM"
     done
     tar -xzf "$PD/index.tar.gz" -C "$PD/idx" 2>/dev/null || { vlog "parts: index unreadable"; return 1; }
     I=$PD/idx/index
@@ -2406,7 +2880,16 @@ vd_parts_prepare() { # 元数据 json；成功：$TMP/veradroid-pw6 就绪（没
     [ "$pp_tot" -lt "${size:-999999999999}" ] 2>/dev/null || { vlog "parts: not smaller than the whole bundle"; return 1; }
     # 空间：下载的部件 + 解开后的程序目录（约 30 MB）+ 余量
     pp_mb=$(( pp_tot / 1048576 * 2 + 128 ))
-    pp_free=$(df -m /mnt/base-us 2>/dev/null | awk 'NR == 2 { print $4 }')
+    pp_free=$(df -mP /mnt/base-us 2>/dev/null | awk 'NR==2{print $4}')
+    # 必做的备份也要放得下（只有老机型安装器有 vd_bk_room；BK_ROOM 已含要留的 100 MB，代替上面 128 里的余量）。这里都不够，整包更不够：直接停下，说准还差多少
+    BK_ROOM=0; if type vd_bk_room >/dev/null 2>&1; then vd_bk_room; fi
+    if [ "$BK_ROOM" -gt 0 ]; then
+        pp_mb=$(( pp_tot / 1048576 * 2 + 30 + BK_ROOM ))
+        case "$pp_free" in ''|*[!0-9]*) ;; *) if [ "$pp_free" -lt "$pp_mb" ]; then
+            VP_ERR_EN="Free $((pp_mb - pp_free)) MB more storage, then install again."
+            DIE_CODE=21 die "空间不够：安装需要约 ${pp_mb} MB，现在只有 ${pp_free} MB，还差 $((pp_mb - pp_free)) MB。还没有下载，请清理一些书或文件后重试"
+        fi ;; esac
+    fi
     [ "${pp_free:-0}" -ge "$pp_mb" ] 2>/dev/null || { vlog "parts: need ${pp_mb} MB, free ${pp_free:-?} MB"; return 1; }
     # 要下载的部件（先下 bin：里面的 FBInk 能马上换成整屏方块画面）："文件 sha 字节 说明"
     : > "$PD/dl.list"
@@ -2543,7 +3026,7 @@ vd_parts_rootfs() {
 # 安装器主流程解开 rootfs 的地方：增量更新时由这里装（返回 0），否则返回 1 走原来的 tar -xzf
 vd_parts_rootfs_install() {
     # 组装好的新镜像在备份 / 清理以后不见了（KPW4 12-15：mv: can't rename rootfs.vdnew，代码 31，原因待查）：
-    # 记下现场，改下载整个镜像接着装，不在这一步失败（这时旧镜像已经删了，失败就开不了机）
+    # 记下现场，改下载整个镜像接着装，不在这一步失败（这时旧镜像可能已经删了，失败就开不了机）
     if [ -n "$PARTS_TREE" ] && [ ! -d "$PARTS_TREE" ]; then
         vlog "parts: $PARTS_TREE is gone before install (now: $(ls -d "$SYS"/rootfs* 2>/dev/null | tr '\n' ' '); mounts: $(awk -v d="$SYS" 'index($2, d) == 1 { print $2 }' /proc/mounts 2>/dev/null | tr '\n' ' ')), using the whole image"
         PARTS_TREE=
@@ -2595,14 +3078,24 @@ android_in_use() {
 # 自动更新（VD_AUTOUPDATE=1）决定更新时用户在 Kindle 里（Android 冻结或没开），可下载要好几分钟，这期间用户可能又点了“启动”。
 # 以前这里直接 stop.sh：用户刚打开的 Android 十秒后被关掉，屏幕上没有任何解释（用户报告：0.96 更新后“启动后 10 秒被停、再点 20 分钟没反应”）。
 # 现在等它回到冻结或退出（最多 2 小时，之后放弃这一次，auto-update 过一会儿再来）。用户自己点的安装 / 更新照旧立刻停。
+install_wait_note() {
+    type vp_progress >/dev/null 2>&1 || return 0
+    VP_LASTST=0   # vp_progress 一秒内只写一次状态文件：这一条必须写进去
+    vp_progress "${VP_PCT:--1}" "$(vd_zh "新版本已下好：回到 Kindle 或息屏后自动安装")" "${VP_L2:-}"
+}
 install_wait_idle() {
     if [ "${VD_AUTOUPDATE:-0}" = 1 ] && android_in_use; then
         vd_phase wait
         vlog "auto update: android is in use, waiting until it is frozen or stopped"
+        # #572：下完以后在这里等用户离开 Android（最多 2 小时），以前只写日志，桌面的更新卡片还停在“只下载了 N MB”，
+        # 用户以为下载卡住了。写明在等什么（和 show 一样走 vp_progress，状态文件给桌面的更新卡片看）。
+        install_wait_note
         n=0
         while :; do
             while android_in_use; do
                 n=$((n + 1)); [ $n -gt 240 ] && { vlog "auto update: android still in use after 2 h, deferring"; exit 75; }
+                # 桌面的卡片只认一小时内有进展的状态文件：每 10 分钟重写一次，等久了卡片也还在
+                [ $((n % 20)) = 0 ] && install_wait_note
                 sleep 30
             done
             vd_phase replace
@@ -2937,6 +3430,9 @@ FW=$(sed -n 's/.*Kindle[[:space:]]*\([0-9][0-9.]*\).*/\1/p' /etc/prettyversion.t
 if [ -n "$FW" ]; then
     fwn=$(printf '%s\n' "$FW" | awk -F. '{printf "%d%03d%03d", $1, $2, $3}')
     if [ "$MODEL" != legacy ] && [ "$MODEL" != imx41 ] && [ "$fwn" -lt 5017000 ] 2>/dev/null && [ "${VD_ALLOW_OLD_FW:-0}" != 1 ]; then
+        # 同新机型安装器：整屏画面出来之前，屏幕上的英文要说清是固件太旧、先升级固件（不然是通用的“重启再试”）
+        VP_ERR_EN="Firmware too old. Update the Kindle first."
+        echo "EN: Firmware $FW is too old. Update the Kindle to 5.17 or later."   # 不用分号、不超过一行（同新机型安装器）
         die "固件 $FW 太旧；VeraDroid 需要 5.17 或更新"
     fi
 fi
@@ -2947,9 +3443,14 @@ if [ "${VD_DRY_RUN:-0}" = "1" ]; then
     exit 0
 fi
 [ "$(id -u)" = "0" ] || die "需要 root/越狱环境"
-for c in curl tar id; do
+for c in tar id; do
     command -v "$c" >/dev/null 2>&1 || die "缺少命令 $c"
 done
+# 有的老固件（KT4 5.11.0，#720）没有 curl：离线整包不联网，照装；在线安装才需要它
+if ! command -v curl >/dev/null 2>&1; then
+    if [ -n "${VD_BUNDLE:-}" ] && [ -f "$VD_BUNDLE" ]; then vlog "no curl on this firmware: installing the offline bundle without any network check"
+    else die "缺少命令 curl"; fi
+fi
 [ -d /mnt/base-us ] && [ -w /mnt/base-us ] || die "/mnt/base-us 不可写；这个越狱方式可能不兼容"
 # ---- 老机型（3.0 内核：PW2 / PW3 / Voyage …）安装期间的保护 ----
 # PW2 / Voyage 模拟器上两次装到一半整机重启：Kindle 自己的 Java 框架（cvm）和安装器（建 1.5 GB 系统盘、解压）抢 CPU 和闪存，
@@ -3077,7 +3578,7 @@ LOOP=0
 case "$FS" in
     ext2/ext3|ext4|xfs|btrfs|f2fs) ;;
     vfat|msdos|exfat) LOOP=1; mount -o remount,exec /mnt/base-us 2>/dev/null || true ;;
-    *) die "/mnt/base-us 是 $FS，不能保存 Android 的符号链接" ;;
+    *) die "/mnt/base-us 是 ${FS:-未知}，不能保存 Android 的符号链接" ;;
 esac
 # KT6 等 4.9 内核机型（eink-emulator 实测）：/mnt/base-us/system 和 documents 用 fscrypt v1 加密，
 # 密钥挂在 uid 0 的默认会话 keyring 里。system_server（uid 1000）拿不到密钥，新建文件报
@@ -3119,20 +3620,33 @@ if [ "$LOOP" = 1 ]; then
         # 4.1 内核（PW4 / KT4 / Oasis 2 / Oasis 3，imx41）有 ext4，存储也小（KT4 4 GB）：同样 1536 起。
         case "$(uname -r)" in 3.*) IMGFS=ext3; IMGSIZES="1536 1024 768"; IMGSLACK=400; IMGKEEP=0 ;;
                               4.1.*) IMGSIZES="1536 1024 768"; IMGSLACK=400; IMGKEEP=0 ;; esac
-        IMGSLACK=$((IMGSLACK + EMU_BAKK / 1024))      # emulator-only：书库备份要的空间（压缩前的大小，留足）
-        free_mb=$(df -m /mnt/base-us 2>/dev/null | awk 'NR==2{print $4}')
+        # 余量按实际要用的算：安装包 + 解开的内容 + 必做的备份（vd_unpack_need_mb），另加 16 MB 给文件系统的零头。
+        # 以前固定 400 MB：安装包长到 163 MB 以后，建完盘才发现下载 / 备份放不下
+        vd_bk_room; IMGNEED=$(( $(vd_unpack_need_mb "$(vd_bundle_bytes)") + 16 ))
+        [ "$IMGSLACK" -ge "$IMGNEED" ] || IMGSLACK=$IMGNEED
+        IMGFULL=$((IMGSLACK + EMU_BAKK / 1024))      # 先按“完整备份也放得下”挑大小；都不行再按最少的备份挑
+        free_mb=$(df -mP /mnt/base-us 2>/dev/null | awk 'NR==2{print $4}')
         IMGMB=
-        for c in $IMGSIZES; do
-            IMGMIN=$c
-            case "$free_mb" in ''|*[!0-9]*) IMGMB=$c; break ;; esac        # 读不到剩余空间：按默认值试
-            [ "$free_mb" -ge $((c + IMGSLACK + IMGKEEP)) ] && { IMGMB=$c; break; }
+        for sl in $IMGFULL $IMGNEED; do
+            [ -z "$IMGMB" ] || break
+            for c in $IMGSIZES; do
+                IMGMIN=$c
+                case "$free_mb" in ''|*[!0-9]*) IMGMB=$c; break ;; esac        # 读不到剩余空间：按默认值试
+                [ "$free_mb" -ge $((c + sl + IMGKEEP)) ] && { IMGMB=$c; break; }
+            done
         done
+        IMGSLACK=$IMGNEED
+        vlog "system disk: free ${free_mb:-?}M, install needs ${IMGNEED}M besides the disk (backup ${BK_ROOM}M), size ${IMGMB:-none}"
         # 测试 / 存储很小的机器（模拟器的入门款 2019 只有 800 MB）：VD_IMGMB 指定新建系统盘的大小（MB）。只在还没有系统盘时生效，
         # 已有的 $SYSTEM_IMG 不重建（大小在 设置 → 存储空间 里调；GitHub #17）。legacy 系统解开约 270 MB；
         # 余量只留后面下载 + 解开整包要的 360 MB
         case "${VD_IMGMB:-}" in ''|*[!0-9]*) ;; *) [ "$VD_IMGMB" -ge 300 ] && { IMGMB=$VD_IMGMB; IMGMIN=$VD_IMGMB; IMGSLACK=360; IMGKEEP=0
             [ -n "$free_mb" ] && [ "$free_mb" -lt $((IMGMB + IMGSLACK)) ] 2>/dev/null && IMGMB=; } ;; esac
-        [ -n "$IMGMB" ] || die "Kindle 空间不够：至少需要约 $((IMGMIN + IMGSLACK + IMGKEEP)) MB，现在只有 ${free_mb} MB"
+        if [ -z "$IMGMB" ]; then
+            sp_need=$((IMGMIN + IMGSLACK + IMGKEEP))
+            VP_ERR_EN="Free $((sp_need - free_mb)) MB more storage, then install again."
+            DIE_CODE=21 die "Kindle 空间不够：至少需要约 ${sp_need} MB，现在只有 ${free_mb} MB，还差 $((sp_need - free_mb)) MB。请清理一些书或文件后重试"
+        fi
         if [ -n "$LOWPRI" ]; then
             show "正在创建 $IMGMB MB 系统镜像（老机型写入较慢，约需 3–6 分钟，请勿断电或重启）…"
         else
@@ -3154,7 +3668,7 @@ if [ "$LOOP" = 1 ]; then
             ( truncate -s ${IMGMB}M "$SYSTEM_IMG" 2>/dev/null || dd if=/dev/zero of="$SYSTEM_IMG" bs=1M count=$IMGMB 2>/dev/null ) || die "无法创建系统盘"
         fi
         $LOWPRI mkfs.$IMGFS -F -q -L VeraDroid "$SYSTEM_IMG" || die "mkfs.$IMGFS 失败"
-        VD_IMG_FRESH=0
+        VD_IMG_FRESH=0; VD_IMG_NEW=1      # 从这里到开始写系统（install.incomplete）之前停下：见 die / vd_img_drop
     elif [ -n "${VD_IMGMB:-}" ]; then
         vlog "VD_IMGMB=$VD_IMGMB ignored: $SYSTEM_IMG already exists ($(stat -c %s "$SYSTEM_IMG" 2>/dev/null) bytes), kept as is (resize it in Settings -> Storage)"
     fi
@@ -3163,6 +3677,10 @@ if [ "$LOOP" = 1 ]; then
             mv "$SYS" "$SYS.pre-ext4.$stamp" 2>/dev/null || true
         fi
         mkdir -p "$SYS"
+        if ! vd_img_unshort; then
+            if [ "$VSU_NEED" -gt 0 ]; then VP_ERR_EN="The system disk file is incomplete. Free $VSU_NEED MB more storage, then install again."; die "系统盘文件缺了一截，修复还差 $VSU_NEED MB 空间。请先在 Kindle 上删掉一些文件，再重新安装"; fi
+            vlog "system image could not be extended back"
+        fi
         loop_mount "$SYSTEM_IMG" "$SYS" || {
             # 审计 r108 #14：旧目录已经改名成 pre-ext4，挂载失败就把它放回原位（下一次安装 / 回收会把 pre-ext4 里的 rootfs 当残留清掉）
             if [ -d "$SYS.pre-ext4.$stamp" ] && [ -z "$(ls -A "$SYS" 2>/dev/null)" ] && ! grep -q " $SYS " /proc/mounts; then
@@ -3186,6 +3704,7 @@ if [ "$LOOP" = 1 ]; then
             [ "$BK_MODE" = light ] && BK_BUDGETK=0
             bk_select || true
         fi
+        BK_MINK=      # 清单变了：下次预检重新算
     fi
     # 卸载（或更早的非 loop 安装）留下的书 / 微信读书下载 / token 在 $SYS.pre-ext4.*/data/media：搬进系统盘（不覆盖、原目录保留）
     if [ ! -d "$SYS/data/media/0" ]; then
@@ -3194,7 +3713,7 @@ if [ "$LOOP" = 1 ]; then
         [ -n "$pre" ] || pre=$(ls -dt "$SYS".pre-ext4.*/data/media 2>/dev/null | head -1)
         if [ -n "$pre" ]; then
             need=$(du -sk "$pre" 2>/dev/null | awk '{print $1}')
-            freei=$(df -k "$SYS" 2>/dev/null | awk 'NR==2{print $4}')
+            freei=$(df -kP "$SYS" 2>/dev/null | awk 'NR==2{print $4}')
             if [ $(( ${need:-0} + 102400 )) -lt "${freei:-0}" ]; then
                 show "把以前的书和账号搬回系统盘…"
                 if mkdir -p "$SYS/data" && cp -a "$pre" "$SYS/data/media"; then
@@ -3258,7 +3777,7 @@ apply_patch() {
     echo "$LATEST_VER" > "$VD/version"
     vd_phase done
     show "增量更新完成：$LATEST_VER"
-    [ "${VD_NO_START:-0}" = 1 ] || setsid sh "$VD/boot/veradroid.sh" home </dev/null >/dev/null 2>&1 || true
+    [ "${VD_NO_START:-0}" = 1 ] || VD_SCREEN_INSTALLER=$(vd_scr) setsid sh "$VD/boot/veradroid.sh" home </dev/null >/dev/null 2>&1 || true
     return 0
 }
 
@@ -3296,29 +3815,6 @@ LATEST_PATCH_URL=
 LATEST_PATCH_SHA=
 LATEST_PATCH_SIZE=
 LATEST_PATCH_FROM=
-vd_channel() {
-    _vc=${VD_CHANNEL:-}
-    [ -n "$_vc" ] || _vc=$(cat "$VD/channel" 2>/dev/null | tr -d '\r\n' || true)
-    if [ -z "$_vc" ] && [ -f "$SYS/settings.conf" ]; then
-        _vc=$(sed -n 's/^UPDATE_CHANNEL=//p' "$SYS/settings.conf" 2>/dev/null | tail -1 | tr -d '\r\n' || true)
-    fi
-    case "$_vc" in beta) echo beta ;; *) echo stable ;; esac
-}
-vd_meta_url() {
-    if [ "$(vd_channel)" = beta ]; then
-        case "$(uname -r)" in
-            3.*|4.1.*) echo "$BASE/static/bootstrap-legacy-beta.json?t=$(date +%s)" ;;
-            4.*) echo "$BASE/static/bootstrap-k49-beta.json?t=$(date +%s)" ;;
-            *)   echo "$BASE/static/bootstrap-pw6-beta.json?t=$(date +%s)" ;;
-        esac
-    else
-        case "$(uname -r)" in
-            3.*|4.1.*) echo "$BASE/static/bootstrap-legacy.json?t=$(date +%s)" ;;
-            4.*) echo "$BASE/static/bootstrap-k49.json?t=$(date +%s)" ;;
-            *)   echo "$BASE/api/bootstrap" ;;
-        esac
-    fi
-}
 latest_version() {
     if [ -n "${VD_BUNDLE:-}" ]; then
         LATEST_VER=${VD_VERSION:-}
@@ -3386,7 +3882,7 @@ if [ "${VD_FACTORY:-0}" != "1" ]; then
                 # 只删我们的固定文件名；联网安装和自动更新时 remove_offline_package 什么都不做（同 bootstrap.sh，c539dbe）
                 remove_offline_package
                 remove_installer_later
-                [ "${VD_NO_START:-0}" = 1 ] || setsid sh "$VD/boot/veradroid.sh" home </dev/null >/dev/null 2>&1 || true
+                [ "${VD_NO_START:-0}" = 1 ] || VD_SCREEN_INSTALLER=$(vd_scr) setsid sh "$VD/boot/veradroid.sh" home </dev/null >/dev/null 2>&1 || true
                 exit 0
             elif [ "$c" -gt 0 ] 2>/dev/null; then
                 if [ -n "${VD_BUNDLE:-}" ]; then
@@ -3399,7 +3895,7 @@ if [ "${VD_FACTORY:-0}" != "1" ]; then
                 fi
                 vp_kvw "$W/kfb/ctl/update.status" state=done result=latest step=net "label=已是最新版本 $cur_ver" "mode=$UPD_MODE"
                 remove_installer_later
-                [ "${VD_NO_START:-0}" = 1 ] || setsid sh "$VD/boot/veradroid.sh" home </dev/null >/dev/null 2>&1 || true
+                [ "${VD_NO_START:-0}" = 1 ] || VD_SCREEN_INSTALLER=$(vd_scr) setsid sh "$VD/boot/veradroid.sh" home </dev/null >/dev/null 2>&1 || true
                 exit 0
             else
                 show "检测到 VeraDroid $cur_ver，服务器最新 $latest_ver，开始升级…"
@@ -3409,13 +3905,15 @@ if [ "${VD_FACTORY:-0}" != "1" ]; then
         elif [ -z "$latest_ver" ]; then
             show "已有完整安装 VeraDroid ${cur_ver:-unknown}，但暂时无法查询服务器；保留现有安装"
             remove_installer_later
-            [ "${VD_NO_START:-0}" = 1 ] || setsid sh "$VD/boot/veradroid.sh" home </dev/null >/dev/null 2>&1 || true
+            [ "${VD_NO_START:-0}" = 1 ] || VD_SCREEN_INSTALLER=$(vd_scr) setsid sh "$VD/boot/veradroid.sh" home </dev/null >/dev/null 2>&1 || true
             exit 0
         else
             show "已有安装但版本未知，执行完整重装以确认版本"
         fi
     else
-        show "检测到已有安装但不完整，开始修复安装…"
+        # 全新安装（没有程序、没有系统、没有版本号；系统盘是刚建的空盘）不是“不完整”
+        if [ -e "$VD/boot" ] || [ -e "$SYS/rootfs" ] || [ -n "$cur_ver" ]; then show "检测到已有安装但不完整，开始修复安装…"
+        else show "没有装过 VeraDroid，开始全新安装…"; fi
     fi
 else
     show "VD_FACTORY=1：强制完整安装"
@@ -3455,7 +3953,7 @@ if [ -n "${VD_BUNDLE:-}" ] && [ -f "$VD_BUNDLE" ]; then
     offline=1
     ver=${VD_VERSION:-0.21}
     mkdir -p "$TMP"
-    size=$(wc -c < "$VD_BUNDLE" | tr -d ' ')
+    size=$(fsize "$VD_BUNDLE")
     space_check_before_download "${size:-0}"
     show "使用离线整包 VeraDroid $ver…"
     # 离线包可能是很久以前下载的：能连上官网就看一眼最新版本，比离线包新就提醒（不拦，没网时什么都不说）
@@ -3487,16 +3985,16 @@ else
     vd_parts_prepare "$json" && PARTS=1 && sha= || { PARTS=; PARTS_ROOTFS=; PARTS_TREE=; PARTS_FULL=; [ -z "$PD" ] || rm -rf "$PD" "$TMP/veradroid-pw6"; }
     if [ -n "$PARTS" ]; then
         vlog "parts: $cur_ver -> $ver: downloaded $PARTS_DL bytes instead of the whole bundle ($size bytes)"
-        show "增量更新：只下载了 $(vp_mb "$PARTS_DL") MB（整包 $(vp_mb "${size:-0}") MB）"
+        show "增量更新：只需下载 $(vp_mb "$PARTS_DL") MB，已经下完"   # #572：以前后面还写“（整包 162 MB）”，用户以为要下 162 MB、下不动
     else
         space_check_before_download "${size:-0}"
         vd_sys_room_early
-        show "正在下载 VeraDroid $ver（约 $(( ${size:-136314880} / 1048576 )) MB）…"
+        show "正在下载 VeraDroid ${ver:-?}（约 $(( ${size:-136314880} / 1048576 )) MB）…"
         progress_line 0 "下载中"
         # 分段并行 + 镜像（vd_fetch，直链优先）；断了从各段的断点重试，连续 8 次没进展才放弃
         vd_download "$url" "$TMP/bundle.tar.gz" "${size:-0}" || die "$(dl_fail_msg "$DL_RC")"
         if [ -n "$size" ] && [ "$size" -gt 0 ] 2>/dev/null; then
-            got=$(wc -c < "$TMP/bundle.tar.gz" | tr -d ' ')
+            got=$(fsize "$TMP/bundle.tar.gz")
             [ "$got" = "$size" ] || die "下载不完整（${got}/${size} bytes）"
         fi
     fi
@@ -3524,6 +4022,7 @@ fi
 [ -n "$PARTS" ] || $LOWPRI tar -xzf "$TMP/bundle.tar.gz" -C "$TMP" || { syncer_off; die "解压安装包失败"; }
 syncer_off
 [ -d "$TMP/veradroid-pw6" ] || die "安装包结构不对"
+[ -n "$PARTS" ] || rm -f "$TMP/bundle.tar.gz"      # 解开了就用不着了：腾出约 160 MB 给下面的备份（vd_unpack_need_mb 按这个算）
 # 包和内核要对得上：4.9 内核（PW5 / KT5 / KT6）的 binder 是 32 位协议，用 PW6 的系统所有原生服务开机即崩
 # （用户诊断 / 001122：Binder driver protocol does not match，Android 永远起不来）。在线安装按内核选包；
 # 离线包是用户自己挑的，这里拦一下（k49 包才带 bin/vdlmk）。
@@ -3558,6 +4057,14 @@ if [ "$MODEL" = imx41 ]; then
     vlog "imx41: kernel modules $(dirname "$kfound")"
 fi
 
+# 更新防护（S20，同 Mini 0.4.91：common.sh 在老 BusyBox 的 sh 上语法错误，装上以后启动、桌面里的更新都跑不了）：
+# 停 Android、动程序目录以前，用这台机器自己的 sh 把新包里所有 .sh 解析一遍（sh -n，只解析不执行）；有没通过的就不装，本机不改动
+vd_shbad=$(find "$TMP/veradroid-pw6" -type f -name '*.sh' 2>/dev/null | while IFS= read -r f; do e=$(sh -n "$f" 2>&1) || printf '%s: %s\n' "${f#$TMP/veradroid-pw6/}" "$(printf '%s' "$e" | head -n 1)"; done)
+if [ -n "$vd_shbad" ]; then
+    vlog "scripts in the new package do not parse on this device's sh ($(busybox 2>&1 | head -n 1)), not installed:"
+    printf '%s\n' "$vd_shbad" | while IFS= read -r l; do vlog "  $l"; done
+    DIE_CODE=33 die "新版本的启动脚本在这台 Kindle 上校验没通过（$(printf '%s' "$vd_shbad" | head -n 1 | cut -d: -f1)），没有安装，本机未改动。请把 veradroid/logs/install-detail.log 发给我们"
+fi
 # Stop the running Android first, so rootfs/host files are not in use.
 install_wait_idle
 if android_up; then
@@ -3618,16 +4125,25 @@ bk_watch() {
 #  - 开跑 cap/6 秒后按已备份的速度估一下：照这个速度在上限内备份不完，就马上停下，把清单截到上限内做得完的那一段
 #    （设置、阅读进度等非书文件一定留着，书从小到大补到做得完为止），从头再做一遍。已经放进去的书整本完好，其余的书不备份，
 #    只记在书库清单里（少了照样核对、报 DOCUMENTS LOSS）；
-#  - 到了上限还没做完（速度中途变慢）：停下，删掉半截文件，改做轻量备份（只备份设置和阅读进度）。
+#  - 到了上限还没做完（速度中途变慢）：只差一点的多等一次（上限的三分之一），否则停下，删掉半截文件，改做轻量备份（只备份设置和阅读进度）。
 # 停下的是 tar（杀掉），.partial 在每遍之前先删，成功了才由调用方改名：不留半截备份。BK_CAPPED = partial | light 记下发生过什么。
 # 返回 0 = $part 是完好的 gzip。
 bk_guard() { # 上限秒数 总开始时间 本遍开始时间 能不能重排(1/0) 日志
-    bg_cap=$1; bg_t0=$2; bg_s0=$3; bg_plan=$4; bg_v=$5; bg_cal=$(( bg_cap / 6 )); [ $bg_cal -ge 1 ] || bg_cal=1
+    bg_cap=$1; bg_t0=$2; bg_s0=$3; bg_plan=$4; bg_v=$5; bg_ext=0; bg_cal=$(( bg_cap / 6 )); [ $bg_cal -ge 1 ] || bg_cal=1
     bk_floor   # 清单开头的非书文件备份完之前不估（它们小而零碎，按大小算速度会偏得很离谱）
     while sleep 1; do
         bg_tp=$(cat "$bg_v.tp" 2>/dev/null) || continue
         kill -0 "$bg_tp" 2>/dev/null || break
         bg_now=$(date +%s)
+        if [ $(( bg_now - bg_t0 )) -ge "$bg_cap" ] && [ "$bg_ext" = 0 ]; then
+            # 就差一点：照现在的速度再有上限的三分之一以内能做完，就多等这一次（KPW3：91 MB 做到 83 MB 整份丢掉，书一本没备份）
+            bg_ext=1; bg_n=$(wc -l < "$bg_v" 2>/dev/null | tr -d ' '); bg_dk=0
+            [ "${bg_n:-0}" -gt 1 ] 2>/dev/null && bg_dk=$(sed -n "$((bg_n - 1))p" $BKC 2>/dev/null)
+            bg_tot=$(tail -n 1 $BKC 2>/dev/null)
+            if [ "${bg_dk:-0}" -gt "$BK_FLOORK" ] 2>/dev/null && [ $(( (bg_tot - bg_dk) * (bg_now - bg_s0) / bg_dk )) -le $(( bg_cap / 3 )) ]; then
+                bg_cap=$(( bg_cap + bg_cap / 3 )); continue
+            fi
+        fi
         if [ $(( bg_now - bg_t0 )) -ge "$bg_cap" ]; then echo late > "$bg_v.cut"; kill "$bg_tp" 2>/dev/null; break; fi
         [ "$bg_plan" = 1 ] && [ $(( bg_now - bg_s0 )) -ge $bg_cal ] || continue
         bg_n=$(wc -l < "$bg_v" 2>/dev/null | tr -d ' '); bg_dk=0
@@ -3688,7 +4204,7 @@ bk_pack() {
             bk_select || true
             if type bk_prune >/dev/null 2>&1; then bk_prune; fi
             need=$BK_NEEDK
-            vlog "user backup: not finished within ${bp_cap}s limit (${bp_c%% *}), changed to a light backup (${BK_NEEDK}K)"
+            vlog "user backup: not finished within ${bp_lim}s limit (${bp_c%% *}), changed to a light backup (${BK_NEEDK}K)"
             show "Backup timed out, changed to a light backup / 备份超时，已改为轻量备份（只备份设置和阅读进度，书不备份）"
             vp_step backup "备份超时，已改为轻量备份（约 $((need / 1024)) MB）" "书不备份；装完核对书库"
             [ -s $BKL ] || return 1
@@ -3702,13 +4218,13 @@ bk_pack() {
 # END bk_pack
 [ "$BK_RESULT" = off ] && show "Pre-install backup is off (Settings) / 更新前备份已关闭（设置 → 设备与更新 → 更新前备份）：这次不备份。装完照样核对书库，但出了问题无法恢复"
 # 完整备份放不下（剩余空间要够备份 + 100 MB）：先退到只备份设置和阅读进度，再放不下才跳过（以前直接整个跳过）
-if [ -s $BKL ] && [ "$BK_MODE" = full ] && [ $(( BK_NEEDK + 102400 )) -gt "$(df -k /mnt/base-us | awk 'NR==2{print $4}')" ]; then
+if [ -s $BKL ] && [ "$BK_MODE" = full ] && [ $(( BK_NEEDK + 102400 )) -gt "$(df -kP /mnt/base-us | awk 'NR==2{print $4}')" ]; then
     bk_fullk=$BK_NEEDK; BK_BUDGETK=0; bk_select || true; BK_FELL=1
     vlog "user backup: a full backup (${bk_fullk}K) does not fit, falling back to settings and reading progress only (${BK_NEEDK}K)"
 fi
 if [ -s $BKL ]; then
     need=$BK_NEEDK
-    freek=$(df -k /mnt/base-us | awk 'NR==2{print $4}')
+    freek=$(df -kP /mnt/base-us | awk 'NR==2{print $4}')
     if [ $(( need + 102400 )) -gt "${freek:-0}" ]; then
         BK_RESULT=nospace
         show "Not enough space for the pre-install backup ($((need / 1024)) MB), skipped / 空间不够做安装前备份（需要约 $((need / 1024)) MB），跳过备份；安装不会删除任何书或设置"
@@ -3757,7 +4273,7 @@ if [ -s $BKL ]; then
             USER_SAFE=/mnt/base-us/veradroid/backup/user-backup-$stamp.tgz
             mv "$part" "$USER_SAFE"; BK_RESULT=ok
             [ -f "$SYS/settings.conf" ] && cp -f "$SYS/settings.conf" "$VD_BACKUP/settings.conf.bak" 2>/dev/null || true
-            vlog "user backup ok: $USER_SAFE ($(wc -c < "$USER_SAFE") bytes, $(( $(date +%s) - t0 )) s)"
+            vlog "user backup ok: $USER_SAFE ($(fsize "$USER_SAFE") bytes, $(( $(date +%s) - t0 )) s)"
             # 至少保留最新的 2 份时间戳备份，不立即删掉上一次备份，防止更新异常丢失用户设置/数据
             kept_n=1
             for old in $(ls -t /mnt/base-us/veradroid/backup/user-backup-*.tgz 2>/dev/null); do
@@ -3783,7 +4299,9 @@ fi
 # emulator-only 机型：安装前一定要有一份备份（上面那份就是：书以外的文件 + 预算内的书），做不了就什么都不改、停止安装
 if [ "$TESTED" = emulator-only ] && [ -z "$USER_SAFE" ] && [ -s $BKL ]; then
     # 以前不管为什么没备份成都说“空间不够”（用户空间明明够，只能一遍遍重点更新）
-    if [ "$BK_RESULT" = nospace ]; then DIE_CODE=21 die "空间不够做书库备份（需要约 $(( BK_NEEDK / 1024 + 100 )) MB）。什么都没有改动；请先把一些书拷到电脑上再装"
+    if [ "$BK_RESULT" = nospace ]; then bk_miss=$(( (BK_NEEDK + 102400 - ${freek:-0}) / 1024 + 1 ))
+        VP_ERR_EN="Free $bk_miss MB more storage, then install again."
+        DIE_CODE=21 die "空间不够做书库备份：需要约 $(( BK_NEEDK / 1024 + 100 )) MB，还差 ${bk_miss} MB。请先把一些书拷到电脑上再装"
     else DIE_CODE=22 die "安装前的书库备份没做成（${BK_WHY:-原因见 veradroid/logs/install-detail.log}），为了安全没有继续。什么都没有改动，旧版本照常用；可以过一会儿再点一次更新，或用离线包安装"; fi
 fi
 rm -f $BKL $BKC
@@ -3811,7 +4329,7 @@ if [ -f /var/local/cc.db ] && cp /var/local/cc.db /mnt/base-us/veradroid/backup/
 fi
 # ---- 空间预检：在动任何东西之前（旧系统要留作回退）----
 # 增量更新时没有 rootfs.tar.gz（打不开时 sh 自己会在屏幕上报 can't open）：用 PARTS_ROOTFS_GZ
-rootfs_gz=; [ -f "$TMP/veradroid-pw6/rootfs.tar.gz" ] && rootfs_gz=$(wc -c < "$TMP/veradroid-pw6/rootfs.tar.gz" | tr -d ' ')
+rootfs_gz=; [ -f "$TMP/veradroid-pw6/rootfs.tar.gz" ] && rootfs_gz=$(fsize "$TMP/veradroid-pw6/rootfs.tar.gz")
 if [ -n "$PARTS" ]; then rootfs_gz=$PARTS_ROOTFS_GZ; fi
 need_mb=$(( ${rootfs_gz:-150000000} * 3 / 1048576 + 200 ))
 # loop 镜像：旧 rootfs 先删再解新的，不会同时有两份。解开约 2.1 倍（0.8.6 的 129 MB -> 267 MB），按 2.5 倍 + 128 MB 算；
@@ -3819,18 +4337,18 @@ need_mb=$(( ${rootfs_gz:-150000000} * 3 / 1048576 + 200 ))
 [ "$LOOP" = 1 ] && need_mb=$(( ${rootfs_gz:-150000000} / 1048576 * 5 / 2 + 128 ))
 # VD_IMGMB（小存储测试）：系统是预编译好的（odex / boot.oat 都在镜像里），解开后约是压缩包的 2 倍，余量只留 30 MB
 case "${VD_IMGMB:-}" in ''|*[!0-9]*) ;; *) need_mb=$(( ${rootfs_gz:-150000000} * 2 / 1048576 + 30 )) ;; esac
-if [ "$LOOP" = 1 ]; then free_mb=$(df -m "$SYS" | awk 'NR==2{print $4}')
+if [ "$LOOP" = 1 ]; then free_mb=$(df -mP "$SYS" | awk 'NR==2{print $4}')
     old_mb=$(vd_rootfs_mb); free_mb=$(( free_mb + ${old_mb:-0} ))
-else free_mb=$(df -m /mnt/base-us | awk 'NR==2{print $4}'); fi
+else free_mb=$(df -mP /mnt/base-us | awk 'NR==2{print $4}'); fi
 vlog "space: need ${need_mb}M free ${free_mb}M (loop=$LOOP)"
-[ "${free_mb:-0}" -ge "$need_mb" ] || die "空间不够：安装需要约 ${need_mb} MB，现在只有 ${free_mb} MB。什么都没有删除"
+[ "${free_mb:-0}" -ge "$need_mb" ] || die "空间不够：安装需要约 ${need_mb} MB，现在只有 ${free_mb:-?} MB。什么都没有删除"
 # 动任何东西（包括把程序目录挪成 host.bak）之前先查挂载：拒绝时设备要保持原样，“VeraDroid 启动”还能用
 guard_rm "$SYS/rootfs"
 # 系统镜像是不是和装着的同一份（启动镜像不变）：build.prop 的 ro.build.date.utc + boot.oat / boot.art 的大小。同一份时
 # 下面不清 dalvik-cache（见那里的说明）
 img_key() { # rootfs 目录 -> 标识，认不出时为空
     ik_u=$(sed -n 's/^ro.build.date.utc=//p' "$1/system/build.prop" 2>/dev/null | head -n 1)
-    ik_o=$( { wc -c < "$1/system/framework/arm/boot.oat"; } 2>/dev/null); ik_a=$( { wc -c < "$1/system/framework/arm/boot.art"; } 2>/dev/null)
+    ik_o=$(fsize "$1/system/framework/arm/boot.oat"); ik_a=$(fsize "$1/system/framework/arm/boot.art")
     [ -n "$ik_u" ] && [ -n "$ik_o" ] && [ -n "$ik_a" ] && echo "$ik_u $ik_o $ik_a"
     return 0
 }
@@ -3857,6 +4375,7 @@ for pat in rootfs.bak host.bak rootfs.failed host.failed; do
         rm -rf "$old" 2>/dev/null || true
     done
 done
+VD_IMG_NEW=0; VD_CHANGED=1      # 从这里开始动机器上的东西：出错时不能再说“什么都没改”
 echo "$stamp" > "$INCOMPLETE"; sync      # 从这里到写完版本号之间被打断，下次安装 / 启动会按这个标记回退
 vd_prog_move "$VD" "$BAK"      # 程序挪成备份；veradroid/logs、state（安装锁、本次的临时目录、标记）、backup 留在原处
 if [ "$LOOP" = 1 ]; then
@@ -4250,7 +4769,7 @@ else
     vp_step boot "VeraDroid ${ver:-}" "正在启动新版本，第一次开机要优化应用，可能要几分钟"
     show "正在启动 VeraDroid…"
     progress_line 100 "启动"
-    setsid sh "$VD/boot/veradroid.sh" home </dev/null >/dev/null 2>&1
+    VD_SCREEN_INSTALLER=$(vd_scr) setsid sh "$VD/boot/veradroid.sh" home </dev/null >/dev/null 2>&1
 fi
 # A 3G loop image cannot hold every historical backup. Keep only the newest
 # host/rootfs backup on loop-backed installs; clean up after the new boot starts.

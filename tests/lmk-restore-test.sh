@@ -12,7 +12,7 @@ for h in pw6 k49 legacy; do
     sh -n $b/stop.sh || fail "syntax $b/stop.sh"
     awk '/^zram_restore\(\)/,/^}/' $b/lib/memory.sh | grep -q '^    lmk_kernel_restore$' || fail "$h zram_restore does not restore the LMK table"
     grep '\[ -n "\$STALE" \] &&' $b/stop.sh | grep -q 'lmk_kernel_restore' || fail "$h stale stop does not restore the LMK table"
-    case $h in pw6|k49) grep -q '^STALE_KEEP="[^"]* lmk.state ' $b/stop.sh || fail "$h: stale cleanup would delete lmk.state before the restore" ;; esac
+    case $h in pw6|k49) grep -q '^STALE_KEEP="[^"]* lmk.state ' $b/lib/container.sh || fail "$h: stale cleanup would delete lmk.state before the restore" ;; esac
     rm -rf $T/*; mkdir -p $T/w $T/sys
     echo 18432,23040,27648,32256,55296,80640 > $T/sys/minfree; echo 0,1,2,4,9,15 > $T/sys/adj
     printf 'MemTotal:         485000 kB\n' > $T/meminfo

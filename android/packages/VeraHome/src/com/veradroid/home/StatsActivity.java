@@ -35,7 +35,10 @@ public class StatsActivity extends Activity {
         sub.setPadding(0, 0, 0, dp(8));
         page.addView(sub);
 
-        ScrollView scroll = new ScrollView(this);
+        // 经典样式以前是自由滚动，页顶 / 页底会压住半行（底下两颗按钮被“同步/刷新”压住一半）：改成整页翻，底栏加“上一页 / 页码 / 下一页”。
+        // 方块样式照旧交给 Blocks.restyle 换成分页容器和统一的翻页条。
+        final boolean classic = !Blocks.on(this);
+        final ScrollView scroll = classic ? new PageScrollView(this) : new ScrollView(this);
         list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -46,6 +49,35 @@ public class StatsActivity extends Activity {
         actions.addView(Ui.button(this, "返回", 16, false, new View.OnClickListener() {
             @Override public void onClick(View v) { finish(); }
         }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        if (classic) {
+            final PageScrollView ps = (PageScrollView) scroll;
+            final TextView pageNo = Ui.text(this, "", 14, false);
+            pageNo.setGravity(Gravity.CENTER);
+            final View prev = Ui.button(this, "上一页", 16, false, new View.OnClickListener() {
+                @Override public void onClick(View v) { if (ps.page(-1)) ps.firePage(); }
+            });
+            final View next = Ui.button(this, "下一页", 16, false, new View.OnClickListener() {
+                @Override public void onClick(View v) { if (ps.page(1)) ps.firePage(); }
+            });
+            // 只有一页时两颗翻页按钮不显示（以前照样画着，点了没反应，2.0.204 走查）。用“看不见但占位”：
+            // 这里会在排版当中被调用，改成不占位要重新排版，排版当中提的重排会丢。
+            prev.setVisibility(View.INVISIBLE);
+            next.setVisibility(View.INVISIBLE);
+            final Runnable label = new Runnable() { @Override public void run() {
+                boolean many = ps.pages() > 1;
+                String t = many ? ps.currentPage() + " / " + ps.pages() : "";
+                if (!t.equals(String.valueOf(pageNo.getText()))) pageNo.setText(t);
+                int vis = many ? View.VISIBLE : View.INVISIBLE;
+                if (prev.getVisibility() != vis) { prev.setVisibility(vis); next.setVisibility(vis); }
+            } };
+            actions.addView(prev, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            actions.addView(pageNo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            actions.addView(next, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            ps.setOnPage(label);
+            list.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) { label.run(); }
+            });
+        }
         actions.addView(Ui.button(this, "同步/刷新", 16, true, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (Stats.syncEnabled(StatsActivity.this)) {
@@ -81,7 +113,7 @@ public class StatsActivity extends Activity {
     }
 
     private void render() {
-        sub.setText(Stats.syncStatusLine(this));
+        sub.setText(L.t(Stats.syncStatusLine(this)));
         list.removeAllViews();
         section("电量", Stats.batteryLines(this));
         section("待机耗电体检（过去 24 小时）", Stats.batteryAudit(this));
@@ -96,6 +128,10 @@ public class StatsActivity extends Activity {
             startActivity(new android.content.Intent(StatsActivity.this, JournalActivity.class));
         } });
         list.addView(jt);
+        TextView rs = Ui.text(this, "阅读统计：图表、速度、目标、年度报告、导出 / 导入　›", 16, false);
+        rs.setPadding(0, dp(4), 0, dp(8));
+        rs.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { ReadStatsActivity.open(StatsActivity.this, null); } });
+        list.addView(rs);
         list.addView(Blocks.sep(this));
 
         list.addView(Blocks.sectionTitle(this, "多设备互通与管理", 22));
@@ -144,22 +180,54 @@ public class StatsActivity extends Activity {
             r1.setPadding(0, r1.getPaddingTop(), r1.getPaddingRight(), r1.getPaddingBottom());
             r2.setPadding(0, r2.getPaddingTop(), r2.getPaddingRight(), r2.getPaddingBottom());
             list.addView(r1);
+            // #587：阅读档案是另一份数据，“重置”清不到；清空入口放在它下面
+            LinearLayout r3 = Blocks.navRow(this, "清空阅读档案", "阅读日历、连续天数、成就、读书票、按书记录", new View.OnClickListener() {
+                @Override public void onClick(View v) { confirmClearJournal(); } });
+            r3.setPadding(0, r3.getPaddingTop(), r3.getPaddingRight(), r3.getPaddingBottom());
             list.addView(Blocks.sep(this));
             list.addView(r2);
+            list.addView(Blocks.sep(this));
+            list.addView(r3);
             return;
         }
         list.addView(row);
+        LinearLayout row3 = new LinearLayout(this);
+        row3.setOrientation(LinearLayout.HORIZONTAL);
+        row3.setPadding(0, dp(8), 0, 0);
+        row3.addView(Ui.button(this, "清空阅读档案", 15, false, new View.OnClickListener() {
+            @Override public void onClick(View v) { confirmClearJournal(); }
+        }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        list.addView(row3);
 
         TextView tip = Ui.text(this, "说明：仅统计点亮使用中的有效阅读时长，合盖休眠与锁屏期间不再计入。如旧版本残留异常数据，可点右侧重置。", 13, false);
         tip.setTextColor(Color.BLACK);
-        tip.setPadding(0, dp(2), 0, dp(10));
+        tip.setPadding(0, dp(2), dp(6), dp(20));   // 走查 2.0.199–201：最后一个字被下面的“同步 / 刷新”按钮切掉一截——底下、右边多留一点
         list.addView(tip);
+    }
+
+    /** #587：确认框写明清掉什么、不动什么。“取消”是右边实心的主按钮，清空放左边空心（顺手点右下角不会清）。 */
+    private void confirmClearJournal() {
+        String msg = L.t("会清掉本机的：每天的阅读时长（日历、连续天数）、按书的累计时间和阅读日期、成就、读书票，以及从 KOReader 导入的阅读记录。清了不能恢复。")
+            + "\n\n" + L.t("不动：书本身、阅读位置和书签、划线笔记、阅读目标，以及这一页的今日 / 本周 / 累计时长（那一份用“重置本机阅读统计”清）。");
+        if (Stats.syncEnabled(this)) msg += "\n\n" + L.t("已开多设备互通：同一账号其它设备上的记录不受影响，仍会合在一起显示；要全部清掉，需要在每台设备上各清一次。");
+        new VeraDialog.Builder(this)
+            .title("清空阅读档案？")
+            .message(msg)
+            .negative("清空档案", new Runnable() {
+                @Override public void run() {
+                    Journal.clearAll(StatsActivity.this);
+                    render();
+                    VeraToast.show(StatsActivity.this, "阅读档案已清空");
+                }
+            })
+            .positive("取消", null)
+            .show();
     }
 
     private void confirmReset() {
         new VeraDialog.Builder(this)
             .title("重置本机阅读统计")
-            .message("将清空本机的今日、本周、累计及各应用阅读时长记录（不影响书签和阅读进度）。确定继续？")
+            .message("将清空本机的今日、本周、累计及各应用阅读时长记录（不影响书签和阅读进度）。阅读档案（日历、成就、读书票）不在这里，要清请用“清空阅读档案”。确定继续？")
             .negative("取消", null)
             .positive("确定重置", new Runnable() {
                 @Override public void run() {

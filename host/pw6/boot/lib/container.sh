@@ -91,6 +91,7 @@ display_prepare() {
     [ -n "$m" ] && echo "$m" > $X/model
     hwc_prepare
     vdshim_prepare
+    anrfix_prepare   # ANR 不立刻杀进程（bin/services.jar，#421）
     chown 0:0 $X $X/ctl 2>/dev/null || true
     chmod 0755 $X $X/ctl
     : > $X/page
@@ -132,6 +133,54 @@ vdshim_prepare() {
         t "ashmem: libvdshim.so installed" || { rm -f "$vs_dst.new"; t "ashmem: libvdshim.so not installed, image copy kept"; }
     return 0
 }
+# ANR 不杀进程（android/small-patches.py 的 vdDeferAnr，#421 #389 #384 #391）：镜像设了 hide_error_dialogs=1，7.1 在“弹不了框”时
+# 对任何 ANR 都直接杀进程；512 MB 机型上微信读书冷启动主线程换页卡 10 秒以上，碰上整分钟的 TIME_TICK 广播超时就被杀（闪退回桌面）。
+# 改过的 system_server 代码随宿主程序发（bin/services.jar），开机前换掉镜像里的那份：广播 / 服务超时只记日志（traces、dropbox 照写）
+# 不杀，主线程连续 120 秒不处理消息才按原逻辑处理；输入分发超时先等 10 秒看主线程还卡不卡，还卡才按原逻辑。都不弹框。
+# 同一进程 10 分钟内再次 ANR 只记一行 logcat，不再整套抓 traces / 写 dropbox。
+# 只在镜像里那份是原版（ANRFIX_ORIG_MD5）或已安装的旧补丁白名单（ANRFIX_PREV_MD5S）时才换（别的镜像什么都不做）；
+# 原版文件硬链接留作 .vdorig，后续从旧补丁原地升级到新补丁时绝不覆盖已存在的 .vdorig 原版备份。
+# 先写 .new 再 mv：镜像里的文件和回退用的旧镜像是硬链接，不能原地改。ANR_FIX=0：下次开机换回原文件。
+# Android 里 settings put global vd_anr_grace 0 也能临时退回原行为（不用重启）。
+ANRFIX_FILE=services.jar; ANRFIX_DST=system/framework/services.jar
+ANRFIX_ORIG_MD5=df17c140e476d422a7d5a1595abd53a0; ANRFIX_NEW_MD5=762e1e9bb6e9c032817d93211a7fdf19
+ANRFIX_PREV_MD5S="98accfaae4ea29bff2db68d70b47ead7 1c93a7c6ece71613669f96361ca69388 972ab46858b8b6ec0e0ada98c2c614dc 2d1942bed84fdf66fe50196dca6de42e"
+anrfix_prepare() {
+    af_dst=$R/$ANRFIX_DST
+    [ -f "$af_dst" ] || return 0
+    if [ "${ANR_FIX:-1}" = 0 ]; then
+        if [ -f "$af_dst.vdorig" ] && [ "$(md5sum < "$af_dst.vdorig" | cut -c1-32)" = "$ANRFIX_ORIG_MD5" ]; then
+            mv -f "$af_dst.vdorig" "$af_dst" && t "anrfix: ANR_FIX=0, original $ANRFIX_DST restored"
+        fi
+        return 0
+    fi
+    [ -f "$VD/bin/$ANRFIX_FILE" ] || return 0
+    af_md5=$(md5sum < "$af_dst" | cut -c1-32)
+    [ "$af_md5" = "$ANRFIX_NEW_MD5" ] && return 0
+    af_ok=0
+    if [ "$af_md5" = "$ANRFIX_ORIG_MD5" ]; then
+        af_ok=1
+    else
+        for _pm in $ANRFIX_PREV_MD5S; do
+            [ "$af_md5" = "$_pm" ] && { af_ok=1; break; }
+        done
+    fi
+    [ "$af_ok" = 1 ] || { t "anrfix: $ANRFIX_DST is not the expected image version, left as is"; return 0; }
+    case $ANRFIX_FILE in
+        *.gz) gunzip -c "$VD/bin/$ANRFIX_FILE" > "$af_dst.new" ;;
+        *)    cp "$VD/bin/$ANRFIX_FILE" "$af_dst.new" ;;
+    esac
+    if [ "$(md5sum < "$af_dst.new" | cut -c1-32)" = "$ANRFIX_NEW_MD5" ] && chmod 644 "$af_dst.new"; then
+        if [ ! -f "$af_dst.vdorig" ] && [ "$af_md5" = "$ANRFIX_ORIG_MD5" ]; then
+            { ln "$af_dst" "$af_dst.vdorig" 2>/dev/null || cp -p "$af_dst" "$af_dst.vdorig"; } || {
+                rm -f "$af_dst.new"; t "anrfix: backup $ANRFIX_DST.vdorig failed, image copy kept"; return 0
+            }
+        fi
+        mv -f "$af_dst.new" "$af_dst" && t "anrfix: $ANRFIX_DST installed (ANRs no longer kill apps right away)" && return 0
+    fi
+    rm -f "$af_dst.new"; t "anrfix: installing $ANRFIX_DST failed, image copy kept"
+    return 0
+}
 # 系统合成：hwcomposer.kindle.so 随宿主程序发（bin/），开机前装进系统的 /system/lib/hw；
 # 用不用由 $X/hwc.off 决定（模块自己在 SurfaceFlinger 打开它时看这个文件），所以装着也不影响 KFB_HWC=0 的机器。
 hwc_prepare() {
@@ -150,7 +199,13 @@ hwc_prepare() {
     # 单页只在 hwcomposer.kindle 真的在用时开：没有它时 SurfaceFlinger 的软件 GLES 直接画进显示桥正在读的那一页，读到画了一半
     # 的帧就是三角形 / 斜线花屏（2026-12-12，Mini 的系统镜像没有这个模块）。有它时两边由 fb.lock 同步（android/hwcomposer）。
     if [ "$KFB_HWC" = 1 ] && [ "${KFB_ONEPAGE:-0}" = 1 ] && [ ! -e $X/hwc.off ]; then touch $X/onepage; else rm -f $X/onepage; fi
-    if [ "${KFB_RGB565:-0}" = 1 ]; then touch $X/rgb565; else rm -f $X/rgb565; fi
+    # RGB565 窗口（perf/render）：auto = 有 Y8 直通（黑白屏 + hwcomposer）就开。Y8 时 hwcomposer 直接 565 -> 灰度（NEON），
+    # 应用画、hwcomposer 读的字节都减半；彩屏 / 没有 Y8 时 565 还要先展开成 RGBX，不划算，保持 32 位。
+    case "${KFB_RGB565:-auto}" in
+        1) touch $X/rgb565 ;;
+        0) rm -f $X/rgb565 ;;
+        *) if y8_enabled && [ ! -e $X/hwc.off ]; then touch $X/rgb565; else rm -f $X/rgb565; fi ;;
+    esac
     if y8_enabled; then touch $X/y8; else rm -f $X/y8; fi
     if [ "${VD_AUDIO:-1}" = 0 ]; then touch $X/noaudio; else rm -f $X/noaudio; fi
 }
@@ -172,6 +227,30 @@ rot_args() {   # 给 veradroid-epd / veradroid-input 的额外参数（0 度时�
     fi
     echo $ra
 }
+# 横屏模式下锁定 Android 自然方向（persist.veradroid.lockrot=1 + /dev/kfb/lockrot，见 android/small-patches.py PhoneWindowManager）：
+# KFB_ROTATE=90/270 时默认开启（1），0/180 时默认关闭（0）；支持 LOCK_ROT=0/1（或 KFB_LOCK_ROT=0/1）显式覆盖。
+lockrot_prepare() {
+    _lr_cfg=${LOCK_ROT:-${KFB_LOCK_ROT:-}}
+    case "$_lr_cfg" in
+        0|1) _lr=$_lr_cfg ;;
+        *) case "$(rot_deg)" in 90|270) _lr=1 ;; *) _lr=0 ;; esac ;;
+    esac
+    if [ -n "${X:-}" ] && [ -d "$X" ]; then
+        if [ "$_lr" = 1 ]; then
+            printf '1\n' > "$X/lockrot" && chmod 0644 "$X/lockrot" 2>/dev/null || true
+        else
+            rm -f "$X/lockrot"
+        fi
+    fi
+    if [ -n "${SYS:-}" ]; then
+        mkdir -p "$SYS/data/property" 2>/dev/null
+        if [ "$(cat "$SYS/data/property/persist.veradroid.lockrot" 2>/dev/null)" != "$_lr" ]; then
+            [ -d "$SYS/data/property/persist.veradroid.lockrot" ] && rmdir "$SYS/data/property/persist.veradroid.lockrot" 2>/dev/null
+            printf '%s' "$_lr" > "$SYS/data/property/persist.veradroid.lockrot" && chmod 600 "$SYS/data/property/persist.veradroid.lockrot"
+        fi
+    fi
+    t "lockrot: lock=$_lr (rotate=$(rot_deg), LOCK_ROT=${_lr_cfg:-auto})"
+}
 # 显示桥接：系统往共享缓冲 $X/fb 画、往 $X/epd.fifo 报“第几页”，桥接程序比较差异后局部刷新墨水屏
 display_start() {
     [ -x "$VD/bin/veradroid-epd" ] || { t "display: veradroid-epd missing"; return 0; }
@@ -183,6 +262,7 @@ display_start() {
             t "display: reset fb0/rotate 2 -> 0"
             if [ "${KFB_AUTO_ROTATE:-1}" = "1" ] && [ "$(rot_deg)" = "0" ]; then
                 KFB_ROTATE=180
+                type vd_conf_set >/dev/null 2>&1 && [ -n "${SYS:-}" ] && vd_conf_set "$SYS/settings.conf" KFB_ROTATE 180 || true
                 t "display: left-handed launch (fb0/rotate=2), initial KFB_ROTATE=180"
             fi
         fi
@@ -191,12 +271,20 @@ display_start() {
     epd_pd=-1; case "$KFB_PWRDOWN" in ""|*[!0-9]*) ;; *) epd_pd=$KFB_PWRDOWN ;; esac   # 面板掉电延时，没设 / off = 不碰
     : > $W/epd.log   # 追加方式打开：watchdog 的 log_cap 截短它时，显示桥接着写在新的末尾（不会留下空洞）
     _st_args=
+    # 手写笔设备要在显示桥启动之前找好：input_start 排在 display_start 后面，KFB_STYLUS 这时是空的，直绘墨迹从 12-06 做出来起
+    # 在真机上一次都没启用过（#660 KS3：22:07:46.63 起显示桥，22:07:46.88 才找到笔；写字走安卓那条路，一笔 300–400 毫秒）。
+    if [ -z "${KFB_STYLUS:-}" ] && type input_find_stylus >/dev/null 2>&1; then
+        KFB_STYLUS=$(input_find_stylus)
+        if [ -n "$KFB_STYLUS" ] && [ -c "$KFB_STYLUS" ]; then export KFB_STYLUS; t "display: stylus $KFB_STYLUS for direct ink"; else KFB_STYLUS=; fi
+    fi
     if [ -n "${KFB_STYLUS:-}" ] && [ -c "$KFB_STYLUS" ]; then
         _st_args="--stylus $KFB_STYLUS --stylus-ink ${KFB_STYLUS_INK:-1}"
     fi
     _epd_rt=${EPD_RT:-10}
     [ "$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)" -lt 2 ] && _epd_rt=0
-    $VD/bin/veradroid-epd run $X/fb $X/epd.fifo $X/ctl --w ${viewWidth:-1272} --h ${viewHeight:-1696} --contrast ${KFB_CONTRAST:-1.3} --dither ${KFB_DITHER:-3} --flash ${KFB_FLASH:-0} --invert ${KFB_INVERT:-0} --lightf ${KFB_LIGHTF:-0} --darken ${KFB_DARKEN:-0} --color ${KFB_COLOR:-1} --y8 $(y8_enabled && echo 1 || echo 0) --mode ${KFB_MODE:-0} --settle ${KFB_SETTLE:-120} --hold ${KFB_HOLD:-70} --qpass ${KFB_QPASS:-0} --pace ${KFB_PACE:-0} --clean ${KFB_CLEAN:-0} --scroll-delay ${KFB_SCROLLDELAY:-500} --scroll-style ${KFB_SCROLLSTYLE:-1} --scroll-a2 ${KFB_SCROLLWFM:-0} --scroll-du ${KFB_SCROLLDU:-0} --img-gray ${KFB_IMG:-0} --gcn ${KFB_GCN:-0} --mono ${KFB_MONO:-0} --max-defer ${KFB_MAXDEFER:-1200} --flip-input ${KFB_FLIPINPUT:-1000} --reagl-min ${KFB_REAGL_MIN:-35} --anim-mode ${KFB_ANIM_MODE:-0} --anim-dir ${KFB_ANIM_DIR:-2} --anim-steps ${KFB_ANIM_STEPS:-12} --anim-min ${KFB_ANIM_MIN:-60} --swipe ${KFB_SWIPE:-1} --pwrdown $epd_pd --rt $_epd_rt $_st_args $(rot_args) >>$W/epd.log 2>&1 &
+    # #413 老机型刷新兼容模式（设置键 EPD_IMX_WAITLOCK）：显示桥只看这个变量在不在（getenv，值是 0 也算开），关着时一定不能留在环境里
+    if [ "${EPD_IMX_WAITLOCK:-0}" = 1 ]; then export VD_EPD_IMX_WAITLOCK=1; else unset VD_EPD_IMX_WAITLOCK; fi
+    $VD/bin/veradroid-epd run $X/fb $X/epd.fifo $X/ctl --w ${viewWidth:-1272} --h ${viewHeight:-1696} --contrast ${KFB_CONTRAST:-1.3} --dither ${KFB_DITHER:-3} --flash ${KFB_FLASH:-0} --invert ${KFB_INVERT:-0} --lightf ${KFB_LIGHTF:-0} --darken ${KFB_DARKEN:-0} --bleach ${KFB_BLEACH:-0} --color ${KFB_COLOR:-1} --y8 $(y8_enabled && echo 1 || echo 0) --mode ${KFB_MODE:-0} --settle ${KFB_SETTLE:-120} --hold ${KFB_HOLD:-70} --qpass ${KFB_QPASS:-0} --pace ${KFB_PACE:-0} --clean ${KFB_CLEAN:-0} --scroll-delay ${KFB_SCROLLDELAY:-500} --scroll-style ${KFB_SCROLLSTYLE:-1} --scroll-a2 ${KFB_SCROLLWFM:-0} --scroll-du ${KFB_SCROLLDU:-0} --img-gray ${KFB_IMG:-0} --gcn ${KFB_GCN:-0} --mono ${KFB_MONO:-0} --max-defer ${KFB_MAXDEFER:-1200} --flip-input ${KFB_FLIPINPUT:-1000} --reagl-min ${KFB_REAGL_MIN:-35} --anim-mode ${KFB_ANIM_MODE:-0} --anim-dir ${KFB_ANIM_DIR:-2} --anim-steps ${KFB_ANIM_STEPS:-12} --anim-min ${KFB_ANIM_MIN:-60} --swipe ${KFB_SWIPE:-1} --pwrdown $epd_pd --rt $_epd_rt $_st_args $(rot_args) >>$W/epd.log 2>&1 &
     echo $! > $W/epd.pid
     rot_deg > $W/rotate
     # 以后能不能当场转 180：0 度启动时没传 --vw，可见宽 != 行宽（PW5 无 FBInk）的机器转了会偏 12 像素，只能重启
@@ -205,6 +293,7 @@ display_start() {
     # 剩下的全算在开机里（perf/boot-path，tools/bench 的宿主日志时间线 "display: bridge pid"）
     ds_p=$(cat $W/epd.pid); ds_i=0
     while [ $ds_i -lt 25 ] && kill -0 "$ds_p" 2>/dev/null && ! ls -l /proc/$ds_p/fd 2>/dev/null | grep -q 'epd\.fifo'; do usleep 20000; ds_i=$((ds_i + 1)); done
+    [ -p $X/epd.fifo ] && chmod 666 $X/epd.fifo 2>/dev/null || true
     t "display: bridge pid $ds_p (ready after $((ds_i * 20)) ms)"
 }
 display_stop() {
@@ -242,9 +331,10 @@ chroot_pids() { # 容器的进程（没有 PID 命名空间时）
     done
     cp_r=$(stat -L -c %d:%i "$R/." 2>/dev/null); [ "$cp_r" = "$(stat -L -c %d:%i /. 2>/dev/null)" ] && cp_r=
     {
-        for d in /proc/[0-9]*; do
-            [ "$(readlink $d/root 2>/dev/null)" = "$R" ] && echo ${d#/proc/}
-        done
+        # 按路径认：根目录链接正好是 $R。以前每个进程起一个 readlink（PW5 模拟器 229 个进程要 2.0 秒，512 MB 机型每次再进入的
+        # stale_clean 都跑）；一个 ls -l 列出全部链接，效果一样。注意 Android 在跑时容器进程的根读出来是 $R、但 stat 出来的设备号
+        # inode 和此刻的 $R 对不上（PW5 模拟器实测 19 个只认得出路径），所以按路径这一条不能省
+        ls -l /proc/[0-9]*/root 2>/dev/null | awk -v r="$R" '$NF == r && $(NF - 1) == "->" { split($(NF - 2), a, "/"); print a[3] }'
         # 一次 stat 看完所有进程的根目录（设备号 inode 路径）
         stat -L -c '%d %i %n' /proc/[0-9]*/root 2>/dev/null | awk -v devs="$cp_devs" -v r="$cp_r" '
             { split($3, a, "/"); if (index(devs, " " $1 " ") > 0 || (r != "" && ($1 ":" $2) == r)) print a[3] }'
@@ -317,14 +407,17 @@ sysfont_host() {   # Android 里的路径 -> 宿主上的文件。只认三个�
     case "${1%/*}" in
         /data/media/0/Fonts|/sdcard/Fonts|/storage/emulated/0/Fonts) echo "$VD/fonts/$sf_n" ;;
         /data/media/0/KindleFonts|/sdcard/KindleFonts|/storage/emulated/0/KindleFonts) echo "/usr/java/lib/fonts/$sf_n" ;;
-        /data/media/0/KindleUserFonts|/sdcard/KindleUserFonts|/storage/emulated/0/KindleUserFonts|/data/media/0/WeRead/Fonts/KindleFonts|/sdcard/WeRead/Fonts/KindleFonts) echo "/mnt/base-us/fonts/$sf_n" ;;
+        /data/media/0/KindleUserFonts|/sdcard/KindleUserFonts|/storage/emulated/0/KindleUserFonts|/data/media/0/WeRead/Fonts/KindleFonts|/sdcard/WeRead/Fonts/KindleFonts)
+            if [ -f "/mnt/base-us/fonts/$sf_n" ] || [ ! -f "/mnt/base-us/font/$sf_n" ]; then echo "/mnt/base-us/fonts/$sf_n"
+            else echo "/mnt/base-us/font/$sf_n"; fi ;;
+        /data/media/0/KindleUserFont|/sdcard/KindleUserFont|/storage/emulated/0/KindleUserFont) echo "/mnt/base-us/font/$sf_n" ;;
         /system/fonts) echo "$R/system/fonts/$sf_n" ;;
         *) return 1 ;;
     esac
 }
 sysfont_ok() {     # 能读、至少 16 KB、文件头是 TrueType / OpenType / 字体集，且不含可变字体表（fvar / CFF2）
     [ -f "$1" ] && [ -r "$1" ] || return 1
-    [ "$(wc -c < "$1" 2>/dev/null || echo 0)" -ge 16384 ] || return 1
+    [ "$(stat -Lc %s "$1" 2>/dev/null || wc -c < "$1" 2>/dev/null || echo 0)" -ge 16384 ] || return 1
     sf_hdr=$(head -c 4096 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')
     case "$sf_hdr" in
         00010000*|4f54544f*|74727565*|74746366*) ;;
@@ -391,7 +484,7 @@ sysfont_mount() {     # 容器里（run_in_ns），/dev 的 tmpfs 建好之后�
     sf_mounted=0
     if [ "$sf_wr" = 1 ] && touch "$sf_dst" && mount --bind "$sf_src" "$sf_dst"; then
         mount -o remount,ro,bind "$sf_dst" 2>/dev/null
-        if [ "$(wc -c < "$sf_dst")" = "$(wc -c < "$sf_src")" ]; then   # 真的绑上了（不是那个空占位文件）
+        if [ "$(stat -Lc %s "$sf_dst" 2>/dev/null || wc -c < "$sf_dst")" = "$(stat -Lc %s "$sf_src" 2>/dev/null || wc -c < "$sf_src")" ]; then   # 真的绑上了（不是那个空占位文件）
             sf_mounted=1
         else
             umount "$sf_dst" 2>/dev/null
@@ -399,7 +492,7 @@ sysfont_mount() {     # 容器里（run_in_ns），/dev 的 tmpfs 建好之后�
     fi
     if [ "$sf_mounted" = 0 ]; then
         rm -f "$sf_dst" 2>/dev/null
-        if cp "$sf_src" "$sf_dst" 2>/dev/null && chmod 644 "$sf_dst" 2>/dev/null && [ "$(wc -c < "$sf_dst")" = "$(wc -c < "$sf_src")" ]; then
+        if cp "$sf_src" "$sf_dst" 2>/dev/null && chmod 644 "$sf_dst" 2>/dev/null && [ "$(stat -Lc %s "$sf_dst" 2>/dev/null || wc -c < "$sf_dst")" = "$(stat -Lc %s "$sf_src" 2>/dev/null || wc -c < "$sf_src")" ]; then
             sf_mounted=1
         else
             rm -f "$sf_dst" 2>/dev/null
@@ -412,13 +505,25 @@ sysfont_mount() {     # 容器里（run_in_ns），/dev 的 tmpfs 建好之后�
     echo "veradroid: system font $sf_src not mounted, stock fonts" >&2
     return 0
 }
-hosts_prepare() {     # 屏蔽微信读书 RDelivery/RConfig 热更新域名（不动 weread.qq.com / i.weread.qq.com）
+hosts_prepare() {     # 容器 /etc/hosts：屏蔽微信读书 RDelivery/RConfig 热更新域名（不动 weread.qq.com / i.weread.qq.com），
+    # AD_BLOCK=1（默认）时再加上 boot/adhosts.txt 里的广告 SDK 域名：广告图 / 动画在墨水屏上是大面积刷新，还耗电（#541 的日志里
+    # 长佩的 ksad / anythink 广告线程一直在跑）。$1 = fresh：容器新起，重新取一份原始 hosts；不带参数（改了设置）就地重写——
+    # hosts_mount 绑的是 $W/hosts 这个文件本身，所以只能覆盖内容，不能换文件。
     _hs=$R/system/etc/hosts
     [ -f "$_hs" ] || return 0
-    cp "$_hs" "$W/hosts" 2>/dev/null || return 0
-    for _hd in rdelivery.qq.com p.rdelivery.qq.com t.rdelivery.qq.com content.rconfig.qq.com t.rconfig.qq.com; do
-        grep -q "[[:space:]]$_hd\$" "$W/hosts" 2>/dev/null || echo "0.0.0.0 $_hd" >> "$W/hosts"
-    done
+    [ "$1" = fresh ] && rm -f "$W/hosts.orig"
+    [ -s "$W/hosts.orig" ] || cp "$_hs" "$W/hosts.orig" 2>/dev/null || return 0
+    {
+        cat "$W/hosts.orig"
+        for _hd in rdelivery.qq.com p.rdelivery.qq.com t.rdelivery.qq.com content.rconfig.qq.com t.rconfig.qq.com; do
+            grep -q "[[:space:]]$_hd\$" "$W/hosts.orig" 2>/dev/null || echo "0.0.0.0 $_hd"
+        done
+        if [ "${AD_BLOCK:-1}" != 0 ] && [ -r "$VD/boot/adhosts.txt" ]; then
+            sed -n 's/^\([A-Za-z0-9][A-Za-z0-9._-]*\)[[:space:]]*$/0.0.0.0 \1/p' "$VD/boot/adhosts.txt"
+        fi
+    } > "$W/hosts.tmp" 2>/dev/null || { rm -f "$W/hosts.tmp"; return 0; }
+    cat "$W/hosts.tmp" > "$W/hosts" 2>/dev/null
+    rm -f "$W/hosts.tmp"
     chmod 644 "$W/hosts" 2>/dev/null || true
 }
 hosts_mount() {
@@ -510,6 +615,43 @@ alarmfix_mount() {     # 容器里（run_in_ns），/dev 的 tmpfs 建好之后�
     [ "$(alarmfix_hex $R/$ALARMFIX_LIB $ALARMFIX_TAB 24)" = $ALARMFIX_TAB_NEW ] && return 0
     umount $R/$ALARMFIX_LIB 2>/dev/null; rm -f $R/dev/vdlib/libandroid_servers.so
     echo "veradroid: AlarmManager fix not mounted" >&2
+    return 0
+}
+# 输入设备的唤醒源（perf/battery，#427 PW7“19.6 小时掉 56 %、约一半时间处理器醒着”）：Android 7.1 的 EventHub（system_server 的
+# InputReader）在 3.5 以上内核给每个输入设备的 fd 加 EPOLLWAKEUP。冻结（屏保、返回 Kindle）以后只要有一个事件进了这些设备
+# （veradroid-touch / veradroid-keys、直接绑进去的 gpio-keys 音量 / 翻页键……），内核里以设备节点命名的唤醒源（event3 之类）就一直
+# active 到解冻，powerd 进不了休眠。模拟器（pw6-5186）实测：屏保冻结后往 veradroid-keys 写一个按键，event4 唤醒源 22 秒后仍 active；
+# PW6 / PW7 诊断包里 wakeup_sources 的 deleted（Android 重启时关掉的这些设备的唤醒源）累计几万到十几万秒，单次最长 10.5 小时。
+# system_server 不能去掉 CAP_BLOCK_SUSPEND（zygote capset 失败会中止，见 nocap_mount），改法同 alarmfix：开机前把 libinputflinger.so
+# 的副本里 EventHub::openDeviceLocked 的 movt r1,#0x2000（EPOLLIN | EPOLLWAKEUP 的高半字）换成 nop.w，设备 fd 只剩 EPOLLIN。
+# 休眠归 Kindle 的 powerd，Android 用不着自己挡休眠。已知的两种镜像（kindle / kindle32，Mini 三种 rootfs 也是这两种）各一个偏移，
+# 20 字节上下文完全对上才改；镜像已在源码里修好（android/small-patches.py）或别的版本就什么都不做。EPW_FIX=0 关掉。
+EPWFIX_LIB=system/lib/libinputflinger.so
+EPWFIX_OFFS="125594 125738"; EPWFIX_OLD=01214246c2f2000143f9cf0a96f86101002808bf; EPWFIX_NEW=01214246aff3008043f9cf0a96f86101002808bf
+epwfix_prepare() {     # 宿主侧，container_start 里、启动容器之前：$W/epwfix/lib.so = 改好的副本（不改镜像里的文件）
+    rm -rf $W/epwfix
+    [ "${EPW_FIX:-1}" = 0 ] && return 0
+    ew_src=$R/$EPWFIX_LIB; [ -f "$ew_src" ] || return 0
+    ew_off=
+    for ew_o in $EPWFIX_OFFS; do [ "$(alarmfix_hex "$ew_src" $ew_o 20)" = $EPWFIX_OLD ] && { ew_off=$ew_o; break; }; done
+    [ -n "$ew_off" ] || return 0
+    mkdir -p $W/epwfix && cp "$ew_src" $W/epwfix/lib.so || { rm -rf $W/epwfix; return 0; }
+    alarmfix_put $W/epwfix/lib.so $ew_off $EPWFIX_NEW
+    if [ "$(alarmfix_hex $W/epwfix/lib.so $ew_off 20)" = $EPWFIX_NEW ] && [ "$(wc -c < $W/epwfix/lib.so)" = "$(wc -c < "$ew_src")" ]; then
+        chmod 644 $W/epwfix/lib.so; echo $ew_off > $W/epwfix/off; t "epwfix: input devices without EPOLLWAKEUP (frozen Android cannot block suspend)"
+    else
+        rm -rf $W/epwfix; t "epwfix: patching the copy failed, EventHub left as is"
+    fi
+    return 0
+}
+epwfix_mount() {       # 容器里（run_in_ns），/dev 的 tmpfs 建好之后、换根之前
+    [ -s $W/epwfix/lib.so ] && [ -s $W/epwfix/off ] || return 0
+    ew_off=$(cat $W/epwfix/off)
+    mkdir -p $R/dev/vdlib && cp $W/epwfix/lib.so $R/dev/vdlib/libinputflinger.so && chmod 644 $R/dev/vdlib/libinputflinger.so &&
+        mount --bind $R/dev/vdlib/libinputflinger.so $R/$EPWFIX_LIB && mount -o remount,ro,bind $R/$EPWFIX_LIB 2>/dev/null
+    [ "$(alarmfix_hex $R/$EPWFIX_LIB $ew_off 20)" = $EPWFIX_NEW ] && return 0
+    umount $R/$EPWFIX_LIB 2>/dev/null; rm -f $R/dev/vdlib/libinputflinger.so
+    echo "veradroid: EventHub EPOLLWAKEUP fix not mounted" >&2
     return 0
 }
 # 待机耗电（fix/standby-drain，2026-11-20 PW6 用户“关 Wi-Fi/蓝牙停在微信读书，夜里 10 小时掉 30 %”）：Android 的 healthd 把电池 uevent
@@ -634,7 +776,7 @@ webview_mount() {     # 容器里（run_in_ns），换根之前
 # 先直链（dl.wenjin.jp，同一台服务器、不经过 Cloudflare），再主站；network.conf 的 VD_BASE / VD_DIRECT / VD_PROXY / VD_IP / VD_DNS 同 auto-update.sh。
 # 断点续传（curl -C -）；整个 tar.gz 和里面的 APK 都对钉死的 sha256，对不上就删掉换下一个来源。
 webview_status() { [ -d $X/ctl ] || return 0; { printf '%s\n' "$@"; echo "time=$(date +%s)"; } > $X/ctl/webview.status.tmp 2>/dev/null && mv -f $X/ctl/webview.status.tmp $X/ctl/webview.status; }
-webview_fsize() { if [ -f "$1" ]; then wc -c < "$1" | tr -d ' '; else echo 0; fi; }
+webview_fsize() { if [ -f "$1" ]; then stat -Lc %s "$1" 2>/dev/null || wc -c < "$1" | tr -d ' '; else echo 0; fi; }
 webview_dl_busy() { [ -n "$(cat $W/webview.dl.pid 2>/dev/null)" ] && kill -0 "$(cat $W/webview.dl.pid)" 2>/dev/null; }
 webview_urls() { ( # network.conf（VD_BASE / VD_DIRECT）：宿主的主进程不读它，auto-update.sh 也是自己读
     BASE=; [ -f "$VD/network.conf" ] && . "$VD/network.conf"
@@ -719,9 +861,11 @@ container_start() {
     echo 0 > /proc/self/oom_score_adj 2>/dev/null
     webview_prepare       # 网页内核（WEBVIEW=alt，run_in_ns 绑进去）
     alarmfix_prepare      # AlarmManager 的 timerfd（run_in_ns 绑进去）
+    epwfix_prepare        # EventHub 的输入设备不挂唤醒源（run_in_ns 绑进去）
     sysfont_prepare       # 系统字体：生成 $W/sysfont（run_in_ns 绑进去）
     [ -d "$X" ] && type settings_publish >/dev/null 2>&1 && settings_publish
-    hosts_prepare         # 容器 /etc/hosts：屏蔽 RDelivery/RConfig 热更新域名
+    hosts_prepare fresh   # 容器 /etc/hosts：屏蔽 RDelivery/RConfig 热更新域名和广告 SDK 域名（AD_BLOCK）
+    lockrot_prepare       # 横屏模式写 persist.veradroid.lockrot=1，防止应用强行锁竖屏
     fstrim_defuse
     appdata_owner_fix      # VeraHome 的数据目录属主要和 packages.list 一致，否则 installd 不让它有数据目录
     type saver_tree_fix >/dev/null 2>&1 && saver_tree_fix     # 屏保文件夹 / 转换缓存的主人（桌面 uid 变了、被 root 动过），saver.sh
@@ -764,6 +908,18 @@ container_start() {
 # 确保容器根下的 /dev/binder 是可打开的字符设备。init 偶发把 tmpfs 盖在节点上，
 # 或 bind 失败时只剩普通文件 → 早期服务 SIGABRT（Binder driver could not be opened）。
 
+# 触摸 / 按键节点在容器自己的 /dev 里新建，不再把宿主的节点绑进来：没有 devtmpfs 的老内核（3.0）上，宿主那个节点归 udev 管，
+# udev 慢一拍时会把权限改回 0640 root，绑进来的是同一个节点、跟着变，Android（system 用户）打不开，整次启动点哪里都没反应
+# （PW2 模拟器上验证过 udev 会改掉；三台 256 MB 机器的日志里有整次启动面板都收不到触摸的）。建不了再退回绑定。
+ci_node() { # 容器里的名字  宿主的节点
+    _cn=$(cat /sys/class/input/${2##*/}/dev 2>/dev/null)
+    case "$_cn" in
+        [0-9]*:[0-9]*)
+            rm -f "$R/dev/input/$1" 2>/dev/null
+            mknod -m 666 "$R/dev/input/$1" c ${_cn%%:*} ${_cn#*:} 2>/dev/null && [ -c "$R/dev/input/$1" ] && return 0 ;;
+    esac
+    touch "$R/dev/input/$1" && mount --bind "$2" "$R/dev/input/$1"
+}
 binder_repair() {
     # Prefer repairing inside the live container mount namespace. Doing
     # mount --bind on the host path $R/dev/binder leaves a nested mount under
@@ -810,6 +966,111 @@ binder_repair() {
     return 1
 }
 
+weread_font_mounted() {
+    awk -v p="$1" '{ m = $2; gsub(/\\040/, " ", m); if (m == p) { f = 1; exit } } END { exit !f }' "${VD_MOUNTS:-/proc/mounts}" 2>/dev/null
+}
+weread_sysfont_exclude() {
+    case "$1" in
+        ''|.*) return 0 ;;
+        *[Bb]old*|*[Ii]talic*|*[Oo]blique*|*_[Bb]d*|*_[Ii]t*|*_[Bb][Ii]*|*-[Bb]d*|*-[Ii]t*|*_[Ll]t*|*-[Ll]t*|*[Hh]eavy*|*[Ll]ight*|*[Cc]ond*|*[Dd]isplay*) return 0 ;;
+    esac
+    return 1
+}
+weread_sysfont_cjk() {
+    weread_sysfont_exclude "$1" && return 1
+    case "$1" in
+        [Ss][Tt][Ss]ong*|[Ss][Tt][Hh]eiti*|[Ss][Tt][Kk]ai*|[Ss][Tt][Yy]uan*|[Ss][Tt][Ff]angsong*|[Mm][Yy]ing[Hh]ei*|[Mm][Hh]ei*|[Kk]ai[Tt]i*|[Ss]ong[Tt]i*|[Yy]uan[Tt]i*|[Ff]ang[Ss]ong*|[Ww]en[Kk]ai*|[Nn]oto[Ss]erif[Cc][Jj][Kk]*|[Nn]oto[Ss]ans[Cc][Jj][Kk]*) return 0 ;;
+    esac
+    return 1
+}
+weread_sysfont_latin() {
+    weread_sysfont_exclude "$1" && return 1
+    case "$1" in
+        [Bb]ookerly*|[Bb]askerville*|[Pp]alatino*|*[Cc]aecilia*|[Aa]mazon*[Ee]mber*|[Gg]eorgia*|[Ff]utura*|[Hh]elvetica*|[Oo]pen[Dd]yslexic*) return 0 ;;
+    esac
+    return 1
+}
+weread_font_bind_one() {
+    _kf=$1; _wtd=$2
+    [ -f "$_kf" ] && [ -r "$_kf" ] && [ -s "$_kf" ] || return 1
+    _kfn=${_kf##*/}
+    case "$_kfn" in
+        ''|.*) return 1 ;;
+        *.ttf|*.TTF|*.otf|*.OTF|*.ttc|*.TTC) ;;
+        *) return 1 ;;
+    esac
+    _wt="$_wtd/$_kfn"
+    [ -L "$_wt" ] && rm -f "$_wt" 2>/dev/null || true
+    if [ -s "$_wt" ] || { [ -e "$_wt" ] && weread_font_mounted "$_wt"; }; then     # 还没有这个文件就不用查挂载表（字体多时省几十次 awk）
+        return 1
+    fi
+    : > "$_wt" 2>/dev/null || return 1
+    if mount --bind "$_kf" "$_wt" 2>/dev/null; then
+        mount -o remount,ro,bind "$_wt" 2>/dev/null || true
+        return 0
+    fi
+    rm -f "$_wt" 2>/dev/null || true
+    return 1
+}
+weread_fonts_bind() {   # 把用户字体（/mnt/base-us/fonts 优先，兼容单数 /mnt/base-us/font，FB #325）和 Kindle 系统原生字体（/usr/java/lib/fonts）按文件只读 bind 到 WeRead/Fonts（#487）
+    _wuser=${VD_USER_FONTS_DIR:-/mnt/base-us/fonts}
+    _wuser2=${VD_USER_FONT_ALT_DIR:-/mnt/base-us/font}
+    _wsys=${VD_SYS_FONTS_DIR:-/usr/java/lib/fonts}
+    _wtd=$R/data/media/0/WeRead/Fonts
+    if { [ ! -d "$_wuser" ] || [ -L "$_wuser" ]; } && { [ ! -d "$_wuser2" ] || [ -L "$_wuser2" ]; } && [ ! -d "$_wsys" ] &&
+       [ ! -d "${VD_STORE_FONTS_DIR:-$R/data/media/0/Fonts}" ]; then
+        return 0
+    fi
+    mkdir -p "$_wtd" 2>/dev/null || return 0
+    chmod 777 "$R/data/media/0/WeRead" "$_wtd" 2>/dev/null || true
+    for _wf in "$_wtd"/*; do
+        [ -L "$_wf" ] && rm -f "$_wf" 2>/dev/null || true
+        if [ -f "$_wf" ] && [ ! -s "$_wf" ] && ! weread_font_mounted "$_wf"; then
+            rm -f "$_wf" 2>/dev/null || true
+        fi
+    done
+    _wf_n=0
+    # 用户自己的字体：字体商店下载的（Android 的 Fonts）、Kindle 的 fonts/ 和 font/，再加它们下面一层子文件夹（很多人按类分开放）。
+    # 以前最多 16 个、不看商店目录和子文件夹：#810 #811 的用户有十几个字体，按名字排在后面的（正在用的那个）接不进去，也没有任何提示。
+    _wf_max=${WEREAD_FONT_MAX:-64}; case "$_wf_max" in ''|*[!0-9]*) _wf_max=64 ;; esac
+    _wf_more=0
+    for _wud in "${VD_STORE_FONTS_DIR:-$R/data/media/0/Fonts}" "$_wuser" "$_wuser2"; do
+        [ -d "$_wud" ] && [ ! -L "$_wud" ] || continue
+        for _kf in "$_wud"/* "$_wud"/*/*; do
+            case "$_kf" in *.ttf|*.TTF|*.otf|*.OTF|*.ttc|*.TTC) ;; *) continue ;; esac
+            if [ "$_wf_n" -ge "$_wf_max" ]; then _wf_more=1; break; fi
+            weread_font_bind_one "$_kf" "$_wtd" && _wf_n=$((_wf_n + 1))
+        done
+    done
+    [ "$_wf_more" = 0 ] || t "weread fonts: more than $_wf_max user fonts, the rest is not offered to WeRead"
+    _wf_s=0
+    if [ -d "$_wsys" ]; then
+        for _kf in "$_wsys"/*; do
+            [ "$_wf_s" -ge 24 ] && break
+            weread_sysfont_cjk "${_kf##*/}" || continue
+            weread_font_bind_one "$_kf" "$_wtd" && _wf_s=$((_wf_s + 1))
+        done
+    fi
+    # #666：Kindle 的圆体、楷体不在系统字体目录（那里中文只有黑体和宋体），是在 Kindle 里另外下载的字体包：镜像挂在
+    # /var/local/font/mnt/<语言>_font/，字体在它的 fonts/ 里（STYuanMedium / STKaiMedium 等）。用户下载过才有；
+    # 文件名规则和上面一样（只接中日韩那几种，粗体不接），和系统字体合计仍不超过 24 个。
+    # 位置是走查读固件脚本和清单得出的，模拟器里没有下载过的字体包，没有实测。
+    for _wdd in "${VD_DL_FONTS_DIR:-/var/local/font/mnt}"/*/fonts; do
+        [ -d "$_wdd" ] && [ ! -L "$_wdd" ] && [ ! -L "${_wdd%/fonts}" ] || continue     # 挂载点那一层和 fonts 本身都不能是软链
+        for _kf in "$_wdd"/*; do
+            [ "$_wf_s" -ge 24 ] && break
+            weread_sysfont_cjk "${_kf##*/}" || continue
+            weread_font_bind_one "$_kf" "$_wtd" && _wf_s=$((_wf_s + 1))
+        done
+    done
+    if [ -d "$_wsys" ]; then
+        for _kf in "$_wsys"/*; do
+            [ "$_wf_s" -ge 24 ] && break
+            weread_sysfont_latin "${_kf##*/}" || continue
+            weread_font_bind_one "$_kf" "$_wtd" && _wf_s=$((_wf_s + 1))
+        done
+    fi
+}
 # 在新命名空间里执行（由 veradroid.sh --in-ns 调用）
 run_in_ns() {
     TOUCH=$1 KEYS=$2 PTKEYS=$3
@@ -832,8 +1093,20 @@ run_in_ns() {
     binder_ok=
     if [ -e /dev/vndbinder ]; then
         chmod 666 /dev/vndbinder
-        touch $R/dev/binder
-        if mount --bind /dev/vndbinder $R/dev/binder; then binder_ok=1; fi
+        # 绑一次不成不马上放弃（k49 模拟器 2026-12-23：touch 刚建好，mount --bind 却报“挂载点不存在”，Android 直接起不来）：
+        # 最多试 3 次，每次重建挂载点；还不成就把两头的现状记下来再走后面的退路
+        _bd_i=0
+        while [ $_bd_i -lt 3 ]; do
+            touch $R/dev/binder 2>/dev/null
+            if mount --bind /dev/vndbinder $R/dev/binder 2>/dev/null; then binder_ok=1; break; fi
+            _bd_i=$((_bd_i + 1))
+            usleep 300000 2>/dev/null || sleep 1
+        done
+        if [ -z "$binder_ok" ]; then
+            echo "veradroid: binding /dev/vndbinder failed 3 times: src=$(ls -l /dev/vndbinder 2>&1 | head -1) dst=$(ls -l $R/dev/binder 2>&1 | head -1) dev=$(grep -c " $R/dev " /proc/mounts 2>/dev/null) mount(s)" >&2
+        elif [ $_bd_i -gt 0 ]; then
+            echo "veradroid: /dev/vndbinder bound on try $((_bd_i + 1))" >&2
+        fi
     fi
     # binderfs 回退（部分 5.x 内核）：单独实例，不跟 Kindle 的 /dev/binder 抢。
     if [ -z "$binder_ok" ] && grep -qw binder /proc/filesystems 2>/dev/null; then
@@ -860,11 +1133,11 @@ run_in_ns() {
     mkdir -p $R/dev/socket $R/dev/input $R/dev/kfb $R/dev/pts $R/dev/__properties__
     # 内核 < 3.17 没有 memfd：ashmem 退回到这块 tmpfs 上的已删除文件（libcutils/ashmem-dev.c、vdshim.c）
     mkdir -p $R/dev/vdshm && chmod 1777 $R/dev/vdshm
-    [ -n "$TOUCH" ] && { touch $R/dev/input/event0; mount --bind "$TOUCH" $R/dev/input/event0; }
-    [ -n "$KEYS" ]  && { touch $R/dev/input/event1; mount --bind "$KEYS" $R/dev/input/event1; }
-    [ -n "$PTKEYS" ] && [ -z "$KEYS" ] && { touch $R/dev/input/event2; mount --bind "$PTKEYS" $R/dev/input/event2; }   # 仅在 veradroid-input 未启用时回退直绑翻页键
-    [ -n "$KFB_BTKEYS" ] && [ -c "$KFB_BTKEYS" ] && { touch $R/dev/input/event3; mount --bind "$KFB_BTKEYS" $R/dev/input/event3; }   # 蓝牙翻页器桥 veradroid-btkeys（bt.sh）
-    [ -n "$KFB_STYLUS" ] && [ -c "$KFB_STYLUS" ] && { touch $R/dev/input/event4; mount --bind "$KFB_STYLUS" $R/dev/input/event4; }   # Wacom/EMR 手写笔（KS3/Scribe，input.sh）
+    [ -n "$TOUCH" ] && ci_node event0 "$TOUCH"
+    [ -n "$KEYS" ]  && ci_node event1 "$KEYS"
+    [ -n "$PTKEYS" ] && [ -z "$KEYS" ] && ci_node event2 "$PTKEYS"   # 仅在 veradroid-input 未启用时回退直绑翻页键
+    [ -n "$KFB_BTKEYS" ] && [ -c "$KFB_BTKEYS" ] && ci_node event3 "$KFB_BTKEYS"   # 蓝牙翻页器桥 veradroid-btkeys（bt.sh）
+    [ -n "$KFB_STYLUS" ] && [ -c "$KFB_STYLUS" ] && ci_node event4 "$KFB_STYLUS"   # Wacom/EMR 手写笔（KS3/Scribe，input.sh）
     mount --bind $X $R/dev/kfb
     # 墨水屏：系统里的显示后端直接写 Kindle 的帧缓冲、发刷新
     [ -e /dev/fb0 ] && { touch $R/dev/fb0; mount --bind /dev/fb0 $R/dev/fb0; }
@@ -975,48 +1248,36 @@ run_in_ns() {
         [ -d /usr/java/lib/fonts ] && mount --bind /usr/java/lib/fonts $R/data/media/0/KindleFonts && mount -o remount,ro,bind $R/data/media/0/KindleFonts 2>/dev/null || true
         [ -d $VD/fonts ] && mount --bind $VD/fonts $R/data/media/0/Fonts
         # 挂载 Kindle 原生用户字体目录（/mnt/base-us/fonts），只读绑进 Android 与微信读书子目录（保持 /sdcard/WeRead/Fonts 本身可写）；
-        # Android FUSE 会屏蔽符号链接，因此同时在 /sdcard/WeRead/Fonts/ 顶层按文件只读 bind-mount（最多 16 个 .ttf/.otf/.ttc），0 字节占用且 FUSE 可见。
-        if [ -d /mnt/base-us/fonts ] && [ ! -L /mnt/base-us/fonts ]; then
+        # Android FUSE 会屏蔽符号链接，因此同时在 /sdcard/WeRead/Fonts/ 顶层按文件只读 bind-mount（用户字体优先，再补 Kindle 系统原生常见字体），0 字节占用且 FUSE 可见。
+        _kuf_dir=
+        if [ -d /mnt/base-us/fonts ] && [ ! -L /mnt/base-us/fonts ]; then _kuf_dir=/mnt/base-us/fonts
+        elif [ -d /mnt/base-us/font ] && [ ! -L /mnt/base-us/font ]; then _kuf_dir=/mnt/base-us/font
+        fi
+        if [ -n "$_kuf_dir" ]; then
             mkdir -p $R/data/media/0/KindleUserFonts $R/data/media/0/WeRead/Fonts/KindleFonts 2>/dev/null
             chmod 777 $R/data/media/0/WeRead $R/data/media/0/WeRead/Fonts 2>/dev/null || true
-            mount --bind /mnt/base-us/fonts $R/data/media/0/KindleUserFonts 2>/dev/null && mount -o remount,ro,bind $R/data/media/0/KindleUserFonts 2>/dev/null || true
-            mount --bind /mnt/base-us/fonts $R/data/media/0/WeRead/Fonts/KindleFonts 2>/dev/null && mount -o remount,ro,bind $R/data/media/0/WeRead/Fonts/KindleFonts 2>/dev/null || true
+            mount --bind "$_kuf_dir" $R/data/media/0/KindleUserFonts 2>/dev/null && mount -o remount,ro,bind $R/data/media/0/KindleUserFonts 2>/dev/null || true
+            mount --bind "$_kuf_dir" $R/data/media/0/WeRead/Fonts/KindleFonts 2>/dev/null && mount -o remount,ro,bind $R/data/media/0/WeRead/Fonts/KindleFonts 2>/dev/null || true
             # KOReader 选“系统字体”时扫的是存储根目录的 fonts/（会进子目录），看不到上面的 KindleUserFonts（QQ 群 #104，KT6）：
             # 再只读挂一份到 fonts/Kindle。只挂子目录，不盖住用户自己放在 fonts/ 里的字体
-            mkdir -p $R/data/media/0/fonts/Kindle 2>/dev/null && mount --bind /mnt/base-us/fonts $R/data/media/0/fonts/Kindle 2>/dev/null && mount -o remount,ro,bind $R/data/media/0/fonts/Kindle 2>/dev/null || true
-            for _wf in $R/data/media/0/WeRead/Fonts/*; do
-                [ -L "$_wf" ] && rm -f "$_wf" 2>/dev/null || true
-                if [ -f "$_wf" ] && [ ! -s "$_wf" ] && ! grep -q " $_wf " /proc/mounts 2>/dev/null; then
-                    rm -f "$_wf" 2>/dev/null || true
-                fi
-            done
-            _wf_n=0
-            for _kf in /mnt/base-us/fonts/*; do
-                [ -f "$_kf" ] || continue
-                _kfn=${_kf##*/}
-                case "$_kfn" in
-                    *.ttf|*.TTF|*.otf|*.OTF|*.ttc|*.TTC)
-                        [ "$_wf_n" -ge 16 ] && break
-                        _wt="$R/data/media/0/WeRead/Fonts/$_kfn"
-                        [ -L "$_wt" ] && rm -f "$_wt" 2>/dev/null || true
-                        if [ -s "$_wt" ] && ! grep -q " $_wt " /proc/mounts 2>/dev/null; then
-                            continue
-                        fi
-                        : > "$_wt" 2>/dev/null || continue
-                        if mount --bind "$_kf" "$_wt" 2>/dev/null; then
-                            mount -o remount,ro,bind "$_wt" 2>/dev/null || true
-                            _wf_n=$((_wf_n + 1))
-                        else
-                            rm -f "$_wt" 2>/dev/null || true
-                        fi ;;
-                esac
-            done
+            mkdir -p $R/data/media/0/fonts/Kindle 2>/dev/null && mount --bind "$_kuf_dir" $R/data/media/0/fonts/Kindle 2>/dev/null && mount -o remount,ro,bind $R/data/media/0/fonts/Kindle 2>/dev/null || true
         fi
+        if [ "$_kuf_dir" = /mnt/base-us/fonts ] && [ -d /mnt/base-us/font ] && [ ! -L /mnt/base-us/font ]; then
+            mkdir -p $R/data/media/0/KindleUserFont $R/data/media/0/fonts/KindleFont 2>/dev/null
+            mount --bind /mnt/base-us/font $R/data/media/0/KindleUserFont 2>/dev/null && mount -o remount,ro,bind $R/data/media/0/KindleUserFont 2>/dev/null || true
+            mount --bind /mnt/base-us/font $R/data/media/0/fonts/KindleFont 2>/dev/null && mount -o remount,ro,bind $R/data/media/0/fonts/KindleFont 2>/dev/null || true
+        fi
+        weread_fonts_bind
         chmod 777 $R/data/media/0/Fonts 2>/dev/null
         # 共享根目录 Books 文件夹（原生 Kindle 与 VeraDroid 双向共用）：若用户在 Kindle 根目录建了 Books，绑定到 /sdcard/KindleBooks
-        if [ -d /mnt/base-us/Books ] && [ ! -L /mnt/base-us/Books ]; then
+        # 名字不分大小写（#700：用户分区是 ext4 的机型上建成 books 就认不出）：Books、books、BOOKS 里第一个真文件夹
+        _bk=
+        for _bk_n in Books books BOOKS; do
+            [ -d "${VD_US_ROOT:-/mnt/base-us}/$_bk_n" ] && [ ! -L "${VD_US_ROOT:-/mnt/base-us}/$_bk_n" ] && { _bk=${VD_US_ROOT:-/mnt/base-us}/$_bk_n; break; }
+        done
+        if [ -n "$_bk" ]; then
             mkdir -p $R/data/media/0/KindleBooks 2>/dev/null
-            mount --bind /mnt/base-us/Books $R/data/media/0/KindleBooks 2>/dev/null && chmod 777 /mnt/base-us/Books $R/data/media/0/KindleBooks 2>/dev/null || true
+            mount --bind "$_bk" $R/data/media/0/KindleBooks 2>/dev/null && chmod 777 "$_bk" $R/data/media/0/KindleBooks 2>/dev/null || true
         fi
         # 用户插件桥接（/mnt/base-us/veradroid/plugins/koreader -> /sdcard/koreader/plugins/）：
         # 只读绑到隐藏子目录 .vd-user 并在顶层建相对符号链接，保持 /sdcard/koreader/plugins 可写
@@ -1042,6 +1303,7 @@ run_in_ns() {
         sysbin_wrap_mount    # dex2oat / cmd 的包装（boot/*-wrap.sh）
         alarmfix_mount       # AlarmManager 的 timerfd（alarmfix_prepare 改好的副本）
         nocap_mount          # healthd 不带 CAP_BLOCK_SUSPEND / CAP_WAKE_ALARM（冻结时不挂唤醒源，待机能休眠）
+        epwfix_mount         # EventHub 不给输入设备加 EPOLLWAKEUP（epwfix_prepare 改好的副本）
         webview_mount        # 新网页内核（webview_prepare 选好的）
         # /sdcard -> /storage/self/primary -> /storage/emulated/0. vold/FUSE
         # replaces /storage/emulated and filters by sdcard_rw group; KOReader
@@ -1063,4 +1325,28 @@ run_in_ns() {
         cd $R && exec chroot $R /init --second-stage
     fi
     exec $VD/bin/pivot_init $R mnt /init --second-stage
+}
+# stop.sh --stale 的快速路径判断（以前在 stop.sh 里）：上一次退出得干干净净时返回 0。放在这里，veradroid.sh 冷启动时
+# 不用再起一个 sh 把 stop.sh 和它的 9 个库读一遍（单核老机型上约 1 秒）就能判断；不干净时照旧调 stop.sh --stale。
+# 完整停止以后 $W 里还留着的（完整流程不碰它们）见 STALE_KEEP；上一次完整停止记下的清单是 $W/stop.clean。
+STALE_KEEP="alarmfix lmk.state appprof.pkg auto-update.sh autoupdate.pid bat.logt bat.start boot.retry bw.released compile.dexmb.* compile.last compile.out docs.before docs.missing gestures idle.net inject input.log input-taps.txt memfg.cur poem shutw.log splash.cells splash.last splash.t0 splash.txt stop-shutdown.sh tz.android uiderr.lines"
+stale_clean() {
+    sc_p=$(cat "${VD_STOP_PIDF:-/tmp/veradroid-stop.pid}" 2>/dev/null); [ -n "$sc_p" ] && kill -0 "$sc_p" 2>/dev/null && return 1
+    # 上一次完整退出时 $W 里还留着的文件（stop.clean，本脚本最后记下）：完整停止都不收拾它们，--stale 的完整流程也一样不会去碰，
+    # 照样算干净。以前只认上面那张手写的表：表跟不上新加的状态文件（aot-index.json、cmd.tok、compile.hold、hosts、psy……），
+    # 512 MB 机型（返回 Kindle = 完全退出）几乎每次冷启动都走完整的 --stale（再加载 9 个库、卸下又挂上系统盘、e2fsck），
+    # PW5 真机诊断包 89 次冷启动里只有 10 次走了快速路径（perf/resume）。
+    sc_list=; [ -f $W/stop.clean ] && sc_list=" $(tr '\n' ' ' < $W/stop.clean) "
+    for sc_f in $(ls -A $W 2>/dev/null); do
+        for sc_k in starting stop.clean $STALE_KEEP; do case "$sc_f" in $sc_k) continue 2 ;; esac; done
+        case "$sc_list" in *" $sc_f "*) continue ;; esac
+        return 1
+    done
+    awk -v r="$R" -v s="$SYS/" '$2 == r || index($2, r "/") == 1 || index($2, s) == 1 { f = 1 } END { exit f }' "${VD_MOUNTS:-/proc/mounts}" || return 1
+    [ -d $FZ ] && return 1
+    [ -e "${VD_ADBKEYS:-$SYS/data/misc/adb/adb_keys}" ] && return 1
+    [ -z "$(pgrep -f "^unshare -m -u -i -n -p -f -- sh .*--in-ns" 2>/dev/null)" ] || return 1
+    [ -z "$(pgrep -f "^[^ ]*slirp4netns .*--api-socket $W/slirp.sock" 2>/dev/null)" ] || return 1
+    if hostns; then [ -z "$(chroot_pids)" ] || return 1; fi
+    return 0
 }

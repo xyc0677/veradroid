@@ -44,6 +44,109 @@ saver_today_draw() {
     t "screensaver: today card could not be drawn"
     return 1
 }
+# #536：vdminipanel 找不到封面时的安全兜底（针对微信读书手机导入书 CB_*、无扩展名/.0 缓存、book_cover 目录或同书混合 WebP/JPEG 缓存）。
+saver_cover_extract_bookid() {   # $1 = vdminipanel 输出，$2 = root1，$3 = root2 -> stdout bookid
+    _sce_id=$(printf '%s\n' "$1" | sed -n 's/.*bookid=\([A-Za-z0-9_.-][A-Za-z0-9_.-]*\).*/\1/p' | head -1)
+    if [ -n "$_sce_id" ] && [ "$_sce_id" != "(none)" ] && [ "$_sce_id" != "none" ]; then
+        printf '%s\n' "$_sce_id"; return 0
+    fi
+    for _sce_r in "$2" "$3"; do
+        [ -n "$_sce_r" ] && [ -d "$_sce_r" ] || continue
+        for _sce_d in \
+            "$_sce_r/data/data/com.tencent.weread.eink/shared_prefs" \
+            "$_sce_r/data/user/0/com.tencent.weread.eink/shared_prefs" \
+            "$_sce_r/data/data/com.tencent.weread/shared_prefs" \
+            "$_sce_r/data/user/0/com.tencent.weread/shared_prefs"; do
+            [ -d "$_sce_d" ] || continue
+            for _sce_f in "$_sce_d"/*.xml; do
+                [ -f "$_sce_f" ] && [ ! -L "$_sce_f" ] || continue
+                _sce_id=$(sed -n 's/.*name="\(Reading_book_id\|Last_Read_Book\|currentReadingBookId\|lastReadBookId\|readingBookId\|last_read_book_id\|curReadingBookId\)"[^>]*>\([A-Za-z0-9_.-][A-Za-z0-9_.-]*\)<.*/\2/p' "$_sce_f" 2>/dev/null | head -1)
+                if [ -n "$_sce_id" ]; then printf '%s\n' "$_sce_id"; return 0; fi
+            done
+        done
+    done
+    return 1
+}
+saver_cover_fallback() {   # $1 = root1，$2 = root2，$3 = vdminipanel 输出
+    _scf_r1=$1; _scf_r2=$2; _scf_out=$3
+    _scf_best=; _scf_best_sz=0; _scf_webp=0
+    # 1. 扩展 standby 路径（含无扩展名/大小写目录）
+    for _scf_r in "$_scf_r1" "$_scf_r2"; do
+        [ -n "$_scf_r" ] && [ -d "$_scf_r" ] || continue
+        for _scf_f in \
+            "$_scf_r"/data/misc/standby*.png \
+            "$_scf_r"/data/media/0/Android/data/com.tencent.weread.eink/files/standby* \
+            "$_scf_r"/data/media/0/Android/data/com.tencent.weread.eink/files/Standby/* \
+            "$_scf_r"/data/media/0/WeRead/standby* \
+            "$_scf_r"/data/data/com.tencent.weread.eink/files/standby*; do
+            [ -f "$_scf_f" ] && [ ! -L "$_scf_f" ] || continue
+            _scf_sz=$(wc -c < "$_scf_f" 2>/dev/null | tr -d ' ')
+            [ "${_scf_sz:-0}" -ge 2048 ] && [ "${_scf_sz:-0}" -le "${SAVER_MAX1:-33554432}" ] 2>/dev/null || continue
+            saver_kind "$_scf_f"
+            case "$skind" in
+                png|jpeg|gif|bmp)
+                    saver_complete "$_scf_f" || continue
+                    if saver_draw "$_scf_f" "$_scf_f" 0; then
+                        t "screensaver: book cover fallback standby ($_scf_f, $skind)"
+                        return 0
+                    fi ;;
+            esac
+        done
+    done
+    # 2. 按当前 bookid（含手机导入书 CB_* 与去前缀裸 ID）在缓存目录中按魔数查找（不限扩展名）
+    _scf_id=$(saver_cover_extract_bookid "$_scf_out" "$_scf_r1" "$_scf_r2")
+    [ -n "$_scf_id" ] || return 1
+    _scf_bare=
+    case "$_scf_id" in CB_*) _scf_bare=${_scf_id#CB_} ;; esac
+    [ "${#_scf_bare}" -ge 6 ] || _scf_bare=
+    for _scf_r in "$_scf_r1" "$_scf_r2"; do
+        [ -n "$_scf_r" ] && [ -d "$_scf_r" ] || continue
+        for _scf_rel in \
+            data/data/com.tencent.weread.eink/cache/dataImage \
+            data/data/com.tencent.weread.eink/cache/resourceImage \
+            data/data/com.tencent.weread.eink/cache/image_manager_disk_cache \
+            data/data/com.tencent.weread.eink/cache/WR_DISK_CACHE \
+            data/data/com.tencent.weread.eink/cache/book_cover \
+            data/data/com.tencent.weread.eink/cache/cover \
+            data/data/com.tencent.weread.eink/files/book_cover \
+            data/data/com.tencent.weread.eink/files/cover \
+            data/media/0/Android/data/com.tencent.weread.eink/cache/dataImage \
+            data/media/0/Android/data/com.tencent.weread.eink/cache/resourceImage \
+            data/media/0/Android/data/com.tencent.weread.eink/cache/image_manager_disk_cache \
+            data/media/0/Android/data/com.tencent.weread.eink/cache/WR_DISK_CACHE \
+            data/media/0/Android/data/com.tencent.weread.eink/cache/book_cover \
+            data/media/0/Android/data/com.tencent.weread.eink/cache/cover \
+            data/media/0/Android/data/com.tencent.weread.eink/files/book_cover \
+            data/media/0/Android/data/com.tencent.weread.eink/files/cover \
+            data/data/com.tencent.weread/cache/dataImage \
+            data/data/com.tencent.weread/cache/resourceImage \
+            data/data/com.tencent.weread/cache/image_manager_disk_cache \
+            data/data/com.tencent.weread/cache/WR_DISK_CACHE; do
+            _scf_d="$_scf_r/$_scf_rel"
+            [ -d "$_scf_d" ] || continue
+            for _scf_f in "$_scf_d"/*"$_scf_id"* ${_scf_bare:+"$_scf_d"/*"$_scf_bare"*}; do
+                [ -f "$_scf_f" ] && [ ! -L "$_scf_f" ] || continue
+                _scf_sz=$(wc -c < "$_scf_f" 2>/dev/null | tr -d ' ')
+                [ "${_scf_sz:-0}" -ge 2048 ] && [ "${_scf_sz:-0}" -le "${SAVER_MAX1:-33554432}" ] 2>/dev/null || continue
+                saver_kind "$_scf_f"
+                case "$skind" in
+                    png|jpeg|gif|bmp)
+                        saver_complete "$_scf_f" || continue
+                        if [ "$_scf_sz" -gt "$_scf_best_sz" ] 2>/dev/null; then
+                            _scf_best="$_scf_f"; _scf_best_sz="$_scf_sz"
+                        fi ;;
+                    webp) _scf_webp=$((_scf_webp + 1)) ;;
+                esac
+            done
+        done
+    done
+    if [ -n "$_scf_best" ] && saver_draw "$_scf_best" "$_scf_best" 0; then
+        t "screensaver: book cover fallback ($_scf_best, bookid=$_scf_id, ${_scf_best_sz}B)"
+        return 0
+    fi
+    [ "$_scf_webp" -gt 0 ] && t "screensaver: book cover fallback saw $_scf_webp webp-only file(s) for bookid=$_scf_id"
+    return 1
+}
 saver_cover_draw() {
     [ -x "$VD/bin/vdminipanel" ] || { t "screensaver: book cover skipped (bin/vdminipanel missing)"; return 1; }
     scr=$SYS; scp=$(cat "$W/pid" 2>/dev/null)
@@ -55,6 +158,7 @@ saver_cover_draw() {
         scout=$("$VD/bin/vdminipanel" cover --root "$scr" --fallback-root "$SYS" --fb 2>&1) || scrc=$?
     fi
     if [ "$scrc" = 0 ]; then t "screensaver: book cover ($scout)"; return 0; fi
+    saver_cover_fallback "$scr" "$SYS" "$scout" && return 0
     t "screensaver: book cover not found (rc=$scrc $scout), using the usual pictures"
     return 1
 }
@@ -103,7 +207,7 @@ saver_cached() {   # 桌面转好的灰度 PNG：有、不是链接、.src 和�
 }
 saver_complete() { # 没传完 / 截断的 JPEG、PNG（fbink 照样画出半张，剩下黑的灰的）：最后 4 KB 里要有 FF D9 / IEND（桌面 SaverFormat.complete 同一规则）
     case "$skind" in
-    jpeg) tail -c 4096 "$1" 2>/dev/null | od -An -v -tx1 2>/dev/null | tr '\n' ' ' | tr -s ' ' | grep -q 'ff d9' ;;
+    jpeg) tail -c 4096 "$1" 2>/dev/null | od -An -v -tx1 2>/dev/null | tr '\n' ' ' 2>/dev/null | tr -s ' ' 2>/dev/null | grep -q 'ff d9' ;;
     png) tail -c 4096 "$1" 2>/dev/null | grep -q IEND ;;
     *) return 0 ;;
     esac
@@ -114,7 +218,7 @@ saver_resolve() {  # 进屏保时这张图真正要画的文件（设 sdraw；�
     saver_kind "$1"
     case "$skind" in
     png|jpeg|gif|bmp)
-        if [ "$(wc -c < "$1" | tr -d ' ')" -gt $SAVER_MAX1 ]; then t "screensaver: skipped $1 (bigger than 32 MB: too slow to decode while going to sleep)"
+        if [ "$(stat -Lc %s "$1" 2>/dev/null || wc -c < "$1" | tr -d ' ')" -gt $SAVER_MAX1 ]; then t "screensaver: skipped $1 (bigger than 32 MB: too slow to decode while going to sleep)"
         elif saver_complete "$1"; then sdraw=$1; else t "screensaver: skipped $1 ($skind file is cut short)"; fi ;;
     '') t "screensaver: skipped $1 (not an image this Kindle can show)" ;;
     webp) t "screensaver: skipped $1 (webp: open 设置 → 屏保 once so the launcher converts it)" ;;
@@ -139,7 +243,7 @@ saver_cmd() {
             [ -f "$f" ] && [ ! -L "$f" ] || continue
             saver_is_img "$f" || continue
             case "${f##*/}" in default.png|default.PNG) continue ;; esac
-            sz=$(wc -c < "$f" | tr -d ' ')
+            sz=$(stat -Lc %s "$f" 2>/dev/null || wc -c < "$f" | tr -d ' ')
             if [ $n -ge 200 ]; then
                 printf '%s\t%s\tcount\n' "${f##*/}" "$sz" >> $X/saver.tmp/.skipped; continue
             fi

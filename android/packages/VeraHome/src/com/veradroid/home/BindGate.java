@@ -202,7 +202,8 @@ final class BindGate {
             .title("绑定账号后下载")
             .view(box)
             .negative("暂不绑定", new Runnable() {
-                @Override public void run() { alive.set(false); }
+                // 以前点了就直接关掉，什么都不说（实测 12-22）：告诉用户接下来还能怎么办
+                @Override public void run() { alive.set(false); VeraToast.show(a, "没有绑定账号，暂时不能在设备上下载；也可以到官网下载离线包安装"); }
             })
             .positive("使用绑定码绑定", true, new Runnable() {
                 @Override public void run() {
@@ -317,6 +318,7 @@ final class BindGate {
                                     alive.set(false);
                                     if (!boundGate.compareAndSet(true, false)) return;
                                     Token.put(a, tok);
+                                    if (uname.length() > 0) Token.setBoundUser(a, uname);
                                     ui.post(new Runnable() { @Override public void run() {
                                         if (gone(a)) return;
                                         if (dlgRef[0] != null) try { dlgRef[0].dismiss(); } catch (Throwable ignored) { }

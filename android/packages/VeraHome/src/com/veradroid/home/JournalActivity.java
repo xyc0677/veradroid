@@ -33,12 +33,13 @@ import java.util.List;
  * Intent extra "ticket"=N：直接打开第 N 张票（阅读器读完时的“看看读书票”）。
  */
 public class JournalActivity extends Activity {
-    private static final int T_OVERVIEW = 0, T_CAL = 1, T_BADGE = 2, T_TICKET = 3;
-    private static final String[] TABS = { "概览", "日历", "成就", "读书票" };
+    private static final int T_OVERVIEW = 0, T_CAL = 1, T_BADGE = 2, T_TICKET = 3, T_BOOKS = 4;
+    private static final String[] TABS = { "概览", "日历", "成就", "读书票", "按书" };   // R30：按书放最后，tab=0..3 的老入口不变
 
     private int tab = T_OVERVIEW, pageNo = 0, pageCount = 1;
     private int monthOffset = 0;          // 日历：0 = 本月，-1 = 上个月…
     private int openTicket = 0;           // >0：读书票栏里放大显示这一张
+    private Journal.Ticket progressT;     // 截至今天的阅读小票（R61 / #459，书库长按 / 阅读器菜单打开），null = 没有
     private LinearLayout tabRow;
     private PagedBox body;
     private TextView pager;
@@ -81,6 +82,7 @@ public class JournalActivity extends Activity {
         actions.setGravity(Gravity.CENTER_VERTICAL);
         actions.addView(Ui.button(this, "返回", 16, false, new View.OnClickListener() {
             @Override public void onClick(View v) {
+                if (progressT != null) { finish(); return; }   // 从书库 / 阅读器直接来看小票的：返回就回去
                 if (tab == T_TICKET && (openTicket > 0 || artKind >= 0)) { openTicket = 0; artKind = -1; render(); } else finish();
             }
         }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
@@ -112,11 +114,38 @@ public class JournalActivity extends Activity {
     /** 启动参数：tab=0..3 分栏；ticket=N 打开第 N 张读完票；art=1 今日日票、art=2 本周周票。 */
     private void readIntent(android.content.Intent it) {
         openTicket = it.getIntExtra("ticket", 0);
-        tab = Math.max(0, Math.min(T_TICKET, it.getIntExtra("tab", T_OVERVIEW)));
+        tab = Math.max(0, Math.min(T_BOOKS, it.getIntExtra("tab", T_OVERVIEW)));
         int art = it.getIntExtra("art", 0);
         artKind = art == 1 ? TicketArt.K_DAY : art == 2 ? TicketArt.K_WEEK : -1;
-        if (openTicket > 0 || artKind >= 0) tab = T_TICKET;
+        progressT = null;
+        String pp = it.getStringExtra("progress_path");
+        if (pp != null && pp.length() > 0)
+            progressT = Journal.progressTicket(this, pp, it.getStringExtra("progress_title"), it.getStringExtra("progress_author"), it.getIntExtra("progress_pct", -1));
+        if (it.getBooleanExtra("weread_ticket", false)) progressT = WeRead.ticket(this);
+        if (openTicket > 0 || artKind >= 0 || progressT != null) tab = T_TICKET;
         pageNo = 0;
+    }
+
+    /**
+     * 书库长按 / 阅读器菜单的“生成阅读小票（截至今天）”（R61 / #459）：没有阅读记录就提示，不出空票；
+     * 有就打开票夹里的整张票（下面照旧是“设为屏保 / 存成图片”）。libPct：书库里的百分比，没有给 -1。
+     */
+    static void openProgress(Context c, String path, String title, String author, int libPct) {
+        if (path == null || path.length() == 0 || Journal.progressTicket(c, path, title, author, libPct) == null) {
+            VeraToast.show(c, "这本书还没有阅读记录，读一会儿再来生成小票");
+            return;
+        }
+        android.content.Intent it = new android.content.Intent(c, JournalActivity.class).putExtra("progress_path", path)
+            .putExtra("progress_title", title == null ? "" : title).putExtra("progress_author", author == null ? "" : author)
+            .putExtra("progress_pct", libPct);
+        if (!(c instanceof Activity)) it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+        c.startActivity(it);
+    }
+
+    /** 微信读书在读那本的小票（#717）：首页卡片点封面、长按菜单里进。 */
+    static void openWeRead(Context c) {
+        if (WeRead.ticket(c) == null) { VeraToast.show(c, "还没取到在读的书，先点卡片上的刷新"); return; }
+        c.startActivity(new android.content.Intent(c, JournalActivity.class).putExtra("weread_ticket", true));
     }
 
     @Override protected void onNewIntent(android.content.Intent it) {
@@ -135,8 +164,8 @@ public class JournalActivity extends Activity {
     }
 
     private void setTab(int t) {
-        if (t == tab && openTicket == 0 && artKind < 0) return;
-        tab = t; pageNo = 0; openTicket = 0; artKind = -1; monthOffset = 0;
+        if (t == tab && openTicket == 0 && artKind < 0 && progressT == null) return;
+        tab = t; pageNo = 0; openTicket = 0; artKind = -1; monthOffset = 0; progressT = null;
         render();
     }
 
@@ -166,12 +195,13 @@ public class JournalActivity extends Activity {
             case T_OVERVIEW: overview(); break;
             case T_CAL: calendar(); break;
             case T_BADGE: badges(); break;
+            case T_BOOKS: books(); break;
             default: tickets(); break;
         }
-        if (tab == T_CAL) pager.setText(L.t(monthOffset == 0 ? "本月" : (-monthOffset) + " 月前"));
+        if (tab == T_CAL) pager.setText(L.t(monthOffset == 0 ? "本月" : monthOffset == -1 ? "上个月" : (-monthOffset) + " 月前"));
         else pager.setText(pageCount > 1 ? (pageNo + 1) + " / " + pageCount : "");
         if (bpager != null) {
-            if (tab == T_CAL) bpager.label(monthOffset == 0 ? "本月" : (-monthOffset) + " 月前", monthOffset < 0, true);   // ‹ 往本月走、› 往前翻
+            if (tab == T_CAL) bpager.label(monthOffset == 0 ? "本月" : monthOffset == -1 ? "上个月" : (-monthOffset) + " 月前", monthOffset < 0, true);   // ‹ 往本月走、› 往前翻
             else bpager.set(pageNo + 1, Math.max(1, pageCount));
         }
     }
@@ -180,21 +210,32 @@ public class JournalActivity extends Activity {
 
     private void overview() {
         int streak = Journal.streak(this), best = Journal.bestStreak(this);
+        // #565：整页放进 FitColumn，大字号 + 行距大的系统字体一页装不下时整页按比例缩小文字（以前下面几行被翻页条压住 / 切掉）
+        FitColumn col = new FitColumn(this);
+        body.addView(col, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         LinearLayout big = new LinearLayout(this);
         big.setOrientation(LinearLayout.HORIZONTAL);
+        // 第三十四轮：第一排补上“今天（分钟）”，两排都是三个，不再上二下三
+        big.addView(stat(String.valueOf(Journal.minutes(this, Journal.today())), "今天（分钟）"), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         big.addView(stat(String.valueOf(streak), "连续阅读（天）"), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         big.addView(stat(String.valueOf(best), "最长连续（天）"), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        body.addView(big);
+        col.addView(big);
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
         row2.setPadding(0, dp(14), 0, 0);
         row2.addView(stat(String.valueOf(Journal.totalMs(this) / 3600000L), "累计（小时）"), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         row2.addView(stat(String.valueOf(Journal.finishedCount(this)), "读完（本）"), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         row2.addView(stat(Journal.unlockedCount(this) + "/" + Journal.badgeTotal(), "成就"), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        body.addView(row2);
+        col.addView(row2);
 
-        body.addView(Blocks.sectionTitle(this, "最近 7 天", 20));
-        body.addView(new WeekBars(this), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(150)));
+        col.addView(Blocks.sectionTitle(this, "最近 7 天", 20));
+        col.addFlex(new WeekBars(this), dp(150));
+        // 批 B：阅读统计（周 / 月 / 年图表、目标、年度报告、导出、导入 KOReader）
+        int goal = ReadStore.goalDay(this);
+        String sh = goal > 0 ? L.f("每日目标 {0} 分钟", goal) : L.t("图表 · 目标 · 年报");
+        LinearLayout statsRow = Blocks.navRow(this, "阅读统计", sh, new View.OnClickListener() {
+            @Override public void onClick(View v) { ReadStatsActivity.open(JournalActivity.this, null); } });
+        col.addView(statsRow, Blocks.gap(this, 8));
 
         int today = Journal.minutes(this, Journal.today());
         String tip;
@@ -203,7 +244,7 @@ public class JournalActivity extends Activity {
         else tip = "每天读满 " + Journal.MIN_DAY_MIN + " 分钟算一天。内置阅读器和微信读书等阅读应用的时间都算。";
         TextView t = Ui.text(this, tip, 16, false);
         t.setPadding(0, dp(14), 0, 0);
-        body.addView(t);
+        col.addView(t);
         final boolean auto = Journal.autoSaver(this);
         // 开关一律用开关控件（以前是一个写着“：开 / ：关”的长按钮）
         LinearLayout sr = new LinearLayout(this);
@@ -221,7 +262,7 @@ public class JournalActivity extends Activity {
         }));
         LinearLayout.LayoutParams svl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         svl.topMargin = dp(16);
-        body.addView(sr, svl);
+        col.addView(sr, svl);
         int nd = Journal.p(this).getInt("o.devices", 0);
         String syncLine = Stats.syncEnabled(this)
             ? (nd > 1 ? "已和同一账号的 " + (nd - 1) + " 台设备互通：成就、读书票、日历都是合起来的。网页 veradroid.wenjin.jp › 个人中心 › 阅读档案 也能看。" : "多设备互通已开：同一账号的其它 Kindle 同步后会合在一起，网页“阅读档案”也能看。")
@@ -230,11 +271,11 @@ public class JournalActivity extends Activity {
         TextView syn = Ui.text(this, syncLine, 14, false);
         syn.setTextColor(Color.BLACK);
         syn.setPadding(0, dp(10), 0, 0);
-        body.addView(syn);
+        col.addView(syn);
         TextView note = Ui.text(this, "读完一本书（读到最后一页，或在书库里标为已读）会得到一张读书票。", 14, false);
         note.setTextColor(Color.BLACK);
         note.setPadding(0, dp(8), 0, 0);
-        body.addView(note);
+        col.addView(note);
     }
 
     private View stat(String value, String label) {
@@ -244,6 +285,7 @@ public class JournalActivity extends Activity {
         boolean blk = Blocks.on(this);
         TextView v = Ui.text(this, value, blk ? 44 : 40, !blk);
         v.setGravity(Gravity.CENTER);
+        v.setSingleLine(true);   // #565：宽字体下数字放不下时由 FitColumn 整页缩小，不折行、不切掉
         if (blk) Fonts.title(v);   // 第十七轮：数字用宋体 / Bookerly 常规（和首页“今日阅读”、存储页的大数字一致；Bookerly 的数字本来就是低反差的，看着像黑体，第二十轮查过是对的）
         TextView l = Ui.text(this, label, 14, false);
         l.setTextColor(Color.BLACK);
@@ -376,6 +418,102 @@ public class JournalActivity extends Activity {
         }
     }
 
+    // ------------------------------------------------------------------ 按书（R30 / #407）
+
+    static final int BOOK_ROWS = 7;   // 一页几本（不滚动，左右划 / 底部翻页）
+
+    /** 每本本地书一行：书名；累计时间 · 进度 · 最后阅读。最近读的在前。点一下看详情，长按删除这本书的阅读记录。 */
+    private void books() {
+        final List<BookLog.Entry> all = Journal.bookLog(this);
+        if (all.isEmpty()) {
+            TextView t = Ui.text(this, "还没有本地书的阅读记录。用内置阅读器读书后，这里会按书列出阅读时间、进度和最后阅读的时间。", 16, false);
+            t.setPadding(0, dp(12), 0, 0);
+            body.addView(t);
+            return;
+        }
+        pageCount = Math.max(1, (all.size() + BOOK_ROWS - 1) / BOOK_ROWS);
+        pageNo = Math.min(pageNo, pageCount - 1);
+        TextView head = Ui.text(this, L.f("共 {0} 本，最近读的在前。长按一本可以删除它的阅读记录。", all.size()), 14, false);
+        head.setPadding(0, 0, 0, dp(6));
+        body.addView(head);
+        for (int r = 0; r < BOOK_ROWS; r++) {
+            int i = pageNo * BOOK_ROWS + r;
+            View row = i < all.size() ? bookRow(all.get(i)) : new View(this);
+            body.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+            if (i < all.size()) body.addView(Blocks.hair(this));
+        }
+    }
+
+    static String bookLine(BookLog.Entry e) {
+        String dur = e.ms >= 60000L ? L.t(Journal.fmtDur(e.ms)) : L.t("不到 1 分钟");
+        String pct = e.percent >= 100 ? L.t("已读完") : e.percent >= 0 ? L.f("进度 {0}%", e.percent) : L.t("进度未知");
+        return L.f("累计 {0} · {1} · 最后 {2}", dur, pct, lastText(e));
+    }
+
+    static String lastText(BookLog.Entry e) {
+        if (e.lastAt > 0) return new java.text.SimpleDateFormat("yyyy.MM.dd HH:mm", java.util.Locale.US).format(new java.util.Date(e.lastAt));
+        return e.last.length() > 0 ? Journal.fmtDate(e.last) : "—";
+    }
+
+    private View bookRow(final BookLog.Entry e) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        box.setPadding(0, dp(4), 0, dp(4));
+        TextView t = Ui.text(this, "", 17, true);
+        t.setText("《" + e.title + "》");   // 书名不翻译
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        box.addView(t);
+        TextView l = Ui.text(this, "", 14, false);
+        l.setText(bookLine(e));
+        l.setSingleLine(true);
+        l.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        box.addView(l);
+        box.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { bookDetail(e); } });
+        box.setOnLongClickListener(new View.OnLongClickListener() { @Override public boolean onLongClick(View v) { confirmForget(e); return true; } });
+        return box;
+    }
+
+    /** 点一本书：按书统计页（每日柱状、累计曲线、速度、预计读完；ReadStatsActivity）。 */
+    private void bookDetail(final BookLog.Entry e) {
+        ReadStatsActivity.open(this, e.key);
+    }
+
+    /**
+     * 删书确认框里的“同时删除阅读记录”开关（R30 / #407），默认关 = 记录留着。on[0] 跟着开关变。
+     * 删书的人看得到这本书在阅读档案里的记录；不删的话以后还能在“按书”里长按单独删。
+     */
+    static View forgetToggle(Context c, final boolean[] on) {
+        on[0] = false;
+        LinearLayout r = new LinearLayout(c);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(0, dp(c, 12), 0, 0);
+        LinearLayout col = new LinearLayout(c);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.addView(Ui.text(c, "同时删除阅读记录", 16, true));
+        col.addView(Ui.text(c, "阅读档案里这本书的累计时间、进度和日期。默认保留。", 13, false));
+        r.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        r.addView(Ui.switchView(c, false, new Icons.Toggle.Listener() { @Override public void onToggle(boolean v) { on[0] = v; } }));
+        return r;
+    }
+
+    private static int dp(Context c, int v) { return (int) (v * c.getResources().getDisplayMetrics().density + 0.5f); }
+
+    /** 确认框：“取消”是右边实心的主按钮，删除放左边空心（和 #406 一样，顺手点右下角不会删）。 */
+    private void confirmForget(final BookLog.Entry e) {
+        new VeraDialog.Builder(this).title(L.f("删除《{0}》的阅读记录？", e.title))
+            .message("这本书的累计阅读时间、进度和阅读日期会从阅读档案里删掉，删了不能恢复。\n\n不动：书本身、阅读位置和书签、划线笔记、每天的阅读时长（日历、连续天数）、成就和读书票。")
+            .negative("删除记录", new Runnable() { @Override public void run() {
+                java.util.List<String> k = new java.util.ArrayList<String>();
+                k.add(e.key);
+                Journal.forgetBooks(JournalActivity.this, k);
+                VeraToast.show(JournalActivity.this, "已删除这本书的阅读记录");
+                render();
+            } })
+            .positive("取消", null).show();
+    }
+
     // ------------------------------------------------------------------ 成就
 
     private void badges() {
@@ -475,6 +613,7 @@ public class JournalActivity extends Activity {
 
     private void tickets() {
         final List<Journal.Ticket> all = Journal.tickets(this);
+        if (progressT != null) { artDetail(TicketArt.K_FINISH, progressT); return; }
         if (artKind == TicketArt.K_DAY || artKind == TicketArt.K_WEEK) { artDetail(artKind, null); return; }
         if (openTicket > 0) {
             for (Journal.Ticket t : all) if (t.no == openTicket) { artDetail(TicketArt.K_FINISH, t); return; }
@@ -554,7 +693,8 @@ public class JournalActivity extends Activity {
                 Bitmap bm = TicketArt.render(app, kind, t, w, h);
                 File dir = new File(saver ? "/data/media/0/Screensaver" : "/data/media/0/VeraDroid/tickets");
                 dir.mkdirs();
-                String name = kind == TicketArt.K_FINISH ? "读完票-" + String.format(java.util.Locale.US, "%04d", t.no)
+                String name = kind == TicketArt.K_FINISH && t.progress ? "阅读小票-" + safeName(t.title) + "-" + Journal.today()   // 同一本书同一天覆盖
+                    : kind == TicketArt.K_FINISH ? "读完票-" + String.format(java.util.Locale.US, "%04d", t.no)
                     : kind == TicketArt.K_DAY ? "阅读日票-" + Journal.today() : "阅读周票-" + TicketArt.weekData(app).no;
                 if (saver && kind != TicketArt.K_FINISH) {   // 屏保里只留一张最新的日票 / 周票
                     String pfx = kind == TicketArt.K_DAY ? "阅读日票-" : "阅读周票-";
@@ -576,6 +716,13 @@ public class JournalActivity extends Activity {
         } }).start();
     }
 
+    /** 文件名里不能有的字符换掉，太长截短。 */
+    static String safeName(String s) {
+        String r = (s == null ? "" : s).replaceAll("[\\\\/:*?\"<>|\\s]+", "_");
+        if (r.length() > 40) r = r.substring(0, 40);
+        return r.length() == 0 ? "book" : r;
+    }
+
     /** 整张票（TicketArt）。读完票：点星星打分。 */
     private class ArtView extends View {
         final int kind; final Journal.Ticket t;
@@ -592,7 +739,7 @@ public class JournalActivity extends Activity {
                 asked = true;
                 final Context app = getContext().getApplicationContext();
                 final String p = kind == TicketArt.K_FINISH ? t.path : day != null ? day.path : "";
-                if (p != null && p.length() > 0) new Thread(new Runnable() { @Override public void run() {
+                if (t != null && t.weread || p != null && p.length() > 0) new Thread(new Runnable() { @Override public void run() {
                     final Bitmap bm = kind == TicketArt.K_FINISH ? Journal.ticketCover(app, t, 330, 495) : Journal.coverFor(app, p, 330, 495);
                     if (bm != null) post(new Runnable() { @Override public void run() {
                         cover = bm; if (day != null) day.cover = bm; invalidate();
@@ -606,7 +753,7 @@ public class JournalActivity extends Activity {
             else TicketArt.drawWeek(cv, area(), week);
         }
         @Override public boolean onTouchEvent(android.view.MotionEvent e) {
-            if (kind != TicketArt.K_FINISH || e.getAction() != android.view.MotionEvent.ACTION_UP) return true;
+            if (kind != TicketArt.K_FINISH || t.progress || e.getAction() != android.view.MotionEvent.ACTION_UP) return true;
             if (t.device.length() > 0) { VeraToast.show(getContext(), "这张票是在「" + t.device + "」上读完的，评分请在那台设备上改"); return true; }
             float s = Math.min(getWidth() / TicketArt.VW, getHeight() / TicketArt.VH);
             float ox = (getWidth() - TicketArt.VW * s) / 2f, oy = (getHeight() - TicketArt.VH * s) / 2f;
@@ -643,8 +790,12 @@ public class JournalActivity extends Activity {
 
     private int dp(int v) { return Ui.dp(this, v); }
 
+    private boolean resumedOnce;
+
     @Override protected void onResume() {
         super.onResume();
+        if (resumedOnce && tab == T_BOOKS) render();   // 按书统计页里删了记录，回来时列表跟着变
+        resumedOnce = true;
         StatusBarService.suppress(this, StatusBarService.hideOnSubPage(this));
         StatusBarService.refresh(this);
     }

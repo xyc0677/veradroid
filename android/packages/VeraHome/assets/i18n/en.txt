@@ -142,11 +142,11 @@
  个后台进程释放缓存	 background processes to release cache
  个在后台	 in background
  个字体	 fonts
- 个已安装的应用有新版本：点进去选“更新到这个版本”	 installed apps have updates. Open one and choose “Update to this version”
+ 个已安装的应用有新版本：点进去选“更新到这个版本”	 installed apps with updates. Open one and choose “Update to this version”
  个已安装的阅读应用（浏览器默认不算）	 installed reading apps (browsers excluded by default)
  个应用	 apps
  个应用待优化（充电时自动进行）	 apps waiting to be optimized (runs automatically while charging)
- 个应用有新版本	 apps have updates
+ 个应用有新版本	 app updates available
  个应用正在运行前台服务，未强制关闭	 apps are running foreground services and weren't force-closed
  个应用要优化	 remaining
  个应用（	 apps (
@@ -184,6 +184,7 @@
  分钟前	 min ago
  分钟后再试	 min, then try again
  分钟后自动关闭	 min until it turns off automatically
+ 分钟底下一条黑带，满一小时整格涂黑；左右划动换月份。	 minutes; a fully black square means an hour or more. Swipe left or right to change months.
  分钟没有新的进度：可能已经中断。可以过一会儿再试一次，日志在 Kindle 的 veradroid/logs/install.log（老版本在根目录的 veradroid-install.log）。	 minutes; it may have stopped. Try again in a while. The log is at veradroid/logs/install.log on the Kindle (older versions: veradroid-install.log in the root folder).
  分钟用完了，明天再来。	 min of play time is used up. Come back tomorrow.
  分钟算一天。内置阅读器和微信读书等阅读应用的时间都算。	 min counts as a day. Time in the built-in reader and in reading apps like WeChat Read all counts.
@@ -283,19 +284,26 @@
 /图片	/Pictures
 /笔记/书签	/Notes/Bookmarks
 0 个	0
+0.1 秒	0.1 s
+0.15 秒	0.15 s
+0.25 秒	0.25 s
 0.3 秒	0.3 s
 0.35 行	0.35 lines
 0.5 秒	0.5 s
+0.5 秒后	After 0.5 s
+0.6 秒	0.6 s
 0.75 行	0.75 lines
 0.8 秒	0.8 s
 1  手机连上和 Kindle 同一个 Wi-Fi\n2  扫码，或在浏览器输入上面的地址\n3  输入 PIN，就能传书、装应用	1  Connect your phone to the same Wi-Fi as the Kindle\n2  Scan the code, or enter the address above in a browser\n3  Enter the PIN to send books and install apps
 1 个	1
 1 字	1 char
 1 小时	1 hour
+1 秒后	After 1 s
 1. 随时可在本页关闭恢复原生开机\n	1. Turn this off on this page anytime to restore normal boot\n
 1.0 柔和	1.0 Soft
 1.2 秒	1.2 s
 1.3 标准	1.3 Standard
+1.5 秒后	After 1.5 s
 1.5 行	1.5 lines
 1.6 较黑	1.6 Darker
 1.9 很黑	1.9 Very dark
@@ -305,14 +313,14 @@
 100 页	100 pages
 12 / 24 小时制	12 / 24-hour clock
 12 小时	12-hour
-120 秒	120 seconds
+120 秒	120 s
 15 分钟	15 min
 16 级灰度最清晰，速度稍慢	Sharpest 16-level grayscale, slightly slower
 2 个	2
 2 字	2 chars
 2. 点「下次重启进原生 Kindle」单次回到原系统\n	2. Tap “Next restart into stock Kindle” to go back to the original system once\n
 2.2 最黑	2.2 Darkest
-20 秒	20 seconds
+20 秒	20 s
 20 页	20 pages
 20% 最淡，文字最清楚；原图最深。	20% is the lightest, with the clearest text; Original is the darkest.
 24 小时	24-hour
@@ -325,7 +333,7 @@
 30 Hz（省电）	30 Hz (battery saver)
 30 分	30 min
 30 分钟	30 min
-30 秒	30 seconds
+30 秒	30 s
 4 个	4
 4 小时	4 hours
 40 秒内没有连上：可能不在信号范围内，或者路由器的密码改过（改过的话请在 Kindle 设置里重新连一次）	Couldn't connect within 40 seconds: you may be out of range, or the router's password has changed (if so, reconnect once in Kindle settings)
@@ -339,7 +347,8 @@
 6 页	6 pages
 60 Hz 跟手	60 Hz responsive
 60 Hz（更跟手）	60 Hz (more responsive)
-60 秒	60 seconds
+60 分钟	60 minutes
+60 秒	60 s
 8 小时	8 hours
 8 页	8 pages
 <Kindle 的地址>	<Kindle address>
@@ -356,6 +365,7 @@ Android 存储剩余 {0}，放不下这个文件夹（需要约 {1}）。请先�
 Android 存储放不下，请先扩大	Doesn't fit in Android storage, expand it first
 Android 存储里空出来了，可以在上面“调整大小”缩小，把空间还给 Kindle。	Android storage has been freed up. You can shrink it with “Resize” above to give the space back to Kindle.
 Android 存储（系统、应用和书）	Android storage (system, apps and books)
+Android 暂停中（屏保或回到了 Kindle），回到 Android 后继续	Android is paused (screensaver or back in Kindle); will continue when you return to Android
 Android 的 logcat、dumpsys、getprop、settings 和崩溃记录（里面可能有打开过的网址和书名）。不含书籍文件、阅读进度和 Wi-Fi 密码。	Android logcat, dumpsys, getprop, settings and crash records (these may include websites you opened and book titles). Book files, reading progress and Wi-Fi passwords are not included.
 Android 运行时 Kindle 界面	Kindle interface while Android runs
 Android 还没开机完成，请稍后再试	Android hasn't finished starting. Try again shortly.
@@ -397,7 +407,8 @@ Kindle 已经连上，但要先在网页上登录才能上网（校园网、酒�
 Kindle 没有剩余空间了	Kindle has no free space left
 Kindle 界面策略已设为「	Kindle UI policy set to “
 Kindle 界面策略已设为「{0}」：下次启动安卓生效（停掉腾内存最多，挂起切回最快）	Kindle UI policy set to “{0}”: takes effect next time Android starts (Stop frees the most memory, Suspend switches back fastest)
-Kindle 的 Wi-Fi 服务没有接受这个网络，请在 Kindle 设置里连接	The Kindle's Wi-Fi service didn't accept this network. Connect to it in Kindle settings.
+Kindle 的 Wi-Fi 服务没有接受这个网络，请在 Kindle 设置里连接	The Kindle's Wi-Fi service didn't accept this network. Connect to it in Kindle settings
+Kindle 的蓝牙服务未启动或无响应，请稍后再试，或回 Kindle 设置里关开一次蓝牙。	Kindle's Bluetooth service isn't running or isn't responding. Try again later, or turn Bluetooth off and on in Kindle settings.
 Kindle 的蓝牙服务没有响应，请稍后再试；一直不行就回 Kindle 的设置里关开一次蓝牙。	Kindle's Bluetooth service isn't responding. Try again later; if it keeps failing, turn Bluetooth off and on again in Kindle's settings.
 Kindle 盘的 	Kindle drive: 
 Kindle 翻页器	Kindle page turner
@@ -436,7 +447,7 @@ SHA-256 校验失败（下载的文件损坏，请重试）	SHA-256 check failed
 TIFF 格式用不了：请先转成 JPG 或 PNG	TIFF isn’t supported. Convert to JPG or PNG first
 Token 不对（在 readwise.io/access_token 复制）	Wrong token (copy it from readwise.io/access_token)
 VeraDroid {0}（桌面 {1}）	VeraDroid {0} (Home {1})
-VeraDroid 会按“回到 Kindle 的方式”挂起或关闭。可以在“设置”的“应用与桌面”里关掉这个确认。	VeraDroid will suspend or close according to "How to return to Kindle". You can turn off this confirmation in Settings under "Apps & home".
+VeraDroid 会按“回到 Kindle 的方式”挂起或关闭。可以在“设置”的“电源与休眠”里关掉这个确认。	VeraDroid will suspend or close according to "How to return to Kindle". You can turn off this confirmation in Settings under "Power & sleep".
 VeraDroid 传输	VeraDroid transfer
 VeraDroid 通过宿主 Wi-Fi 联网；关闭后软件商店、OTA 和 SSH 都会断开。	VeraDroid goes online through the Kindle's Wi-Fi. Turning it off disconnects the App Store, OTA, and SSH.
 VeraDroid 阅读器里查过	Looked up in VeraDroid reader
@@ -448,6 +459,7 @@ Wi-Fi › 域名解析 › 服务器 › 下载速度，大约 20 秒	Wi-Fi › 
 Wi-Fi 关   	Wi-Fi off   
 Wi-Fi 已关闭	Wi-Fi off
 Wi-Fi 已打开	Wi-Fi on
+Wi-Fi 开着、回到首页时去取	Fetched when Wi-Fi is on and you return to the home screen
 Wi-Fi 开着、回到首页时去取；取不到不提示	Fetched when Wi-Fi is on and you return to Home; no message if it fails
 Wi-Fi 开着：不用网络时关掉更省电	Wi-Fi is on: turn it off when not in use to save battery
 Wi-Fi 打不开（飞行模式是不是开着？）	Couldn't turn on Wi-Fi (is airplane mode on?)
@@ -485,20 +497,22 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 {0} / {1} MB 可用	{0} / {1} MB available
 {0} / {1} 页	Page {0} of {1}
 {0} {1} · 内置翻页 {2} 页	{0} {1} · built-in reader pages: {2}
-{0} {1} 个{2}{3}	{0}: {1} apps{2}{3}
 {0} · 今日 {1} · 累计 {2}	{0} · today {1} · all time {2}
 {0} · 完成	{0} · Done
 {0} · 已是最新	{0} · Up to date
 {0} · 应用优化	{0} · App tuning
 {0} · 选择版本	{0} · Choose version
 {0} 个在后台	{0} in background
-{0} 个已安装的应用有新版本：点进去选“更新到这个版本”	{0} installed apps have updates. Open one and choose “Update to this version”
+{0} 个已安装的应用有新版本：点进去选“更新到这个版本”	Installed apps with updates: {0}. Open one and choose “Update to this version”
 {0} 个应用待优化（充电时自动进行）	{0} apps waiting to be optimized (runs automatically while charging)
-{0} 个应用有新版本	{0} apps have updates
+{0} 个应用有新版本	App updates available: {0}
 {0} 个应用正在运行前台服务，未强制关闭	{0} apps are running foreground services and weren't force-closed
+{0} 个正在使用	{0} in use
+{0} 个后台应用正在使用（前台服务或还在显示），没有清理	{0} background apps are in use (foreground service or still on screen); nothing cleared
 {0} 份 · 占 {1} · Kindle 剩余 {2}	{0} backups · {1} used · Kindle free: {2}
 {0} 分钟	{0} min
 {0} 分钟 · 玩 {1}	{0} min · play {1}
+{0} 分钟不碰屏幕后开始（还要约 {1} 分钟）	starts after {0} minutes without touching the screen (about {1} more minutes)
 {0} 分钟前	{0} min ago
 {0} 分钟（阅读不算）	{0} min (reading not counted)
 {0} 天	{0} days
@@ -507,6 +521,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 {0} 小时	{0} hr
 {0} 小时 {1} 分	{0} h {1} min
 {0} 小时{1}	{0} h{1}
+{0} 小时（来自微信读书）	{0} h (from WeChat Read)
 {0} 已恢复默认推荐配置	{0} reset to recommended defaults
 {0} 已被停用，请到“应用”里启用后再打开。	{0} is disabled. Enable it in “Apps” before opening.
 {0} 年 {1} 月	{1}/{0}
@@ -521,7 +536,10 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 {0}中…	{0} in progress…
 {0}书库阅读器里的划线和笔记自动发一条到 flomo（带书名和 #读书笔记 标签）。API 链接在 flomo 网页版 › 设置 › API 里复制；只存在这台 Kindle 上。留空就不同步。	{0}Highlights and notes from the Library reader are sent to flomo automatically (with the book title and the #读书笔记 tag). Copy the API link from flomo on the web › Settings › API. It's stored only on this Kindle. Leave blank to turn off sync.
 {0}从内部存储的 VeraDroid/wallpaper、Pictures、Download 或 Kindle 的 documents 里选一张图；传书网页的“主题”页也能上传。转成灰度，只在主页（方块风格是“首页”标签）显示。	{0}Choose an image from VeraDroid/wallpaper, Pictures, or Download in internal storage, or from the Kindle's documents folder. You can also upload one on the "Theme" page of the Web transfer page. It's converted to grayscale and shown only on Home (the "Front page" tab in Block style).
+{0}分钟	{0} min
 {0}划线和笔记自动进 Readwise（按书名归到一本书里），再由它转到 Obsidian、Notion 等。Token 在 readwise.io/access_token 复制；只存在这台 Kindle 上。	{0}Highlights and notes go to Readwise automatically (grouped by book title), which can pass them on to Obsidian, Notion, and more. Copy the token from readwise.io/access_token. It's stored only on this Kindle.
+{0}小时	{0} h
+{0}小时{1}分钟	{0} h {1} min
 {0}已经并进 FB-{1}，开发者会和原来的反馈一起看。{2}	{0} added to FB-{1}. The developer will read it together with the original report.{2}
 {0}年{1}月	{0}/{1}
 {0}当前：{1}。可以改成一句话，留空就不显示。	{0}Current: {1}. You can change it to any phrase, or leave it blank to hide it.
@@ -539,6 +557,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 {0}（书不备份，占地方少）	{0} (books not backed up, uses less space)
 {0}（受保护）	{0} (protected)
 {0}（可使用下方 6 位绑定码）	{0} (you can use the 6-digit link code below)
+{0}（在管理网页的“微信读书”里粘贴新的 Key）	{0} (paste a new key under “WeChat Read” in the admin web page)
 {0}（已启用）	{0} (enabled)
 {0}（已复制过去；里面有隐藏的文件夹或脚本没有搬，原文件夹留着）	{0} (copied over; hidden folders or scripts inside weren't moved, so the original folder was kept)
 {0}（已等 {1} 秒）	{0} (waited {1} s)
@@ -548,12 +567,14 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 {0}（空间不够）	{0} (not enough space)
 {0}（里面有脚本或受保护的文件）	{0} (contains scripts or protected files)
 {0}（默认）	{0} (default)
+{0}，条件满足后继续	{0}; will continue when conditions allow
 {0}：{1}，掉了 {2}%	{0}: {1}, dropped {2}%
 {0}：先在后台下载和核对（网速慢时要十几分钟，这期间可以照常用），都好了才退出 Android 安装，装完自动回来。关掉这个窗口不影响更新，进度也可以在 设置 › 设备与关于 里看。	{0}: it first downloads and verifies in the background (10–20 minutes on a slow network; you can keep using the device meanwhile), and only exits Android to install once everything is ready, then comes back automatically. Closing this window doesn't stop the update; you can also check progress in Settings › Device & about.
 · Android 里：内部存储 › Screensaver 文件夹（下面的“导入图片…”也放到这里）\n	· In Android: internal storage › Screensaver folder (“Import images…” below also saves here)\n
 · USB 连电脑：Kindle 盘 › veradroid › screensaver 文件夹\n	· USB to computer: Kindle drive › veradroid › screensaver folder\n
 · 传书网页：“文件” › Screensaver 文件夹 › 上传\n	· Web transfer: “Files” › Screensaver folder › Upload\n
 · 另外 	· Plus 
+—— 最新划线 ·《{0}》	— latest highlight · “{0}”
 “{0}”  共 {1}{2} 处	“{0}”  {1}{2} results
 “{0}”会一直留在后台，不会被自动清理	"{0}" will stay in the background and won't be closed automatically
 “{0}”已经在生词本里	“{0}” is already in vocabulary
@@ -576,8 +597,10 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 ”选一张图标	"
 … 已用 	… elapsed: 
 ……等 	…and 
+……等 {0} 个	…and {0} in total
 …（最多 45 秒；有的翻页器要先按一下键）	… (up to 45 seconds; some page turners need a key press first)
 …（没反应就按一下翻页器的键）	… (if nothing happens, press a key on the page turner)
+‹ 上一章	‹ Prev chapter
 ‹ 上一页	‹ Previous
 ‹ 返回	‹ Back
 ‹ 返回第 	‹ Back to page 
@@ -604,6 +627,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 。没选过时不上传，下次打开桌面时问你。	. If you haven't chosen, nothing is uploaded and you'll be asked next time you open the home screen.
 。点“打开传输”再试；还不行请在设置里上传诊断日志。	. Tap “Start transfer” to try again. If it still fails, upload a diagnostic log in Settings.
 。点这里改成不备份 / 只备份设置	. Tap to switch to no backup / settings only
+。读满 	 in total. A black bar at the bottom means at least 
 。这次更新的内容：	. What's new:
 《{0}》放进书单	Add "{0}" to a list
 《{0}》读完了，这是你的第 {1} 张读书票。	You finished “{0}”. This is reading ticket no. {1}.
@@ -672,6 +696,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 上一批	Previous
 上一次调整还没结束	The previous resize hasn't finished
 上一步	Back
+上一章	Prev chapter
 上一级	Up
 上一页	Previous
 上下边距	Top & bottom margins
@@ -687,6 +712,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 上次 {0}	Last read {0}
 上次使用 	Last used 
 上次使用 {0}	Last used {0}
+上次取到的一周	Last week fetched
 上次更新（	Last update (
 上次更新（{0}）：备份失败，没有备份。	Last update ({0}): backup failed, so nothing was backed up.
 上次更新（{0}）：备份已关闭，没有备份。	Last update ({0}): backup was off, so nothing was backed up.
@@ -705,6 +731,8 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 下一批	Next
 下一本	Up next
 下一步	Next
+下一章	Next chapter
+下一章 ›	Next chapter ›
 下一页	Next
 下一页 ›	Next ›
 下午好	Good afternoon
@@ -752,6 +780,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 不上传	Don't upload
 不了	Cancel
 不做操作	Do nothing
+不停	Never
 不允许	Don't allow
 不允许访问本机或链路本地地址	Access to local or link-local addresses is not allowed
 不全刷	No full refresh
@@ -759,6 +788,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 不出现英文的读书名句	No English reading quotes
 不分享	Don't share
 不删	Keep
+不到 1 分钟	Under 1 min
 不备份	No backup
 不备份时，更新出问题无法恢复书和阅读进度。	Without a backup, books and reading progress can't be recovered if an update goes wrong.
 不挂载（默认）	Don't mount (default)
@@ -775,6 +805,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 不用	Not now
 不用壁纸	Remove wallpaper
 不用壁纸？	Remove wallpaper?
+不用触摸滚动	No touch scrolling
 不能创建 Books 目录	Couldn't create the Books folder
 不能删除链接	Links can't be deleted
 不能把文件夹移动到自身或子目录内	Can't move a folder into itself or one of its subfolders
@@ -802,12 +833,14 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 两次不一样，请重新输入	The PINs don't match. Please try again
 两端对齐	Justify
 中	Medium
+中 300	Medium 300
 中…	 in progress…
 中午好	Good afternoon
 中度	Medium
 中粗	Medium
 中雨	Moderate rain
 中雪	Moderate snow
+中（状态栏高度）	Medium
 丹佛	Denver
 主页	Home
 主页上方的日期、每日诗词、连续阅读印章和今日阅读小票。关掉后主页只留应用。	The date, daily poem, reading streak stamp, and today's reading receipt at the top of Home. When off, Home shows only apps.
@@ -862,6 +895,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 二、排版与交互	2. Layout & interaction
 二十	Day 20
 二月	February
+二维码 ›	QR code ›
 二维码已过期，请关闭后重新点下载刷新	QR code expired. Close this and tap download again to refresh.
 二维码获取失败，请直接用下方 6 位绑定码	Couldn't get a QR code. Use the 6-digit link code below.
 五	Fri
@@ -901,6 +935,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 今天读了	Read today
 今天还没有打开内置阅读器读书。读微信读书等应用的时间也会算进下面的“今日”。	You haven't read in the built-in reader today. Time spent in apps like WeChat Read also counts toward “Today” below.
 今天还没有耗电记录	No battery use recorded today
+今天（分钟）	Today (minutes)
 今日	Today
 今日卡片用的是方块风格首页的卡片：经典风格下会按 Kindle 自带的屏保显示	The Today card uses the card from the tile-style home screen. In classic style, the Kindle built-in screensaver is shown instead
 今日卡片（日期 · 天气 · 今天读了多久）	Today card (date · weather · reading time today)
@@ -962,6 +997,8 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 传输没打开：	Transfer didn't start: 
 传输没打开：{0}	Transfer didn't start: {0}
 伦敦	London
+位置：{0}	Location: {0}
+位置：{0}（文件已不在）	Location: {0} (file no longer there)
 低	Low
 作者	Author
 作者：	Author: 
@@ -970,6 +1007,10 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 作者：{0}	By {0}
 作者：{0}\n	Author: {0}\n
 你反馈的问题已修复	An issue you reported has been fixed
+你在用机器、内存不多，等空闲时再优化	You're using the device and memory is low; will optimize when idle
+你在用机器、可用内存 {0} MB（用着时要 {1} MB）：{2}，清理后台也可能提前开始	You're using the device and only {0} MB of memory is free ({1} MB needed while in use): optimization {2}; clearing background apps may let it start sooner
+你在用机器，{0}（优化很占内存，用着的时候不做；充电不影响）	You're using the device; optimization {0} (it uses a lot of memory, so it doesn't run while you're using it; charging doesn't matter)
+你在用机器，等空闲时再优化	You're using the device; will optimize when idle
 使用	Use
 使用中	In use
 使用模式	Usage mode
@@ -986,8 +1027,9 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 保存失败：{0}	Couldn't save: {0}
 保存完整系统日志	Save full system log
 保存并上传诊断包，按设备 ID 存服务器。	Save and upload a diagnostic package, stored on the server by device ID.
-保存并上传诊断包，按设备 ID 存服务器。{0}	Save and upload a diagnostic package, stored on the server by device ID.{0}
+保存并上传诊断包，按设备 ID 存服务器。{0}	Save and upload a diagnostic package, stored on the server by device ID. {0}
 保存收件文件失败	Couldn't save the received file
+保持后台（不被清理、不换出内存）	Keep in background (not cleaned up or swapped out)
 保持后台（不被自动清理）	Keep in background (don't auto-clear)
 保持后台：关（点一下打开）	Keep in background: Off (tap to turn on)
 保持后台：开（点一下关掉）	Keep in background: On (tap to turn off)
@@ -1001,6 +1043,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 倒过来（180°）	Upside down (180°)
 偏粗	Semi-bold
 偏黑	Medium
+停下再刷	Refresh after it stops
 停住不动这么久算“上划停住”。	Holding still this long counts as “Swipe up and hold”.
 停掉	Stop
 停止失败：	Couldn't stop: 
@@ -1071,6 +1114,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 共 {0} 个{1}	{0} words{1}
 共 {0} 份，占 {1}；Kindle 剩余 {2}。	{0} backups, {1} used; Kindle free: {2}.
 共 {0} 本	{0} books
+共 {0} 本，最近读的在前。长按一本可以删除它的阅读记录。	{0} books, most recently read first. Long-press a book to delete its reading record.
 共翻 	Pages turned: 
 共翻 {0} 页 · 划线 {1} 条	{0} pages turned · {1} highlights
 关	Off
@@ -1085,7 +1129,9 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 关掉就换回 VeraDroid 图标。自己在 veradroid/covers 里放了入口图片的，以你放的为准。	Turn off to use the VeraDroid icon again. If you put your own launcher image in veradroid/covers, yours is used.
 关掉自动调光	Turn off auto light
 关机…	Power off…
-关闭	Close
+关闭	Off
+关闭#按钮	Close
+关闭#开关	Turn off
 关闭传输	Stop transfer
 关闭保持后台：切走闲置时自动释放内存	Keep in background off: memory is freed when it sits idle in the background
 关闭划词高亮模式	Turn off highlight mode
@@ -1099,6 +1145,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 关闭：	Turn off: 
 关闭：{0}	Turn off: {0}
 关（推荐）	Off (recommended)
+关（直接跳）	Off (jump directly)
 关（默认）	Off (default)
 其他应用（微信读书的“系统默认字体”、设置、浏览器）也用这个字体。重启 Android 生效。	Other apps (WeChat Read's "System default font", Settings, the browser) also use this font. Takes effect after restarting Android.
 其他格式	Other formats
@@ -1128,6 +1175,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 冻雨	Freezing rain
 出自《	From “
 出自《{0}》	From “{0}”
+出错原因：	Reason: 
 分享	Share
 分辨率太高，内存不够转换：请缩小一些再放进来	Resolution too high; not enough memory to convert. Make it smaller and add it again
 分页中…	Paginating…
@@ -1145,7 +1193,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 切换已保存的网络，或连接附近的新网络	Switch saved networks or connect to a new one nearby
 切换应用	Switch apps
 切换横竖屏	Switch orientation
-切换横竖屏需要重启安卓容器（约 20 秒），确定切换吗？	Switching orientation restarts the Android container (about 20 s). Continue?
+切换横竖屏需要重启安卓（约 1 分钟），确定切换吗？	Switching orientation restarts Android (about a minute). Continue?
 切换输入法失败	Couldn't switch keyboards
 切软件时整屏清残影	Clear ghosting when switching apps
 切页时的水墨过渡效果（设置页绝不触发）	Ink-wash transition when switching pages (never used in Settings)
@@ -1179,6 +1227,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 删除 {0} 项？	Delete {0} items?
 删除…	Delete…
 删除《	Delete "
+删除《{0}》的阅读记录？	Delete the reading record of "{0}"?
 删除《{0}》？	Delete "{0}"?
 删除书单…	Delete list…
 删除书单「	Delete list “
@@ -1198,6 +1247,8 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 删除所选（{0}）	Delete selected ({0})
 删除文件…	Delete file…
 删除模式：点图片选中 / 取消（可以翻页继续选），再点“删除所选”。Kindle 自带的删不了。	Delete mode: tap images to select / deselect (you can turn pages and keep selecting), then tap “Delete selected”. Built-in Kindle images can’t be deleted.
+删除记录	Delete record
+删除记录…	Delete record…
 删除这个字体	Delete this font
 删除这份备份？	Delete this backup?
 删除高亮	Delete highlight
@@ -1216,6 +1267,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 刷新模式 · 全局默认	Refresh mode · Global default
 刷新模式（与单应用优化统一，全部自带去残影）	Refresh mode (shared with per-app tuning, all with ghosting cleanup)
 刷新模式（单独选一项即覆盖全局）	Refresh mode (picking one overrides the global setting)
+刷新的等待方式改回旧版的做法。翻页键按一次没反应、按第二次才翻过去，或者点了以后很久才刷新时打开试试。默认关；切换后显示程序马上重启，屏幕会闪一下。	Switches the refresh wait back to the old method. Try it if a page-turn key press does nothing until you press it a second time, or taps take a long time to refresh. Off by default; the display program restarts right away when you switch it, and the screen flashes once.
 前光	Frontlight
 前光 	Frontlight 
 前光 {0}%：调到 40% 能省不少电	Frontlight {0}%: setting it to 40% saves a lot of battery
@@ -1302,6 +1354,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 取消配对超时，请再试一次。	Unpairing timed out. Please try again.
 受保护的系统文件，不能修改或删除	Protected system file. It can't be changed or deleted.
 另一台设备	Another device
+另起一页	New page
 只传应用包名、机型和设置值，帮同机型的人少调一遍	Only sends package name, model and setting values, so people with the same model have less to tweak
 只删书单，书本身不动。	Only the list is deleted. The books stay.
 只在当前这一栏（	Searches only in this tab (
@@ -1321,10 +1374,12 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 只计屏幕亮着时的阅读；旧版留下的异常数据可以清掉	Only counts reading while the screen is on; you can clear bad data left by older versions
 只认你在传书网页里添加过的电脑公钥；打开后这台电脑能完全控制 Android，用完请关，到时间也会自动关。	Only computer keys you added on the web transfer page are accepted. While it's on, that computer has full control of Android. Turn it off when done; it also turns off automatically when time runs out.
 只读挂载（安全推荐）	Read-only (safe, recommended)
-只重启系统，大约 20 秒后回到桌面，Kindle 界面不会出来。应用卡住、反应异常时可以试试。	Restarts only Android. You'll be back on the home screen in about 20 seconds without the Kindle screen showing. Try this when apps freeze or behave oddly.
+只重启系统，大约 1 分钟后回到桌面，Kindle 界面不会出来。应用卡住、反应异常时可以试试。	Restarts only Android. You'll be back on the home screen in about a minute without the Kindle screen showing. Try this when apps freeze or behave oddly.
 可在 设置／系统与性能 中选择「只读挂载 Kindle 书库」并重启 Android	You can choose “Mount Kindle library read-only” in Settings › System & performance and restart Android
 可用内存 	Free memory 
 可用内存 {0} MB / 共 {1} MB	Free memory {0} MB of {1} MB
+可用内存一直不够（{0} MB），约 30 分钟后再试；再点一次“立即优化”马上重看	Free memory has stayed too low ({0} MB); will retry in about 30 minutes. Tap “Optimize now” again to check right away
+可用内存不够（{0} MB，要 {1} MB），内存够了就继续；下拉面板的“优化机器状态”或关掉后台应用能空出内存	Not enough free memory ({0} MB, {1} MB needed); will continue once there's enough. “Optimize device” in the pull-down panel or closing background apps frees memory
 可调范围 	Range: 
 可调范围 {0} – {1}。	Range: {0} – {1}.
 右›左	Right›Left
@@ -1334,6 +1389,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 右下角长按	Bottom-right long press
 右滑	Slide right
 同一 Wi-Fi 下用手机/电脑浏览器传书、装应用、管文件和设置	On the same Wi-Fi, use a phone or computer browser to send books, install apps, and manage files and settings
+同时删除阅读记录	Also delete reading record
 同步	Sync
 同步/刷新	Sync/refresh
 同步到 Readwise	Sync to Readwise
@@ -1357,6 +1413,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 后台没有要清理的应用	No background apps to clear
 后台自动更新	Background auto update
 后天	Day after tomorrow
+否（画面自己变也算）	No (screen changes count too)
 启动后回到上次在读的应用	Reopen last reading app on start
 启动失败：	Couldn't open: 
 启动失败：{0}	Couldn't open: {0}
@@ -1426,11 +1483,13 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 在别的应用的一个角上显示 Wi-Fi 图标（实线 = 已连接，虚线 = 开着但没连上，划掉 = 已关）和电量 %，点 Wi-Fi 图标可以开 / 关 Wi-Fi。只在状态变化时才重画，不会多刷屏。默认关；上面的“状态栏”开着时不显示。	Shows a Wi-Fi icon (solid = connected, dashed = on but not connected, crossed out = off) and battery % in a corner of other apps. Tap the Wi-Fi icon to turn Wi-Fi on / off. It redraws only when the status changes, so there are no extra screen refreshes. Off by default; not shown while "Status bar" above is on.
 在别的应用顶部显示时间和电量，点它打开下拉面板。桌面自己已经有顶栏，所以桌面不重复显示。	Shows the time and battery at the top of other apps; tap it to open the quick panel. Home already has its own top bar, so it isn't shown there.
 在后台继续	Continue in background
+在商店里点应用旁边的“更新”就能装，数据保留。	In the store, tap “Update” next to an app to install it. Data is kept.
 在安卓里锁屏放置超过此时间，下次唤醒时直接退回 Kindle 释放内存，避免隔夜耗电。默认不自动退出（退回时要重新启动 Kindle 界面，约一两分钟）。	If Android stays locked longer than this, the next wake-up goes straight back to Kindle to free memory and avoid draining the battery overnight. By default it doesn't exit automatically (going back means restarting the Kindle interface, which takes a minute or two).
 在桌面翻页、进出设置或切换标签后自动全刷一次以去除残影；默认关闭，改由硬件翻页动画过渡。	Automatically does a full refresh after turning pages on Home, entering or leaving Settings, or switching tabs, to clear ghosting. Off by default; the hardware page-turn animation handles transitions instead.
 在线扩大时这里会停留几十秒（Kindle 存储是 FAT 格式时要真的写满新增的空间）。	Online expansion stays here for tens of seconds (on a FAT Kindle storage the new space has to actually be written).
 在网站“我的设备”生成 6 位绑定码，填到这里；绑定后可以在后台看到机器和版本。	Generate a 6-digit link code under “My devices” on the website and enter it here. Once linked, you can see this device and its version online.
 在读	Reading
+在读《{0}》	Reading “{0}”
 在这台 Kindle 上提交过的反馈：编号、处理进度和开发者的回复。	Feedback sent from this Kindle: number, progress and developer replies.
 地址已复制	Address copied
 地址格式不对：	Invalid address: 
@@ -1444,7 +1503,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 城市	City
 域名解析失败（DNS）：连不上 	DNS lookup failed: can't reach 
 域名解析失败（DNS）：连不上 {0}，检查 Wi-Fi 或换个网络	DNS lookup failed: can't reach {0}. Check Wi-Fi or try another network
-墨水屏灰度有限，用细密的小点模拟更多层次，封面和插图的过渡更自然。	E-ink screens have limited gray levels. Fine dots simulate more shades so covers and illustrations have smoother gradients.
+墨水屏灰度有限，用细密的小点模拟更多层次，图片和插图的过渡更自然。	E-ink screens have limited gray levels. Fine dots simulate more shades so covers and illustrations have smoother gradients.
 壁纸	Wallpaper
 壁纸、图标与状态栏	Wallpaper, icons & status bar
 壁纸与图标	Wallpaper & icons
@@ -1482,6 +1541,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 夜间从几点开始：	Night starts at: 
 夜间从几点开始：{0}	Night starts at: {0}
 大	Large
+大 340	Large 340
 大寒	Major Cold
 大小	Size
 大暑	Major Heat
@@ -1549,6 +1609,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 孩子回到 Kindle 不受限制：Kindle 原生只能看书。开着儿童模式时，进设置和这一页都要家长 PIN。	Your child isn't restricted after going back to Kindle: Kindle itself can only be used to read books. While kids mode is on, the parent PIN is needed to open Settings and this page.
 它现在用作	 It's currently used as 
 它现在用作{0}，删除后换回系统默认字体。	 It's currently used as {0}. Deleting it switches back to the system default font.
+它还在后台运行，已请 Android 结束它，几十秒内开始	It's still running in the background; Android has been asked to close it, so it will start within a minute
 安全连接（HTTPS）失败：检查 Kindle 的日期时间，或换个网络（	Secure connection (HTTPS) failed: check the Kindle's date and time, or try another network (
 安全连接（HTTPS）失败：检查 Kindle 的日期时间，或换个网络（{0}）	Secure connection (HTTPS) failed: check the Kindle's date and time, or try another network ({0})
 安卓会一起冻结，醒来接着用	Android is frozen too and resumes when you wake it
@@ -1610,7 +1671,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 密码不对（已错 	Wrong passcode (
 密码不对（已错 {0} 次）	Wrong passcode ({0} failed)
 密码不对（已错 {0} 次，连续错 {1} 次起要等，越错等得越久）	Wrong passcode ({0} failed. After {1} failures in a row you’ll have to wait, longer each time)
-密码不对，路由器拒绝了连接，请重新输入	Wrong password. The router refused the connection. Please enter it again.
+密码不对，路由器拒绝了连接，请重新输入	Wrong password. The router refused the connection. Please enter it again
 密码只以加盐哈希存在本机 VeraDroid 桌面自己的私有目录里，不上传。	The passcode is stored only as a salted hash in the VeraDroid home screen’s private folder on this device. It is never uploaded.
 密码未能保存（	Couldn't save the password (
 密码未能保存（{0}），请检查后重试	Couldn't save the password ({0}). Check it and try again.
@@ -1624,6 +1685,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 对比度 {0}	Contrast {0}
 对比度已设为 	Contrast set to 
 对比度已设为 {0}：数值越高淡字越黑，背景浅灰也会略加深	Contrast set to {0}: higher values make faint text darker and slightly darken light gray backgrounds
+对话框加黑边	Black border on dialogs
 对调上下实体翻页键（立即生效）	Swap the upper and lower page-turn buttons (takes effect now)
 对齐	Alignment
 导入图片…	Import images…
@@ -1636,9 +1698,9 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 导出失败，请检查存储权限	Export failed. Check storage permission
 导航	Navigation
 导航方式	Navigation mode
-将清空本机的今日、本周、累计及各应用阅读时长记录（不影响书签和阅读进度）。确定继续？	This clears today's, this week's, all-time and per-app reading time on this device (bookmarks and reading progress are not affected). Continue?
 将移除该应用及其本地数据，操作不可撤销。	The app and its local data will be removed. This can't be undone.
 小	Small
+小 260	Small 260
 小内存模式	Low-memory mode
 小内存模式已设为「	Low memory mode set to “
 小内存模式已设为「{0}」：下次重启安卓后生效，内存更充裕	Low memory mode set to “{0}”: takes effect after the next Android restart, freeing up more memory
@@ -1695,7 +1757,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 已与同账号设备同步	Synced with devices on the same account
 已交给宿主卸载	Uninstall handed off to the Kindle side
 已从首页移除「	Removed “
-已从首页移除「{0}」。要找回：首页右上角 ⋮ ›“添加 / 管理卡片”	Removed “{0}” from Home. To get it back: ⋮ at top right of Home › “Add / manage cards”
+已从首页移除「{0}」。要找回：我的 › 首页卡片与外观	Removed “{0}” from Home. To get it back: Me › Home cards & appearance
 已休眠 · 按电源键唤醒	Asleep · press the power button to wake
 已保存	Saved
 已保存「	Saved tuning for “
@@ -1778,6 +1840,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 已删除 {0} 份，空出 {1}	Deleted {0}, freed {1}
 已删除 {0} 张	Deleted {0} images
 已删除 {0} 张，{1} 张没删掉：	Deleted {0} images, {1} not deleted: 
+已删除这本书的阅读记录	Reading record of this book deleted
 已删除高亮	Highlight deleted
 已加入生词本：	Added to vocabulary: 
 已加入生词本：{0}（首页“生词复习”卡片 / 我的 › 生词本）	Added to vocabulary: {0} (“Vocabulary review” card on home / Me › Vocabulary)
@@ -1892,6 +1955,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 已清理 {0} 个 · 约 {1} MB	Cleared {0} · about {1} MB
 已清理 {0} 个应用	Cleared {0} apps
 已清理 {0} 个应用，释放约 {1} MB	Cleared {0} apps, freed about {1} MB
+已清理 {0} 个应用，释放约 {1} MB（{2} 个正在使用的留下）	Cleared {0} apps, freed about {1} MB ({2} in use kept)
 已清理 {0} 条最近任务记录	Cleared {0} recent task entries
 已清除数据	Data cleared
 已清除缓存	Cache cleared
@@ -1947,6 +2011,8 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 已移除阅读记录（文件已保留）	Removed from reading history (file kept)
 已经 	No progress for 
 已经 {0} 分钟没有新的进度：可能已经中断。可以过一会儿再试一次，日志在 Kindle 的 veradroid/logs/install.log（老版本在根目录的 veradroid-install.log）。	No progress for {0} minutes; it may have stopped. Try again in a while. The log is at veradroid/logs/install.log on the Kindle (older versions: veradroid-install.log in the root folder).
+已经是最后一章	Already at the last chapter
+已经是第一章	Already at the first chapter
 已经有同名的文件	A file with that name already exists
 已经有同名的文件或文件夹	A file or folder with this name already exists
 已经能上网了，不用再登录	You’re already online. No need to sign in
@@ -2008,7 +2074,9 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 常用	Common
 常用应用优化（小白模式 · 退出自动保存）	Common app tuning (Simple mode · saves on exit)
 常规	Regular
+平滑滚动动画	Smooth scrolling animation
 年	/
+年#按钮	Year
 应用	Apps
 应用上下文不可用，请重启 VeraDroid 后重试	App context unavailable. Restart VeraDroid and try again
 应用与输入	Apps & input
@@ -2066,6 +2134,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 开始诊断	Run diagnostics
 开始读	Start
 开始阅读	Start reading
+开始：{0}	Started: {0}
 开放网络（不加密）	Open network (unencrypted)
 开机	Boot
 开机 / 唤醒时输入 PIN	Enter a PIN at boot / wake
@@ -2109,6 +2178,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 当前：已设置。	Current: set. 
 当前：没有壁纸（白底）。	Current: none (white background). 
 当天日期 · DATE	DATE
+当音量键	As volume keys
 形如 https://flomoapp.com/iwh/…；留空就不同步。保存后，下次划线或写笔记时把这本书还没发过的一起发出去。	Looks like https://flomoapp.com/iwh/…. Leave blank to turn off sync. After saving, the next time you highlight or add a note, any of this book's highlights and notes not yet sent are sent together.
 彩色显示	Color display
 往上划，手指停住不动一会儿再松开。默认：切换应用（最近任务）。选“不做操作”时三段一划到就生效，不用等松手。	Swipe up, hold your finger still for a moment, then release. Default: switch apps (recent apps). With “No action”, the three zones act as soon as you swipe, without waiting for you to lift your finger.
@@ -2123,14 +2193,21 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 微信读书、番茄、晋江	WeChat Read, Fanqie, Jinjiang
 微信读书下载 WeRead	WeChat Read downloads (WeChat Read)
 微信读书在阅读页上划会呼出底部工具栏。这些应用在前台时，底边上划直接交给应用（含三段模式）；返回或回桌面可用顶部下拉面板或两指左右滑。	In WeChat Read, swiping up on a reading page opens the bottom toolbar. While these apps are open, swipes up from the bottom edge go to the app (including three-zone mode). To go back or home, use the top pull-down panel or a two-finger swipe left or right.
+微信读书服务器返回 HTTP {0}	The WeChat Read server returned HTTP {0}
+微信读书本周	WeChat Read this week
+微信读书本周 {0} 小时（来自微信读书）	WeChat Read this week: {0} h
 微信读书正在预编译	WeChat Read is precompiling
+微信读书的回包读不出来	Could not read WeChat Read's response
 微信读书等不认手写笔的应用也能用笔点、划、翻页（没有压感，极速墨迹暂停）	Tap, swipe, and turn pages with the pen in apps that ignore it, such as WeChat Read (no pressure; fast ink paused)
 微信读书等阅读应用：在阅读设置里打开“音量键翻页”。应用不认音量键时改成“翻页键”或“方向键”。	Reading apps such as WeChat Read: turn on “Turn pages with volume keys” in the app's reading settings. If an app ignores the volume keys, switch to “Page keys” or “Arrow keys”.
+微信读书返回错误（{0}）	WeChat Read returned an error ({0})
 微信读书这类不认手写笔的应用里也能用笔点、划、翻页（当成手指，没有压感；开着时极速墨迹不画）。关：安卓拿到原始的笔，和以前一样。	Tap, swipe, and turn pages with the pen in apps that ignore it, such as WeChat Read (it acts as a finger, with no pressure; fast ink doesn't draw while this is on). Off: Android gets the raw pen, as before.
 微信读书阅读页不显示状态栏	Hide status bar in WeChat Read's reading view
+微信读书（在管理网页里连接后才显示）	WeChat Read (shown after connecting it in the admin web page)
 微信读书（墨水屏版）	WeChat Read (E-ink)
 忘了密码：用 USB 连电脑，在 Kindle 存储的 veradroid 文件夹里新建一个名为 reset-pin.txt 的文件（内容随意），	Forgot your passcode? Connect to a computer by USB and create a file named reset-pin.txt (any content) in the veradroid folder on the Kindle storage, 
 忘了密码：见“设置 - 设备与更新 - 锁屏密码”里的说明	Forgot your passcode? See the instructions in Settings - Device & updates - Lock screen passcode
+快刷黑白分明	High contrast in fast refresh
 快捷应用	Quick apps
 快满时自动扩大	Auto-expand when nearly full
 快速	Fast
@@ -2157,6 +2234,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 息屏	Screen off
 悉尼	Sydney
 惊蛰	Awakening of Insects
+惯性滑动	Fling scrolling
 想单独给某款 App 调刷新或字号点这里（不设则跟全局走）	Tune refresh or font size for a single app here (otherwise it follows global settings)
 想开哪个就开哪个，随时可以关掉搬回来；卸载 VeraDroid 也不会删这里的文件。	Turn on any you like and turn them off any time to move files back. Uninstalling VeraDroid doesn't delete the files here.
 想补充截图或录屏：用手机扫码，打开的反馈页已经填好机型和版本	To add screenshots or a screen recording, scan this with your phone. The feedback page that opens already has your model and version filled in.
@@ -2174,6 +2252,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 截图	Screenshot
 截图失败，请稍后重试	Screenshot failed. Please try again later.
 截屏失败	Screenshot failed
+所有应用都已经优化好了，不用再做	All apps are already optimized; nothing to do
 所选内容	the selected item
 所需工具没有执行权限，先更新一次系统	Required tools aren't executable. Update the system once first.
 手不释卷	Can't put it down
@@ -2197,6 +2276,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 手机浏览器打开：\n{0}\n确认绑定后自动继续下载	Open in your phone's browser:\n{0}\nThe download continues automatically after you confirm
 手机管理	Phone management
 手机管理、休眠、切换应用、关闭安卓	Phone management, sleep, switch apps, close Android
+手机管理已打开	Phone management is on
 手机管理没打开：	Phone management didn't start: 
 手机管理没打开：{0}	Phone management didn't start: {0}
 手机管理网页	Phone management page
@@ -2204,6 +2284,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 打不开 KOReader：{0}	Couldn't open KOReader: {0}
 打不开传输服务：	Can't start transfer service: 
 打不开传输服务：{0}	Can't start transfer service: {0}
+打不开这本书	Can't open this book
 打不开这本书：	Can't open this book: 
 打不开这本书：\n\n	Can’t open this book:\n\n
 打不开这本书：\n\n{0}	Can’t open this book:\n\n{0}
@@ -2214,13 +2295,15 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 打开	Open
 打开 Kindle 书库	Open Kindle Library
 打开 Wi-Fi	Turn on Wi-Fi
+打开 ›	Open ›
 打开下拉面板	Open pull-down panel
 打开书正文时让开（微信读书左下角自己有时间），回到书架再显示。	Steps aside while a book is open (WeChat Read shows the time in its bottom-left corner) and comes back on the bookshelf.
-打开传输	Open transfer
+打开传输	Start transfer
 打开内置阅读器或微信读书、多看、番茄、晋江等阅读应用后会自动记录时长	Reading time is recorded automatically when you open the built-in reader or reading apps such as WeChat Read, Duokan, Fanqie and JJWXC
 打开后，手机和 Kindle 连同一个 Wi-Fi，在浏览器里输入这里显示的地址和 PIN。	Once on, connect your phone and Kindle to the same Wi-Fi, then enter the address and PIN shown here in a browser.
 打开所有高级选项，自己调	Show all advanced options and tune it yourself
 打开文件	Open file
+打开时整屏刷新	Full refresh when opened
 打开自动调光	Turn on auto light
 打开蓝牙	Turn on Bluetooth
 打开软件商店	Open App Store
@@ -2244,6 +2327,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 找到 	Found 
 找到 {0} 项	{0} found
 找到了 	Found 
+找到了压缩包 {0}，要先解压：把里面的 .ifo、.idx、.dict（或 .dict.dz）几个文件放进 dict 文件夹。	Found archive {0}. Unpack it first: put the .ifo, .idx and .dict (or .dict.dz) files inside it into the dict folder.
 把 	Move 
 把 Android 存储从 	Resize Android storage from 
 把 Android 存储从 {0} 扩大到 {1}。不用重启，几秒到一分钟完成。	Expand Android storage from {0} to {1}. No restart needed; takes a few seconds to a minute.
@@ -2266,10 +2350,12 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 拒绝非受信任下载域名	Download blocked: untrusted domain
 拔线后再打开 VeraDroid（或从屏保醒来），密码就被清除，文件自动删掉。	then unplug and open VeraDroid again (or wake it from the screensaver). The passcode is cleared and the file is deleted automatically.
 拷贝没有成功	Copy failed
+持平	unchanged
 挂起	Suspend
 挂起：系统暂停在后台，再打开几秒就回到现在的界面，但 Kindle 可用内存会少一些。关闭：系统完全退出，内存全部还给 Kindle。	Suspend: Android pauses in the background and comes back to where you were in a few seconds, but Kindle has less free memory. Shut down: Android exits completely and all memory goes back to Kindle.
 挂起：系统暂停在后台，再打开几秒就回到现在的界面，但 Kindle 可用内存会少一些。关闭：系统完全退出，内存全部还给 Kindle。{0}	Suspend: Android pauses in the background and comes back to where you were in a few seconds, but Kindle has less free memory. Shut down: Android exits completely and all memory goes back to Kindle.{0}
 挂载 Kindle 原机书库（实验机型）	Mount Kindle's own library (experimental models)
+按书	By book
 按住左下角 2 秒	Hold the bottom-left corner for 2 seconds
 按应用统计	By app
 按时间自动调光	Auto-adjust light by time
@@ -2281,6 +2367,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 按键转发：运行中，正在接收 	Key forwarding: running, receiving from 
 按键转发：运行中，正在接收 {0}	Key forwarding: running, receiving from {0}
 按键转发：运行中，等翻页器连上（按一下它的键）	Key forwarding: running, waiting for the page turner (press any of its keys)
+按页全刷只算手动翻页	Full refresh counts only manual page turns
 挑一本书开始读	Pick a book to start reading
 挑灯夜读	Night owl
 换一张	Change
@@ -2300,9 +2387,11 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 排版中 · {0}%	Laying out · {0}%
 排版方向	Text direction
 接收 	Receiving 
+接着排	Continuous
 接近整屏	Almost full screen
 提交	Submit
 提交过的反馈的编号、处理进度和回复	IDs, progress and replies for feedback you've sent
+提示框（Toast）黑字白底	Toasts in black on white
 提示：修改后返回即自动保存；如需调整弹窗边框、滚动惯性、加粗字体、独立 DPI 等进阶参数，请前往「我的 › 使用模式」切换至资深模式。	Tip: changes save automatically when you go back. For advanced options like dialog borders, scroll inertia, bold fonts and per-app DPI, switch to Advanced mode in “Me › Usage mode”.
 插上 USB 线时询问	Ask when USB is connected
 插图	Illustration
@@ -2372,11 +2461,14 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 文件太大（超过 1 GB）	File too large (over 1 GB)
 文件太大（超过 512 KB），请下载后用电脑编辑	File too large (over 512 KB). Download it and edit it on a computer.
 文件太大（超过 8 MB）	File too large (over 8 MB)
+文件太大（超过 {0} MB），内存放不下。可以在电脑上把它分成几个文件再传	File too large (over {0} MB) to fit in memory. Split it into several files on a computer and send them again
 文件夹	Folder
 文件夹不存在	Folder doesn't exist
 文件夹名字不能用：	Invalid folder name: 
 文件夹名字不能用：{0}	Invalid folder name: {0}
 文件夹现在不能动	Folder can't be changed right now
+文件已经不在了：可能被删除或移走了。	The file is no longer there; it may have been deleted or moved.
+文件损坏，或不是有效的 EPUB。	The file is damaged or isn't a valid EPUB.
 文件系统检查没通过	File system check failed
 文件路径异常，拒绝删除	Unexpected file path; deletion refused
 文件路径校验失败	File path check failed
@@ -2476,6 +2568,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 显示、手势、系统和桌面设置都会回到默认值。	Display, gesture, system and home screen settings will all go back to their defaults.
 显示与刷新	Display & refresh
 显示与阅读	Display & reading
+显示大小（只对这个应用）	Display size (this app only)
 显示日期和在读进度	Show date and reading progress
 显示页脚	Show footer
 晋江文学城	JJWXC
@@ -2496,6 +2589,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 更改	Change
 更新	Update
 更新于 	Updated 
+更新于 {0} · 数据来自微信读书	Updated {0} · data from WeChat Read
 更新信息不完整	Update info incomplete
 更新内容暂时拿不到，可以在官网的“更新日志”页看。	Release notes aren't available right now. See the “Changelog” page on the website.
 更新到 	Update to 
@@ -2520,6 +2614,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 更省电；关掉这项后醒来马上就有网，但待机耗电会多	Saves more power. With this off you're online right after waking, but standby uses more battery
 曼谷 UTC+7	Bangkok UTC+7
 最久未用	Least recently used
+最后阅读：{0}	Last read: {0}
 最多 16 个字；留空就不显示。	Up to 16 characters; leave blank to hide it.
 最多 16 个字；留空恢复原来的名字	Up to 16 characters. Leave blank to restore the original name
 最多 16 个字；留空恢复原来的名字{0}。	Up to 16 characters. Leave blank to restore the original name{0}.
@@ -2547,11 +2642,13 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 最近阅读	Recently read
 最长连续（天）	Longest streak (days)
 月	/
+月#按钮	Month
 月不释卷	Month of reading
 有 	Items waiting to move: 
 有 {0} 项等着搬。要重启 Android 才会搬：重启后 Kindle 屏幕会显示进度（文件多的话要几分钟，请不要关机，电量低请先充电）。先拷贝、核对没有差别，才会删 Android 存储里的原件；中途断电也不会丢，下次启动接着搬。	Items waiting to move: {0}. They move only when Android restarts: the Kindle screen shows progress after the restart (this can take a few minutes with many files; don't power off, and charge first if the battery is low). Originals in Android storage are deleted only after copying and verifying there are no differences. A power loss midway won't lose anything; moving resumes at the next start.
 有些没有删掉	Some items weren't deleted
 有些没有完成	Some items weren't completed
+有动画	Animated
 有图片没删掉	Some images weren't deleted
 有应用想打开“允许安装来源不明的应用”。只有你自己正在安装某个应用时才需要允许。	An app wants to turn on “Allow apps from unknown sources”. Only allow this if you're installing an app yourself right now.
 有所得	Takeaways
@@ -2582,8 +2679,11 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 本书已读：{0}	This book: {0}
 本周	This week
 本周 WEEKLY	WEEKLY
+本周 · 比上周日均 {0}	This week · daily avg vs last week: {0}
 本周周票 ›	This week's ticket ›
+本周阅读	Read this week
 本周阅读时长	Reading time this week
+本地书库阅读器	Local library reader
 本月	This month
 本月阅读	This month
 本机 · 	This device · 
@@ -2600,6 +2700,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 札记满箧	Full notebook
 机型	Model
 条件满足后马上开始	Starts as soon as conditions are met
+来自微信读书	From WeChat Read
 极简全屏	Minimal full screen
 极速	Fastest
 极速 A2	Fastest A2
@@ -2652,6 +2753,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 楷体	Kai (calligraphic)
 概览	Overview
 模式	Mode
+模拟滑动	Simulate swipe
 横屏	Landscape
 横屏 270°（充电口在左）	Landscape 270° (port on left)
 横屏 270°（充电口在左，会重启）	Landscape 270° (port on left, restarts)
@@ -2672,12 +2774,14 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 正在下载新内核：	Downloading new engine: 
 正在下载新内核：{0} / {1} MB{2}{3}\n下完以后重启 Android 才会换。可以离开这一页，下载在后台继续。	Downloading new engine: {0} / {1} MB{2}{3}\nIt switches over after you restart Android. You can leave this page; the download continues in the background.
 正在下载预编译好的代码	Downloading precompiled code
+正在从微信读书取数据	Fetching data from WeChat Read
 正在优化 	Optimizing 
 正在优化 {0} 个应用（充电中）	Optimizing {0} apps (charging)
 正在优化 {0}（{1} / {2}）	Optimizing {0} ({1} / {2})
 正在优化…	Optimizing…
 正在优化应用	Optimizing apps
 正在优化应用{0}	Optimizing apps{0}
+正在优化桌面，稍后继续	Optimizing Home; will continue shortly
 正在使用\n暂不能删	In use\ncan't delete yet
 正在使用的 	Not deleting 
 正在使用，暂不能删	In use, can't delete yet
@@ -2687,7 +2791,6 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 正在关闭蓝牙…	Turning off Bluetooth…
 正在准备	Preparing
 正在切换为	Switching to 
-正在切换为{0}（约 20 秒）…	Switching to {0} (about 20 s)…
 正在切换到 	Switching to 
 正在切换到 {0}…（最多 40 秒）	Switching to {0}… (up to 40 seconds)
 正在切换到 {0}，请稍等…	Switching to {0}…
@@ -2718,6 +2821,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 正在安装… 已用 {0} 分钟	Installing… {0} min elapsed
 正在安装…（大应用可能要好几分钟）	Installing… (large apps can take several minutes)
 正在安装应用	Installing apps
+正在安装应用，装完马上继续	Installing an app; will continue right after
 正在安装更新，等装完再删。	An update is being installed. Delete after it finishes.
 正在导入…	Importing…
 正在开启无线 ADB 调试（30 分钟后自动关闭）	Turning on wireless ADB debugging (turns off after 30 min)
@@ -2777,7 +2881,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 正在通知宿主开始更新，请稍候…	Asking the Kindle side to start the update. Please wait…
 正在配对 	Pairing 
 正在配对 {0}…（最多 45 秒；有的翻页器要先按一下键）	Pairing {0}… (up to 45 seconds; some page turners need a key press first)
-正在重启安卓切换横屏（约 20 秒）	Restarting Android to switch to landscape (about 20 seconds)
+正在重启安卓切换横屏（约 1 分钟）	Restarting Android to switch to landscape (about a minute)
 正在验证绑定码…	Verifying link code…
 正常	Normal
 正式版经过完整验证，适合日常稳定使用；测试版可抢先体验新功能与修复。	Stable is fully tested and best for everyday use. Beta gets new features and fixes early.
@@ -2788,8 +2892,11 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 每 	Full refresh every 
 每 10 页	Every 10 pages
 每 100 页	Every 100 pages
+每 20 次刷新	Every 20 refreshes
 每 20 页	Every 20 pages
 每 3 页	Every 3 pages
+每 30 次刷新	Every 30 refreshes
+每 50 次刷新	Every 50 refreshes
 每 50 页	Every 50 pages
 每 6 页	Every 6 pages
 每 8 页	Every 8 pages
@@ -2869,6 +2976,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 没有被滤成白的部分再压深一档：浅灰的字变黑，更清楚；图片会偏暗。	Parts not turned white are darkened one step: light gray text turns black and is clearer, but images get darker.
 没有读到已保存的网络	Couldn't read saved networks
 没有读到已保存的网络。	Couldn't read saved networks.
+没有读这个文件的权限。把它重新拷进书库再试。	No permission to read this file. Copy it into the Library again and retry.
 没有调整：	Not resized: 
 没有调整：{0}	Not resized: {0}
 没有这个应用	No such app
@@ -2913,7 +3021,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 添加书签	Add bookmark
 添加小部件	Add widget
 添加笔记	Add note
-清后台	Clear background
+清后台	Clear apps
 清后台 · 提速 · 省电	Clear background · Speed up · Save power
 清后台 › 提速 › 省电	Clear background › Speed up › Save power
 清掉更新、卸载、安装失败后留下的没用的占用（旧系统备份、残留的系统盘镜像等），完成后显示 Kindle 可用空间。书、应用数据和备份都不动。	Removes unused leftovers from updates, uninstalls and failed installs (old system backups, leftover system disk images, etc.), then shows Kindle's free space. Books, app data and backups are not touched.
@@ -2943,11 +3051,13 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 滑动刷新合并	Merge refreshes while scrolling
 滑动跟手，适合刷网页	Smooth scrolling, good for web browsing
 滚动、拖动列表时先用黑白快刷跟上手指，停下约 0.3 秒后再用 16 级灰度补刷清残影。	While scrolling or dragging lists, a quick black-and-white refresh keeps up with your finger, then about 0.3 seconds after you stop, a 16-level grayscale pass clears ghosting.
+滚动后补刷	Refresh after scrolling
+滚动方式	Scrolling style
 滚动更跟手（极速 A2）	More responsive scrolling (Turbo A2)
 滚动的应用里翻页键翻一整屏	Page buttons scroll a full screen in scrolling apps
 漫画 / 图片二次清晰刷新	Extra sharp refresh for comics / images
 漫画 / 插图用细密网点模拟更多灰阶（推荐开）	Uses fine dots in comics / illustrations to simulate more gray levels (recommended on)
-漫画/均衡	Comics/Balanced
+漫画/均衡	Balanced
 漫画与资讯	Comics & news
 漫画网点抖动	Comic dithering
 灯光	Light
@@ -2977,6 +3087,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 版本 	Version 
 版本 · 内存 · 阅读档案 · 使用统计 · 问题反馈	Version · Memory · Reading history · Usage stats · Feedback
 特大	Extra large
+特大 380	Extra large 380
 状态	Status
 状态 · STATUS	STATUS
 状态栏	Status bar
@@ -2987,7 +3098,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 现在前台是桌面：长按桌面上的应用图标，选“应用优化”	The home screen is in front: long-press an app icon on the home screen and choose “App tuning”
 现在可用内存 	Free memory now 
 现在可用内存 {0} MB{1}	Free memory now {0} MB{1}
-现在回 Kindle 一定是完全退出：“Android 运行时 Kindle 界面”设成了“停掉”（小内存机型默认如此）。想挂起，先把那一项改成“冻结”或“只暂停”（设置 › 性能与维护 › 系统与性能），下次启动生效。	Going back to Kindle currently always exits Android completely, because “Kindle UI while Android runs” is set to “Stop” (the default on low-memory models). To keep Android suspended, change that setting to “Freeze” or “Pause only” (Settings › Performance & maintenance › System & performance). It takes effect the next time Android starts.
+现在回 Kindle 一定是完全退出：“Android 运行时 Kindle 界面”设成了“停掉”（小内存机型默认如此）。想挂起，先把那一项改成“冻结”或“只暂停”（在“系统与性能”里），下次启动生效。	Going back to Kindle currently always exits Android completely, because “Kindle interface while Android runs” is set to “Stop” (the default on low-memory models). To keep Android suspended, change that setting to “Freeze” or “Pause only” (under “System & performance”). It takes effect the next time Android starts.
 现在是	Current
 现在是 	Current: 
 现在是 {0}。这次更新的内容：	Current: {0}. What's new:
@@ -3039,15 +3150,19 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 电量 {0}%  ·  存储已用 {1}%	Battery {0}%  ·  Storage used {1}%
 电量、阅读时长与多设备同步	Battery, reading time & multi-device sync
 电量低	Battery low
+电量低于 20%，插上电源后继续	Battery below 20%; will continue once plugged in
+电量低，应用优化暂停：充电或电量回到 {0}%	Battery low, app optimization paused: charge it or wait until the battery is back to {0}%
 电量只剩 	Battery at 
 电量只剩 {0}%，请尽快充电	Battery at {0}%. Please charge soon
 电量只剩 {0}%，马上就要关机了，请现在充电	Battery at {0}%. The device will shut down soon. Charge it now
 电量太低，请先充电	Battery too low, charge first
 画面	Display
-画面顺时针转。同向翻转（0°↔180° / 90°↔270°）立即生效；横竖互换会弹窗确认后重启 Android（约 20 秒）。	Rotates the screen clockwise. Flipping within the same orientation (0°↔180° / 90°↔270°) applies right away; switching between portrait and landscape asks first, then restarts Android (about 20 seconds).
+画面最长等待	Maximum screen wait
+画面顺时针转。同向翻转（0° / 180°、90° / 270°）立即生效；横竖互换会弹窗确认后重启 Android（约 1 分钟）。	Rotates the screen clockwise. Flipping within the same orientation (0° / 180° or 90° / 270°) applies right away; switching between portrait and landscape asks first, then restarts Android (about a minute).
 界面刷新节奏	UI refresh rate
 界面字号	Text size
 界面字重	Text weight
+界面残影定时全刷	Periodic full refresh for ghosting
 界面风格	Interface style
 番茄免费小说	Fanqie Novel
 白天	day
@@ -3072,6 +3187,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 目标文件夹不存在	Destination folder doesn't exist
 目标文件夹：	Destination folder: 
 目标文件夹：{0}	Destination folder: {0}
+直接跳到停止位置	Jump straight to where it stops
 相当于返回键。	Same as the Back button.
 相机照片 DCIM	Camera photos (DCIM)
 省电	Power saving
@@ -3091,7 +3207,9 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 确认切换	Switch
 确认开启	Turn on
 确认移动	Confirm move
+离开后自动停止（省内存）	Stop automatically after leaving (saves memory)
 离线 · 上次更新 	Offline · Last updated 
+离线 · 上次更新 {0}	Offline · last updated {0}
 离线更新	Offline update
 秋分	Autumn Equinox
 移到最上	Move to top
@@ -3125,6 +3243,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 竖排翻页	Vertical page turns
 竖排（从右往左）	Vertical (right to left)
 章 · 	 · 
+章节另起一页	Start chapters on a new page
 端口 	Port 
 端口 5555 没能放行到 Android（网络转发失败）	Couldn't forward port 5555 to Android (network forwarding failed)
 端口 {0} 等都被别的程序占用了	Port {0} and others are all in use by other programs
@@ -3147,6 +3266,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 笔记：{0}	Note: {0}
 第	Ch. 
 第 	Page 
+第 {0} / {1} 页	Page {0} / {1}
 第 {0} 章	Chapter {0}
 第 {0} 节	Section {0}
 第 {0} 页	Page {0}
@@ -3160,8 +3280,12 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 第三方应用（微信读书等）里的字号，当前：	Text size in third-party apps (WeChat Read, etc.). Current: 
 第三方应用（微信读书等）里的字号，当前：{0}。单个应用另设的字号在“应用优化”里。	Text size in third-party apps (WeChat Read, etc.). Current: {0}. Per-app text size is set in "App tuning".
 等了 6 分钟没有结果	No result after 6 minutes
+等你不用这个应用时再优化（回到桌面或换别的应用就开始）	Will optimize when you're not using this app (starts when you go back to Home or switch apps)
 等太久没有回应	No response for too long
+等它退出后再优化：它还在后台运行（有服务在跑），在“切换应用”里把它划掉就能马上开始	Will optimize after it exits: it's still running in the background (a service is running). Swipe it away in “Switch apps” to start right away
 等宽	Monospace
+等应用退出后再优化	Will optimize after the app exits
+等应用退出后再优化（它还在后台运行，空闲时请 Android 结束它）	Will optimize after the app exits (it's still running in the background; Android will be asked to close it when idle)
 等待优化应用	Waiting to optimize apps
 等待优化应用{0}	Waiting to optimize apps{0}
 等待开始下载（约 45 MB）…	Waiting to download (about 45 MB)…
@@ -3185,6 +3309,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 系统 OTA 更新	System OTA update
 系统与存储	System and storage
 系统与性能	System & performance
+系统刚启动，等它稳定一两分钟再继续优化	The system just started; optimization will continue after it settles for a minute or two
 系统字体	System font
 系统字体已设为 	System font set to 
 系统字体已设为 {0}	System font set to {0}
@@ -3192,12 +3317,14 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 系统更新	System update
 系统服务未响应，正在重启服务…	System service not responding. Restarting it…
 系统服务未响应，正在重启服务…{0}\n若一直没有反应：长按屏幕左下角 2 秒回到 Kindle。	System service not responding. Restarting it…{0}\nIf nothing happens, press and hold the bottom-left corner for 2 seconds to go back to Kindle.
+系统栏浅色	Light system bars
 系统版本	System version
 系统黑体	System sans
 系统默认	System default
 紧凑	Compact
 累计	All time
 累计 100 天读满 5 分钟（不必连续）	Read at least 5 minutes on 100 days in total (not necessarily in a row)
+累计 {0} · {1} · 最后 {2}	Total {0} · {1} · Last {2}
 累计划线 / 笔记 10 条	10 highlights / notes in total
 累计划线 / 笔记 100 条	100 highlights / notes in total
 累计划线 / 笔记 500 条	500 highlights / notes in total
@@ -3206,6 +3333,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 累计阅读 100 小时	Read for 100 hours in total
 累计阅读 1000 小时	Read for 1000 hours in total
 累计阅读 500 小时	Read for 500 hours in total
+累计阅读：{0}	Total reading: {0}
 累计（小时）	Total (hours)
 约 	About 
 约 {0}% / 小时	About {0}%/hour
@@ -3257,7 +3385,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 网络中断，正在从断点继续下载（第 	Network interrupted, resuming download (attempt 
 网络中断，正在从断点继续下载（第 {0} 次）…	Network interrupted, resuming download (attempt {0})…
 网络名不能为空	Network name can't be empty
-网络名里有特殊字符，请在 Kindle 设置里连接	The network name has special characters. Connect to it in Kindle settings.
+网络名里有特殊字符，请在 Kindle 设置里连接	The network name has special characters. Connect to it in Kindle settings
 网络名（区分大小写）	Network name (case-sensitive)
 网络太慢，	Network too slow: 
 网络太慢，{0}。再点一次安装会从断点继续	Network too slow: {0}. Tap Install again to resume where it stopped
@@ -3270,6 +3398,10 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 网络错误	Network error
 网页内核	Web engine
 网页内核（实验）	Web engine (experimental)
+网页字号	Web text size
+网页文字加粗	Bold web text
+网页文字纯黑	Pure black web text
+网页自定义样式（oec/包名.css）	Custom web style (oec/<package>.css)
 翻到第几条	Go to item number
 翻转	Swapped
 翻转实体翻页键	Swap page-turn buttons
@@ -3277,6 +3409,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 翻页	Pages
 翻页动画	Page-turn animation
 翻页动画(实验)	Page animation (experimental)
+翻页动画合并（应用自己有翻页动画时只刷最后一帧）	Merge page-turn animation (when the app animates page turns, refresh only the last frame)
 翻页动画方向	Page-turn animation direction
 翻页动画方向已设为「	Page-turn animation direction set to “
 翻页动画方向已设为「{0}」	Page-turn animation direction set to “{0}”
@@ -3288,7 +3421,10 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 翻页器断开再连上后生效	Takes effect after the page turner reconnects
 翻页器的“下一页 / 上一页”发给应用的是	Page turner “Next / Previous” is sent to apps as
 翻页键	Page keys
+翻页键改成点屏幕右侧 / 左侧（应用不认翻页键时用）	Page keys tap the right / left side of the screen (for apps that ignore page keys)
 翻页（默认）	Page turn (default)
+翻页：{0} 页	Pages turned: {0}
+老机型刷新兼容模式	Older-model refresh compatibility
 老版本做的书库备份，下次更新时会用它补回缺的书一次。	A library backup made by an older version. It will be used once at the next update to restore missing books.
 老版本做的书库备份，已经用来补过书。	A library backup made by an older version. It has already been used to restore books.
 耗电	Power usage
@@ -3324,6 +3460,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 自动调光已开，已换成现在这一段的灯光	Auto light on. Switched to the current period’s light
 自动（Wi-Fi 给的）	Auto (from Wi-Fi)
 自动（同 Kindle）	Auto (same as Kindle)
+自动（多看算法）	Auto (Duokan method)
 自动（推荐）	Auto (recommended)
 自动（推荐）：平时省电，传书或大量下载时自动提速；始终省电：最省电但下载慢；运行时关闭：下载快、耗电多。回到 Kindle 和屏保时一律还给 Kindle。	Auto (recommended): saves power normally and speeds up when sending books or downloading a lot. Always save: uses the least power but downloads slowly. Off while running: fast downloads, more battery use. Wi-Fi is always handed back to Kindle when you return to Kindle or the screensaver.
 自动（路由器）	Auto (router)
@@ -3413,6 +3550,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 诊断 {0} 秒没有结果：再点一次开始诊断	No diagnostic result after {0} seconds. Tap Run diagnostics again
 诊断包包含：机型、固件和 VeraDroid 版本；Kindle 的内核日志（dmesg、last_kmsg）、启动参数（/proc/cmdline）、	The diagnostic package includes: model, firmware and VeraDroid version; Kindle kernel logs (dmesg, last_kmsg), boot parameters (/proc/cmdline), 
 词典里没查到	Not found in dictionary
+词典里没查到（有词典读取出错，可能文件不完整，请重新拷一遍）	Not found in dictionary (a dictionary could not be read; its files may be incomplete, please copy it again)
 询问	Ask
 该字体不兼容当前系统（可能为可变字体或格式损坏），已阻止启用以防白屏	This font isn't compatible with the current system (it may be a variable font or damaged), so it was blocked to prevent a blank screen
 该应用字号已选「	Text size for this app: “
@@ -3455,6 +3593,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 读完日期 · END	END
 读完第一本书，拿到第一张读书票	Finish your first book and get your first reading ticket
 读完（本）	Books finished
+读完：{0}	Finished: {0}
 读过	Read
 读过的书会排在这里	Books you've read will show up here
 调光	Dimming
@@ -3483,6 +3622,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 超过 15 秒未收到宿主响应：请尝试重启 VeraDroid 或检查网络连接后再试。	No response from the Kindle side for over 15 seconds. Try restarting VeraDroid or check your network connection, then try again.
 超过上限	Over the limit
 超黑	Extra dark
+跟手快刷	Fast refresh while moving
 跟随	Follow
 跟随 Kindle	Follow Kindle
 跟随 Kindle：与原系统一致；也可以固定成 24 小时或 12 小时制。	Follow Kindle: same as the original system. You can also fix it to 24-hour or 12-hour time.
@@ -3539,6 +3679,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 还在读这本书，读好就翻	Still loading this book. The page will turn when it’s ready
 还有 	Plus 
 还有 {0} 条	{0} more
+还没取到微信读书的数据	No WeChat Read data yet
 还没安装 Vera 输入法（VeraIME.apk）	Vera keyboard (VeraIME.apk) is not installed
 还没开始	Not started yet
 还没挑	None chosen
@@ -3550,6 +3691,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 还没有安装应用	No apps installed yet
 还没有应用	No apps yet
 还没有应用，从软件商店装一个	No apps yet. Install one from the App Store
+还没有本地书的阅读记录。用内置阅读器读书后，这里会按书列出阅读时间、进度和最后阅读的时间。	No reading records for local books yet. After you read with the built-in reader, each book will be listed here with its reading time, progress and when you last read it.
 还没有生词。\n\n在 VeraDroid 阅读器里长按一个字或单词 › 查词 › “加入生词本”；	No words yet.\n\nIn the VeraDroid reader, long-press a character or word › Look up › “Add to vocabulary”;
 还没有用户上传的应用。在 veradroid.wenjin.jp 登录后可以上传。	No user-uploaded apps yet. Sign in at veradroid.wenjin.jp to upload one.
 还没有绑定账号	No account linked yet
@@ -3557,6 +3699,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 还没有词典	No dictionary yet
 还没有词典：把 StarDict 格式的词典放进 Kindle 书库的 dict 文件夹。	No dictionary yet: put a StarDict dictionary in the dict folder of the Kindle library.
 还没有读完的书。\n\n读完一本书（在内置阅读器里读到最后一页，或在书库里长按书 › 标为已读），会得到一张读完票：印着书名、读书起止日期、阅读时长、你的评分和第一条划线。	No finished books yet.\n\nFinish a book (read to the last page in the built-in reader, or press and hold a book in the Library › Mark as read) to get a finished-book ticket. It shows the title, the dates you started and finished, reading time, your rating and your first highlight.
+还没有连接微信读书	WeChat Read is not connected
 还没有配对过的设备。	No paired devices yet.
 还没有高亮或笔记。\n\n在正文中长按任意句子/段落（或开启「划词高亮模式」）即可添加高亮与笔记，自动导出到 /sdcard/VeraDroid/notes/。	No highlights or notes yet.\n\nLong-press any sentence or paragraph in the text (or turn on highlight mode) to add highlights and notes. They’re exported automatically to /sdcard/VeraDroid/notes/.
 还没绑定官网账号：先在 设置 › 系统 › 绑定账号 里绑定	Not linked to a website account yet: link it first in Settings › System › Link account
@@ -3579,9 +3722,11 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 这个字体已经从商店下架了	This font has been removed from the store
 这个字体文件打不开（可能损坏了）。	Can't open this font file (it may be damaged).
 这个小部件已经不在了（应用被卸载？）。在“我的／首页卡片”里移除。	This widget is no longer available (app uninstalled?). Remove it in “Me / Home cards”.
+这个应用不能优化（没有装在数据区）	This app can't be optimized (it isn't installed in the data partition)
 这个应用不能打开	This app can't be opened
 这个应用已经从商店下架了	This app has been removed from the store
 这个应用已经卸载了。	This app has been uninstalled.
+这个应用很大，优化时很占内存：等你回到桌面再做，免得挤掉正在用的应用	This app is large and optimizing it uses a lot of memory: it will wait until you're back on Home so it doesn't push out the app you're using
 这个文件不能在这里删除	This file can't be deleted here
 这个文件不能在这里打开	This file can't be opened here
 这个文件名不能在这里删	This file name can't be deleted here
@@ -3592,6 +3737,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 这个文件夹里有 Kindle 脚本，不能改名	This folder contains Kindle scripts and can't be renamed
 这个文件夹里有 Kindle 脚本，网页里只读	This folder contains Kindle scripts, so it's read-only here
 这个月读了 	Read on 
+这个月读了 {0} 天，共 {1}。读满 {2} 分钟底下一条黑带，满一小时整格涂黑；左右划动换月份。	Read on {0} days this month, {1} in total. A black bar at the bottom means at least {2} minutes; a fully black square means an hour or more. Swipe left or right to change months.
 这个网络名太长或含有特殊字符，无法切换	This network name is too long or has special characters and can't be switched to
 这个网络名太长或含有特殊字符，无法连接	This network name is too long or has special characters and can't be connected
 这个网络需要密码	This network needs a password
@@ -3621,10 +3767,12 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 这是一个空文件	This file is empty
 这是个文件夹，不删	This is a folder, not deleted
 这本 MOBI 里没有读得出来的文字	No readable text in this MOBI
+这本书太大，内存不够打开。	This book is too large to open with the available memory.
 这本书已经不在了	This book is no longer here
 这本书有 DRM 加密（多半是从亚马逊买的），内置阅读器打不开。没有加密的 MOBI / AZW3 可以直接读	This book is DRM-protected (most likely bought from Amazon), so the built-in reader can’t open it. MOBI / AZW3 files without DRM can be read directly
 这本书没有 VeraDroid 能读的格式	This book has no format VeraDroid can read
 这本书没有目录，也还没有书签。	This book has no table of contents and no bookmarks yet.
+这本书的累计阅读时间、进度和阅读日期会从阅读档案里删掉，删了不能恢复。\n\n不动：书本身、阅读位置和书签、划线笔记、每天的阅读时长（日历、连续天数）、成就和读书票。	The total reading time, progress and reading dates of this book will be removed from your reading profile. This can't be undone.\n\nNot affected: the book itself, reading position and bookmarks, highlights and notes, daily reading time (calendar, streak), achievements and reading tickets.
 这本书里没有读得出来的文字	No readable text in this book
 这次更新的内容：	What's new:
 这次更新的备份要等第一次开机核对完书库才能删。	This update's backup can be deleted only after the library is checked on first boot.
@@ -3637,10 +3785,15 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 这里没有能选的文件	No files to choose here
 进度 	Progress 
 进度 {0}%	Progress {0}%
+进度未知	Progress unknown
 进度格式不对	Invalid progress format
 进度：	Progress: 
 进度：{0} / {1}	Progress: {0} / {1}
+进度：{0}%	Progress: {0}%
+进度：已读完	Progress: finished
+进度：未知	Progress: unknown
 进阶设置	Advanced settings
+连不上微信读书（没网或超时），显示的是上次的结果	Cannot reach WeChat Read (offline or timed out); showing the last result
 连不上更新服务器	Can't reach the update server
 连不上服务器（连接被拒绝 / 被拦截）：换个网络再试	Can't connect to the server (connection refused or blocked). Try another network
 连不上网	Can’t connect to the internet
@@ -3652,6 +3805,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 连接 {0} 失败：{1}{2}	Couldn't connect to {0}: {1}{2}
 连接中断（	Connection lost (
 连接中断（{0} / {1} MB）	Connection lost ({0} / {1} MB)
+连接已失效，请重新获取 Key	Connection expired. Please get a new key.
 连续 100 天每天读满 5 分钟	Read at least 5 minutes a day for 100 days in a row
 连续 3 天每天读满 5 分钟	Read at least 5 minutes a day for 3 days in a row
 连续 30 天每天读满 5 分钟	Read at least 5 minutes a day for 30 days in a row
@@ -3697,6 +3851,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 邮箱是空的	Inbox is empty
 部分机器可能偶尔卡一下，会自动恢复	Some devices may pause briefly now and then; they recover automatically
 部分目录、链接或插图超出读取上限	Some contents entries, links or images exceed the read limit
+都优化好了：没有需要优化的应用	All done: no apps need optimizing
 都好了才退出 Android 安装，装完自动回来。关掉这个窗口不影响更新，进度也可以在 设置 › 设备与关于 里看。	and only exits Android to install once everything is ready, then comes back automatically. Closing this window doesn't stop the update; you can also check progress in Settings › Device & about.
 都当翻页器	Always page turner
 配对	Pair
@@ -3704,7 +3859,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 配对失败：{0} 拒绝了配对。让它重新进入配对模式再点一次。	Pairing failed: {0} refused to pair. Put it back in pairing mode and tap it again.
 配对超时：确认 	Pairing timed out: make sure 
 配对超时：确认 {0} 在配对模式（指示灯快闪），再点一次。	Pairing timed out: make sure {0} is in pairing mode (light blinking fast), then tap it again.
-重力自动翻转（0°↔180°）	Auto flip by gravity (0°↔180°)
+重力自动翻转（0° / 180°）	Auto flip by gravity (0° / 180°)
 重启	Restart
 重启 Android	Restart Android
 重启 Android 后换回自带内核，并删掉下载的新内核（约 80 MB）和它的网页数据。	After restarting Android, switches back to the built-in engine and deletes the downloaded engine (about 80 MB) and its web data.
@@ -3712,11 +3867,11 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 重启 Android 后搬回 Android 存储	Moves back to Android storage after Android restarts
 重启 Android 后生效。每个用网页的应用多占几十到一百多 MB 内存。切回自带内核后重启即可恢复并清理下载包。	and takes effect after restarting Android. Each app that uses web pages takes tens to over a hundred MB more memory. Switching back to the built-in engine and restarting restores it and removes the download.
 重启 Android 后生效。每个用网页的应用多占几十到一百多 MB 内存，打开网页也慢一点。两个内核的网页登录各自保存：	and takes effect after restarting Android. Each app that uses web pages takes tens to over a hundred MB more memory, and pages open a bit slower. Each engine keeps its own web sign-ins: 
-重启 Kindle 或系统完全退出后再进来时，不停在桌面，直接打开最后在用的阅读应用（如微信读书）。从挂起恢复本来就回到原来的界面。	After restarting Kindle or a full shutdown, open the reading app you last used (such as WeChat Read) instead of the home screen. Resuming from suspend already returns to where you were.
+重启 Kindle 或系统完全退出后再进来时，不停在桌面，直接打开最后在用的阅读应用（如微信读书）；最后看的是自带阅读器里的书，就直接翻开那本。从挂起恢复本来就回到原来的界面。	After restarting Kindle or a full shutdown, open the reading app you last used (such as WeChat Read) instead of the home screen; if you were last in the built-in reader, that book opens. Resuming from suspend already returns to where you were.
 重启后跳过亚马逊书库直接进入 VeraDroid（三层防变砖保护）	Skip the Amazon Library on restart and go straight into VeraDroid (3-layer brick protection)
 重启后跳过亚马逊书库直接进入 VeraDroid，省下 80-130 MB 内存；自带三层防变砖保护（不改原生分区，连败 2 次自动关闭）。	After a restart, skips the Amazon Library and goes straight into VeraDroid, saving 80–130 MB of memory. Comes with three layers of protection against bricking (system partitions are not modified, and it turns itself off after 2 failed starts in a row).
 重启安卓	Restart Android
-重启或系统完全退出后再进来，直接打开最后在用的阅读应用（如微信读书），不停在桌面	After a restart or full exit, open the last reading app you used (like WeChat Read) instead of the home screen
+重启或系统完全退出后再进来，直接打开最后在用的阅读应用（如微信读书）或自带阅读器里最后看的那本书，不停在桌面	After a restart or full exit, open the last reading app you used (like WeChat Read), or the book you last read in the built-in reader, instead of the home screen
 重启系统	Restart
 重启系统？	Restart system?
 重命名	Rename
@@ -3780,11 +3935,12 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 阅读档案同步失败 (HTTP {0})	Reading history sync failed (HTTP {0})
 阅读档案同步失败：	Reading history sync failed: 
 阅读档案同步失败：{0}	Reading history sync failed: {0}
+阅读档案里这本书的累计时间、进度和日期。默认保留。	The total time, progress and dates for this book in your reading profile. Kept by default.
 阅读统计	Reading stats
 阅读统计多设备互通	Multi-device reading stats
 阅读翻页动画	Page-turn animation
 阅读翻页动画（实验）	Page-turn animation (experimental)
-阅读翻页滑动方向，可关闭、自动前后页、跟随手势或固定单手翻页方向。	Slide direction for page turns while reading: off, automatic forward/back, follow your gesture, or a fixed one-handed direction.
+阅读时翻页动画往哪边滑。只改动画，不改点哪边翻页。	Which way the page-turn animation slides while reading. Tap areas are not changed.
 阅读背景	Reading background
 阅读背景透明度	Background opacity
 阅读记录 · READING LOG · 	READING LOG · 
@@ -3801,7 +3957,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 阿里 223.5.5.5	Alibaba 223.5.5.5
 附上新的诊断日志（要一两分钟，日志里可能有打开过的网址和书名）	Attach new diagnostic logs (takes a minute or two; logs may include web addresses and book titles you opened)
 附近	Nearby
-附近没有找到这个网络，靠近路由器后再试	This network wasn't found nearby. Move closer to the router and try again.
+附近没有找到这个网络，靠近路由器后再试	This network wasn't found nearby. Move closer to the router and try again
 附近没有搜到网络	No networks found nearby
 附近没有搜到网络。隐藏的网络（不广播名字）请手动输入。	No networks found nearby. For a hidden network (one that doesn't broadcast its name), enter it manually.
 附近的网络	Nearby networks
@@ -3822,8 +3978,8 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 需要 multipart 上传	Multipart upload required
 需要密码	Password required
 需要绑定账号后下载	Link your account to download
-需要重启 Android 才能让其他应用也用这个字体（约 15 秒）。桌面和阅读器已经换好了。	Restart Android so other apps use this font too (about 15 seconds). Home and the Reader already use it.
-需要重启 Android 才能让其他应用生效（约 15 秒）。	Restart Android for this to take effect in other apps (about 15 seconds).
+需要重启 Android 才能让其他应用也用这个字体（约 1 分钟）。桌面和阅读器已经换好了。	Restart Android so other apps use this font too (about a minute). Home and the Reader already use it.
+需要重启 Android 才能让其他应用生效（约 1 分钟）。	Restart Android for this to take effect in other apps (about a minute).
 霜降	Frost’s Descent
 霾	Haze
 静置后自动锁屏省电（点一下直选）	Locks the screen after idle to save power (tap to pick)
@@ -3840,6 +3996,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 页面已过期，请刷新	Page expired. Please refresh
 顶栏文字	Top bar text
 顶部留白	Top margin
+顶部留白（搜索栏贴着屏幕顶时用）	Top margin (for apps whose search bar hugs the top edge)
 风格	Style
 首尔 UTC+9	Seoul UTC+9
 首行缩进	First-line indent
@@ -3851,8 +4008,10 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 首页卡片大小已设为「{0}」：{1}	Home card size set to “{0}”: {1}
 首页卡片（从上到下）	Home cards (top to bottom)
 首页最上面的大标题（顶栏左边的小字在下面“顶栏文字”里单独改）。	The large title at the top of the front page (the small text on the left of the top bar is set separately in "Top bar text" below). 
+首页的标题和卡片挪到下半屏，上面多一个大的“下拉面板”按钮（只改“首页”标签，文件 / 应用 / 我的不变）。	Moves the Home title and cards to the lower half of the screen, with a large "Quick panel" button above them (only the Home tab changes; Files / Apps / Me stay the same).
 首页紧凑排布、隐藏菜单按钮，设置页折叠进阶项	Compact home layout, menu button hidden, advanced settings collapsed
 马上开始	Starting soon
+马上开始…	Starting soon…
 高	High
 高亮	Highlight
 高度：中	Height: Medium
@@ -3882,7 +4041,6 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 默认：返回。	Default: back.
 （PNG / JPG 照常使用）	 (PNG / JPG still work)
 （{0} 个文件夹不能移入自身）	({0} folders can't be moved into themselves)
-（{0} 个版本{1}）	 ({0} versions{1})
 （{0} 秒）	 ({0} s)
 （{0} 项原位置受保护保留，已复制到目标目录）	({0} protected at the original location, so copied to the destination instead)
 （{0} 项受保护跳过）	({0} protected, skipped)
@@ -3918,7 +4076,8 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 （现在）	 (current)
 （空间不够）	 (not enough space)
 （第 	 (page 
-（第 {0} / {1} 批）	(page {0} / {1})
+（第 {0} / {1} 批）	 (page {0} / {1})
+（第 {0} / {1} 页）	 (page {0} / {1})
 （系统现在用 	 (system is using 
 （约 20 秒）…	 (about 20 s)…
 （约半分钟内执行）	 (within about half a minute)
@@ -3985,6 +4144,1350 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 ；有搬不了的文件留在 {0}_in_image 文件夹	; files that couldn't be moved are in the {0}_in_image folder
 ［图：	[Image: 
 ［图：{0}］	[Image: {0}]
-这个月读了 {0} 天，共 {1}。读满 {2} 分钟底下一条黑带，满一小时整格涂黑；左右划动换月份。	Read on {0} days this month, {1} in total. A black bar at the bottom means at least {2} minutes; a fully black square means an hour or more. Swipe left or right to change months.
-。读满 	 in total. A black bar at the bottom means at least 
- 分钟底下一条黑带，满一小时整格涂黑；左右划动换月份。	 minutes; a fully black square means an hour or more. Swipe left or right to change months.
+Wi-Fi 省电已设为「{0}」：操作、下载或传书时自动提速，静止阅读时省电	Wi-Fi power saving set to “{0}”: speeds up automatically while you use the device, download or send books, and saves power while you read
+点屏幕两侧翻页（短按左 / 右侧 = 上 / 下一页，中间照常）	Tap screen sides to turn pages (short tap left / right = previous / next page; the middle works as usual)
+点屏翻页左右对调	Swap left / right for side-tap page turns
+点屏翻页发的键（不翻页时换成音量键）	Key sent by side taps (use volume keys if pages don't turn)
+左右各 25%	25% each side
+左右各 33%	33% each side
+全屏下一页（左边 15% 上一页）	Full screen: next page (left 15% = previous)
+全屏点按下一页（左边 15% 上一页）	Tap anywhere for next page (left 15% = previous)
+全屏点按翻页：短按哪里都是下一页，只有左边 15% 的窄边是上一页（左右对调时窄边在右边）；顶部和底部的工具栏、长按和滑动照常	Full-screen tap page turns: a short tap anywhere turns to the next page; only a narrow strip on the left (15%) goes back a page (on the right when swapped). Toolbars at the top and bottom, long presses and swipes work as usual
+已关闭点屏幕两侧翻页：点哪里都交给应用	Side-tap page turns off: every tap goes to the app
+点屏幕两侧翻页已设为「{0}」：短按左侧上一页、右侧下一页，中间、长按和滑动照常	Side-tap page turns set to “{0}”: a short tap on the left goes back a page, on the right forward; the middle, long presses and swipes work as usual
+点屏翻页已左右对调：短按左侧下一页、右侧上一页	Side taps swapped: a short tap on the left turns forward, on the right back
+点屏翻页恢复左侧上一页、右侧下一页	Side taps back to normal: left = previous page, right = next page
+点屏翻页改发音量键（应用不认翻页键时用）	Side taps now send volume keys (for apps that ignore page keys)
+点屏翻页发翻页键	Side taps send page keys
+应用弹窗的按钮点不动时，先在这里关掉点屏翻页	If a button in an app's pop-up won't respond, turn side-tap page turns off here first
+推荐设置	Recommended settings
+已套用推荐设置	Recommended settings applied
+已是推荐设置	Already using the recommended settings
+一键套用	Apply
+撤销	Undo
+已套用推荐设置，切入该应用立即生效	Recommended settings applied; they take effect as soon as you switch to the app
+已撤销推荐设置，恢复成套用前的样子	Recommended settings undone; back to how they were before
+点屏翻页左右各 {0}%	Side-tap page turns, {0}% each side
+点屏翻页关	Side-tap page turns off
+点屏翻页不对调	Side taps not swapped
+点屏翻页发音量键	Side taps send volume keys
+翻页键改成点屏幕两侧	Page keys tap the screen sides
+翻页键不改成点屏	Page keys not turned into taps
+翻页键当音量键	Page keys act as volume keys
+翻页键模拟滑动	Page keys act as swipes
+翻页键照常	Page keys as usual
+要先在微信读书的阅读设置里打开“音量键翻页”，没开的话，点两侧不会翻页	Turn on “Volume keys turn pages” in WeChat Read's reading settings first; otherwise tapping the sides won't turn pages
+读书专注时段	Reading focus time
+现在是读书时间	It's reading time
+读书专注时段 {0}	Reading focus time {0}
+今天已读 {0} 分钟	Read {0} min today
+“{0}”先放一放	Set “{0}” aside for now
+回去读书	Back to reading
+{0} 秒后可以继续打开	You can open it anyway in {0} s
+继续打开“{0}”	Open “{0}” anyway
+读书专注时段：开	Reading focus time: On
+读书专注时段：关	Reading focus time: Off
+读书专注时段已开	Reading focus time is on
+读书专注时段已关	Reading focus time is off
+开始时间	Start time
+结束时间	End time
+{0}（第二天）	{0} (next day)
+星期	Days
+每天	Every day
+工作日	Weekdays
+周末	Weekends
+没选星期	No days selected
+等几秒才能继续打开	Wait before opening anyway
+{0} 点	{0}:00
+开始和结束一样：没有时段，不会提醒	Start and end are the same: no time window, no reminders
+已开：{0}	On: {0}
+到点后切到别的应用先提醒“现在是读书时间”，等几秒才能继续	During your reading time, switching to another app first shows “It's reading time”; you can go on after a few seconds
+到了设定的读书时段，切到不是阅读类的应用时先提醒“现在是读书时间”，等几秒才能继续打开。	During the reading time you set, switching to an app that isn't for reading first shows “It's reading time”; you can open it anyway after a few seconds.
+时段里切到不是阅读类的应用时，先盖一页“现在是读书时间”，可以马上回去读书，等几秒后也可以继续打开；继续打开的应用 5 分钟内不再提醒。阅读应用、自带阅读器、桌面、设置、输入法、电话和闹钟不受影响。今天已读 {0} 分钟。	During the time window, switching to an app that isn't for reading first covers it with “It's reading time”: go straight back to reading, or open the app anyway after a few seconds. An app you open anyway isn't interrupted again for 5 minutes. Reading apps, the built-in reader, the home screen, settings, keyboards, phone and alarm apps are never affected. Read {0} min today.
+按书名重命名…	Rename to book title…
+按书名重命名	Rename to book title
+文件名会从\n{0}\n改成\n{1}\n\n阅读进度、书签、笔记和阅读档案会跟着这本书。	The file will be renamed from\n{0}\nto\n{1}\n\nReading progress, bookmarks, notes and reading history stay with the book.
+找不到这本书的文件了	Can't find this book's file anymore
+已改名为 {0}	Renamed to {0}
+书库显示书名（而不是文件名）	Show book titles in Library (not file names)
+按书里写的书名和作者显示（EPUB、MOBI、AZW3、PDF）；关掉后显示文件名	Use the title and author written in the book (EPUB, MOBI, AZW3, PDF); turn off to show file names
+按书里写的书名和作者显示（EPUB、MOBI、AZW3、PDF），文件名是 123abc.epub、“下载 (3)” 这种时更好找；关掉后显示文件名。文件本身不改名。	Use the title and author written in the book (EPUB, MOBI, AZW3, PDF), so files named like 123abc.epub or “download (3)” are easier to find; turn off to show file names. The files themselves are not renamed.
+已下载到书库：《{0}》（{1}）	Downloaded to Library: “{0}” ({1})
+# KOReader 进度同步（R32）
+KOReader 进度同步	KOReader progress sync
+同步阅读进度	Sync reading progress
+打开书时取一次，翻页停下、退出、息屏时传一次	Fetched when a book opens; sent after you stop turning pages, close the book or the screen sleeps
+先在下面登录	Log in below first
+先登录或注册	Log in or register first
+KOReader 进度同步已开	KOReader progress sync is on
+KOReader 进度同步已关	KOReader progress sync is off
+书的识别方式	Document matching
+要和 KOReader 里“文档匹配方式”选的一样	Must match the “Document matching method” chosen in KOReader
+部分 MD5（KOReader 默认）	Partial MD5 (KOReader default)
+文件名	File name
+已登录：{0}	Logged in: {0}
+账号	Account
+服务器地址	Server address
+用户名	User name
+已保存（只存加密后的），要换账号再输入	Saved (only a hash is kept); type again to switch accounts
+登录	Log in
+注册新账号	Register
+退出登录	Log out
+已退出登录，同步已关	Logged out; sync is off
+和 KOReader 的“进度同步”插件用同一个服务器和账号，就能在两边接着读。只有打开了才联网；传上去的只有书的哈希（不是书名）、读到哪里、百分比和设备名“VeraDroid + 机型”。密码只保存加密后的结果。\nPDF 按页码对得上；EPUB 能对到章，章里按百分比；TXT、MOBI 等只按百分比。两边差 1% 以上、另一边更新时会先问你要不要跳过去。	Use the same server and account as KOReader's “Progress sync” plugin to continue reading on either side. Nothing goes online unless this is on; only a hash of the book (not its title), your position, the percentage and the device name “VeraDroid + model” are sent. Only a hash of the password is kept.\nPDF matches by page; EPUB matches the chapter, then the percentage within it; TXT, MOBI and others match by percentage only. If the other side is more than 1% apart and newer, you are asked before jumping.
+请输入密码	Enter the password
+正在注册…	Registering…
+正在登录…	Logging in…
+出错了	Something went wrong
+注册好了，同步已打开	Registered; sync is on
+登录成功，同步已打开	Logged in; sync is on
+服务器地址不对（要以 http:// 或 https:// 开头）	Invalid server address (must start with http:// or https://)
+用户名不能为空，也不能有空格	The user name can't be empty or contain spaces
+连不上同步服务器（没网或超时）	Can't reach the sync server (offline or timed out)
+这个用户名已经有人注册了	This user name is already registered
+同步服务器返回错误（{0}）	The sync server returned an error ({0})
+回包读不懂	Unreadable reply
+KOReader 上读到了 {0}%（{1}），跳过去？	KOReader is at {0}% ({1}). Jump there?
+KOReader 上读到了 {0}%，跳过去？	KOReader is at {0}%. Jump there?
+留在这里	Stay here
+KOReader 进度同步（已开）…	KOReader progress sync (on)…
+KOReader 进度同步…	KOReader progress sync…
+已开 · 自带阅读器的进度和 KOReader 互通	On · built-in reader progress shared with KOReader
+自带阅读器的进度和 KOReader 互通（默认关）	Share built-in reader progress with KOReader (off by default)
+进度同步	Progress sync
+已开：自带阅读器的进度和 KOReader（进度同步插件）互通。	On: built-in reader progress is shared with KOReader (Progress sync plugin).
+没开。和 KOReader 的“进度同步”插件用同一个服务器和账号，自带阅读器和 KOReader 能接着读。	Off. Use the same server and account as KOReader's “Progress sync” plugin to continue between the built-in reader and KOReader.
+KOReader 那边按文件名认书，改名后它会当成另一本	KOReader identifies books by file name, so after renaming it will treat this as a different book
+# 批 A：导入书、云盘（WebDAV / FTP）、下载队列、读完归档
+导入书	Import books
+下载队列	Download queue
+添加云盘	Add cloud
+正在下载 {0} 本，离开这页也会接着下	Downloading {0} books; continues if you leave this page
+下载的书都放进本机书库（Books），下完自动出现在书库里。	Downloaded books go to the local library (Books) and appear in Library when done.
+传书网页	Transfer web page
+手机或电脑扫二维码，在网页里上传书、整个文件夹	Scan the QR code on a phone or computer and upload books or whole folders in the web page
+邮件传书	Send by email
+把书作为附件发到这台 Kindle 的专属邮箱	Email books as attachments to this Kindle's own address
+粘贴链接下载	Download from a link
+复制书的下载链接（直链、网盘公开直链）后点这里	Copy a book's download link (a direct or public link), then tap here
+书库服务器	Library servers
+OPDS 家庭书库	OPDS home library
+Calibre 内容服务器、Kavita、Komga、安读	Calibre content server, Kavita, Komga, Anx Reader
+云盘（WebDAV / FTP）	Cloud (WebDAV / FTP)
+添加云盘账号	Add a cloud account
+再添加一个账号	Add another account
+坚果云、群晖、Nextcloud、Alist / OpenList、路由器 FTP…	Jianguoyun, Synology, Nextcloud, Alist / OpenList, router FTP…
+（长按账号可修改、删除）	 (long-press an account to edit or delete)
+百度网盘、阿里云盘、夸克怎么连？	How to connect Baidu, Aliyun, Quark drives?
+用 Alist / OpenList 把网盘挂成 WebDAV，看图文步骤	Mount them as WebDAV with Alist / OpenList: step-by-step guide
+本机	This device
+从本机文件夹导入	Import from a folder on this device
+把内部存储里某个文件夹的书复制进书库	Copy books from a folder in internal storage into Library
+读完的书移到“已读完”文件夹	Move finished books to the “Finished” folder
+回到书库时，标为读完的书自动移到 Books/已读完（进度、笔记跟着走；Kindle 书库里的书不动）	When you return to Library, books marked as finished move to Books/已读完 (progress and notes go with them; books in the Kindle library stay put)
+{0} 本在下载或排队	{0} downloading or waiting
+看下载进度、重试失败的	See progress, retry failed downloads
+已从剪贴板读到链接（可以改）	Link taken from the clipboard (you can edit it)
+下载链接（http:// 或 https://）	Download link (http:// or https://)
+要是公开的直链（点开就直接下载文件的那种）。网盘分享页一般要登录，下不了：用 Alist 挂成 WebDAV 更稳。	It must be a public direct link (one that downloads the file when opened). Cloud-drive share pages usually need a login and won't work: mounting the drive as WebDAV with Alist is more reliable.
+没找到 http:// 或 https:// 开头的链接	No link starting with http:// or https:// found
+已加入下载队列	Added to the download queue
+添加哪种云盘？	Which kind of cloud?
+我的 NAS	My NAS
+浏览	Browse
+删除账号	Delete account
+删掉“{0}”？只删这台 Kindle 上存的地址和密码，云盘里的文件不受影响。	Delete “{0}”? Only the address and password stored on this Kindle are removed; files in the cloud are not affected.
+地址（ftp://IP:端口/起始目录）	Address (ftp://IP:port/start folder)
+WebDAV 地址	WebDAV address
+密码（加密存在这台 Kindle 上）	Password (stored encrypted on this Kindle)
+文件名编码：自动	File name encoding: auto
+文件名编码：UTF-8	File name encoding: UTF-8
+文件名编码：GBK（老路由器 / Windows）	File name encoding: GBK (old routers / Windows)
+修改账号	Edit account
+添加 {0} 账号	Add {0} account
+保存并测试	Save and test
+地址不对	The address is not valid
+正在连接“{0}”…	Connecting to “{0}”…
+连接失败：	Connection failed: 
+连不上	Can't connect
+账号已经存下，长按它可以修改。	The account is saved; long-press it to edit.
+连上了：“{0}”里有 {1} 项	Connected: “{0}” has {1} items
+本机文件夹	Folders on this device
+这个账号已经删了	This account was deleted
+本页的书全下	Download all books here
+下载队列（{0}）	Download queue ({0})
+读不出来：	Can't read it: 
+再试一次	Try again
+{0} 个文件夹，{1} 本书	{0} folders, {1} books
+‹ 上一级	‹ Up one level
+这个文件夹是空的。	This folder is empty.
+文件夹（长按：把里面的书都下载）	Folder (long-press: download the books in it)
+不是书库认识的格式	Not a format Library knows
+安装包和脚本不从这里下载	Apps and scripts aren't downloaded from here
+书库不认识这种格式，下载后在“文件”里能看到。还是下载？	Library doesn't know this format; after downloading it will be in Files. Download anyway?
+已把 {0} 本加入下载队列	Added {0} books to the download queue
+这一页没有书	No books on this page
+下载里面的书（不含子文件夹）	Download the books in it (not subfolders)
+这个文件夹里没有书	No books in this folder
+清除已完成	Clear finished
+队列是空的。在云盘、本机文件夹里点一本书，或者粘贴链接，就会加到这里。	The queue is empty. Tap a book in a cloud or local folder, or paste a link, and it shows up here.
+下载中 / 排队 {0}，已完成 {1}，失败 {2}。离开这页也会接着下。	Downloading / waiting {0}, done {1}, failed {2}. Continues if you leave this page.
+已放进书库	In Library
+点一下重试	Tap to retry
+第 {0} 次重试（{1}）	Retry {0} ({1})
+等待中	Waiting
+长按一行：取消下载 / 从列表里去掉。	Long-press a row to cancel it or remove it from the list.
+文件已经不在了（被移动或删除）	The file is gone (moved or deleted)
+已在书库里，回书库打开	It's in Library; open it from there
+从列表里去掉（书留在书库里）	Remove from the list (the book stays in Library)
+网盘怎么连	Connecting cloud drives
+添加 Alist 账号	Add Alist account
+百度网盘、阿里云盘、夸克、115、天翼云盘、OneDrive、Google Drive 都不让第三方随便直连。办法是用免费开源的 Alist / OpenList 把它们变成 WebDAV。	Baidu, Aliyun, Quark, 115, Tianyi, OneDrive and Google Drive don't let third-party apps connect freely. The way around it is the free, open-source Alist / OpenList, which turns them into WebDAV.
+找一台常开的机器装 OpenList	Install OpenList on an always-on machine
+家里的电脑、NAS（群晖、飞牛、威联通）、软路由都可以。OpenList 是 Alist 的社区延续版，两个用法一样，已经装了 Alist 的直接用。	A home computer, a NAS (Synology, fnOS, QNAP) or a soft router all work. OpenList is the community continuation of Alist and works the same way; if you already run Alist, just use it.
+下载：项目主页的 Releases 里有 Windows、macOS、Linux 版本；NAS 一般用 Docker 装（项目文档里有现成的命令）。	Download: the project's Releases page has Windows, macOS and Linux builds; on a NAS it is usually installed with Docker (the project docs have ready-made commands).
+装好后在电脑浏览器打开 http://这台机器的IP:5244 ，第一次的管理员密码在启动日志里，也可以用命令重新设置。	Then open http://THAT-MACHINE-IP:5244 in a browser; the first admin password is in the startup log, or you can set one with a command.
+在 OpenList 里添加网盘	Add your cloud drive in OpenList
+管理 → 存储 → 添加，驱动选你的网盘（百度网盘、阿里云盘 Open、夸克、115、OneDrive、Google Drive……），按页面提示扫码登录或填令牌，挂载路径写成好认的名字，例如 /百度网盘。	Manage → Storages → Add, pick your drive as the driver (Baidu, Aliyun Open, Quark, 115, OneDrive, Google Drive…), log in by QR code or paste a token as the page says, and give the mount path a clear name such as /Baidu.
+你的网盘账号只存在你自己的机器上，VeraDroid 不经手。	Your drive login stays on your own machine; VeraDroid never sees it.
+给 Kindle 开一个只读用户	Create a read-only user for the Kindle
+管理 → 用户 → 添加，勾上“WebDAV 读取”就够了（不用勾写入、删除）。用一个单独的用户，密码不要和网盘一样。	Manage → Users → Add and tick “WebDAV read” only (no write or delete). Use a separate user with a password different from your drive's.
+在 Kindle 上添加账号	Add the account on the Kindle
+导入书 → 添加云盘 → Alist / OpenList。地址填 http://这台机器的IP:5244/dav ，用户名、密码填第 3 步的。保存后会自动连一次，连上就能浏览、点书下载。	Import books → Add cloud → Alist / OpenList. Address: http://THAT-MACHINE-IP:5244/dav, with the user name and password from step 3. Saving tests the connection; once connected you can browse and tap books to download.
+下不动的时候	If downloads stall
+有的网盘默认让 Kindle 直接去网盘服务器下载（302 跳转），会被限速或要求特定客户端：在 OpenList 的存储设置里把 WebDAV 策略改成“本地代理”，由你的机器转一道。百度网盘建议直接用本地代理。	Some drives send the Kindle straight to their servers (302 redirect), which may be throttled or require a particular client: in OpenList's storage settings set the WebDAV policy to “local proxy” so your machine relays it. For Baidu, use the local proxy from the start.
+Kindle 和这台机器要在同一个 Wi-Fi；在外面用要自己做内网穿透，务必开 https 和强密码。	The Kindle and that machine must be on the same Wi-Fi; to use it away from home you need your own tunnel, with https and a strong password.
+OpenList 项目主页（扫码在手机上看文档）	OpenList project page (scan to read the docs on your phone)
+网盘	Cloud drive
+百度 · 阿里 · 夸克	Baidu · Aliyun · Quark
+你的电脑 / NAS	Your PC / NAS
+已把 {0} 本读完的书移到“已读完”文件夹	Moved {0} finished books to the “Finished” folder
+移到“已读完”文件夹	Move to the “Finished” folder
+已移到 Books/已读完	Moved to Books/已读完
+移不了（权限或只读）	Can't move it (permissions or read-only)
+已完成	Done
+失败	Failed
+找不到这个地址（主机名不对，或者没联网）	Address not found (wrong host name, or not online)
+连不上（服务器没开，或者不在同一个 Wi-Fi）	Can't connect (server not running, or not on the same Wi-Fi)
+https 证书不被信任：{0}	The https certificate is not trusted: {0}
+已取消	Cancelled
+存储空间不够（剩余不足 32 MB）	Not enough storage (less than 32 MB left)
+连接中途断了（{0} / {1} KB）	The connection dropped ({0} / {1} KB)
+要填用户名和密码（或者应用密码）	A user name and password (or app password) are needed
+找不到这个文件夹（404）	Folder not found (404)
+没有权限（403）	No permission (403)
+这个地址不支持 WebDAV（{0}），检查地址的路径，例如坚果云是 /dav/、Alist 是 /dav	This address doesn't support WebDAV ({0}); check the path, e.g. /dav/ for Jianguoyun, /dav for Alist
+这个地址不是 WebDAV（回的是网页）。检查地址的路径	This address isn't WebDAV (it returned a web page). Check the path
+文件不在了（404）	The file is gone (404)
+FTP 服务器没有回应	The FTP server didn't answer
+登录失败	Login failed
+FTP 连接断了	The FTP connection dropped
+被动模式失败	Passive mode failed
+列目录失败	Listing the folder failed
+找不到这个文件夹	Folder not found
+文件不在了或没有权限	The file is gone or not permitted
+只支持 http / https	Only http / https are supported
+地址里没有主机名	No host name in the address
+对方回的不是 HTTP	The server didn't answer with HTTP
+HTTP 头太长	HTTP header too long
+连接中途断了	The connection dropped
+回应太大	Response too large
+链接不能浏览	Links can't be browsed
+要登录才能下载（{0}），链接可能没有公开	A login is needed to download ({0}); the link may not be public
+链接失效了（404）	The link has expired (404)
+不允许访问本机地址	Local addresses are not allowed
+不能离开这个文件夹	Can't leave this folder
+打不开这个文件夹	Can't open this folder
+保存账号失败	Couldn't save the account
+坚果云	Jianguoyun
+用户名是坚果云登录邮箱；密码要用“第三方应用管理”里生成的应用密码，不是登录密码	User name: your Jianguoyun login email. Password: an app password generated under “Third-party app management”, not your login password
+把 IP 换成装 Alist / OpenList 的电脑或 NAS；用户名密码是 Alist 的账号（要有 WebDAV 读取权限）	Replace the IP with the computer or NAS running Alist / OpenList; user name and password are the Alist account (needs WebDAV read permission)
+群晖 NAS	Synology NAS
+群晖要先在套件中心装“WebDAV Server”并启用 HTTP（5005）或 HTTPS（5006）；用户名密码是 DSM 账号	On Synology, install “WebDAV Server” from Package Center and enable HTTP (5005) or HTTPS (5006); user name and password are your DSM account
+Nextcloud 开了两步验证时，要在“安全”里生成应用密码	If Nextcloud has two-factor login on, generate an app password under “Security”
+飞牛 / 威联通 / 其它 WebDAV	fnOS / QNAP / other WebDAV
+填 NAS 设置里显示的 WebDAV 地址和端口	Enter the WebDAV address and port shown in the NAS settings
+路由器 U 盘、手机 FTP 服务器、NAS 的 FTP；没有账号就空着（匿名登录）	A router's USB drive, a phone FTP server or a NAS's FTP; leave the account empty for anonymous login
+# 批 B 阅读统计（ReadStatsActivity / ReadStore）
+图表	Charts
+目标	Goals
+年报	Year
+数据	Data
+按书统计	Book statistics
+周	Week
+{0} 周前	{0} weeks ago
+{0} 年	{0}
+今年	This year
+合计 {0} · 日均 {1} · 读了 {2} 天	Total {0} · {1} a day · read on {2} days
+内置阅读器 {0}	Built-in reader {0}
+其它阅读应用 {0}	Other reading apps {0}
+KOReader 导入 {0}	Imported from KOReader {0}
+上一个周期没有记录	No records in the previous period
+比上一个周期多 {0}	{0} more than the previous period
+比上一个周期少 {0}	{0} less than the previous period
+全年热力格	Year at a glance
+小点 = 读过；半格 = 读满 {0} 分钟；整格黑 = 满 1 小时	Dot = read; half cell = {0}+ min; full black = 1 hour+
+时段分布（今年）	Time of day (this year)
+时段分布（全部）	Time of day (all time)
+0 分钟	0 min
+这段时间还没有阅读记录	No reading recorded in this period
+累计时长	Total time
+读了几天	Days read
+进度	Progress
+页/小时（全部书平均）	pages/hour (all books)
+页/小时	pages/hour
+字/分钟	chars/min
+预计还要	Time left
+按最近的节奏，大约 {0} 天后（{1}）读完	At your recent pace you will finish in about {0} days ({1})
+已经到最后一页了	You are on the last page
+其中 KOReader 导入 {0}	Of which imported from KOReader: {0}
+多读几页（5 页、3 分钟以上）就能算出阅读速度和预计时间。	Read a little more (5 pages, 3 minutes) to get your speed and time estimates.
+字/分钟要等阅读页记录字数后才有（新版阅读页）。	Characters per minute appear once the reader records characters (newer reader).
+还没有按天的记录：用内置阅读器读这本书后，这里会出现每天的柱子和累计曲线。	No daily records yet: read this book in the built-in reader and daily bars and a cumulative curve appear here.
+每天读了多久（最近 {0} 个阅读日）	Time per day (last {0} reading days)
+删除这本书的阅读记录…	Delete this book's reading record…
+删除这本书的阅读记录？	Delete this book's reading record?
+这本书的累计时间、每天的记录、进度和日期会从阅读档案和阅读统计里删掉，删了不能恢复。	The total time, daily records, progress and dates of this book will be removed from the reading journal and statistics. This cannot be undone.
+每天读多久	Daily reading goal
+不设	Off
+今天读了 {0} 分钟，已达成	{0} min today — goal reached
+今天读了 {0} 分钟，还差 {1} 分钟	{0} min today, {1} min to go
+本周达成 {0} 天	Goal reached on {0} days this week
+今天读了 {0} 分钟。设一个每日目标，读满时会提示一次，图表上也会画出目标线。	{0} min today. Set a daily goal to get a notice when you reach it and a goal line on the charts.
+{0} 年读几本	Books to read in {0}
+{0} 本	{0} books
+今年已读完 {0} 本，目标达成	{0} books finished this year — goal reached
+今年已读完 {0} 本，按进度应读完 {1} 本，领先 {2} 本	{0} finished this year; on schedule would be {1}: {2} ahead
+今年已读完 {0} 本，按进度应读完 {1} 本，落后 {2} 本	{0} finished this year; on schedule would be {1}: {2} behind
+今年已读完 {0} 本（读到最后一页或在书库标为已读）。	{0} books finished this year (read to the last page or marked as read in the Library).
+目标只在本机，不设就不提示。每天的分钟数包括内置阅读器、微信读书等阅读应用和导入的 KOReader 记录。	Goals stay on this device; no notices when off. Daily minutes include the built-in reader, reading apps such as WeRead, and imported KOReader records.
+{0} 年度阅读报告	{0} Reading Report
+{0} 年还没有阅读记录。	No reading recorded in {0} yet.
+小时	hours
+天	days
+本读完	finished
+每月	By month
+读得最多的一天：{0}，{1}	Best day: {0}, {1}
+读得最多的月份：{0} 月，{1}	Best month: {0}, {1}
+陪你最久的书：《{0}》，{1}	Book you spent the most time with: “{0}”, {1}
+最常在 {0} 点前后读	You read most around {0}:00
+用内置阅读器读了 {0} 本书	{0} books read in the built-in reader
+年度目标 {0} 本：达成	Yearly goal {0} books: reached
+年度目标 {0} 本：还差 {1} 本	Yearly goal {0} books: {1} to go
+读完的书：	Finished: 
+存成图片 ›	Save as image ›
+（清晨）	(early morning)
+（上午）	(morning)
+（下午）	(afternoon)
+（晚上）	(evening)
+（深夜）	(late night)
+导出	Export
+按书按天的记录：{0} 本书、{1} 天。导出到 /sdcard/VeraDroid/stats/，在传书网页的“文件”里可以下载。	Per-book daily records: {0} books, {1} days. Exports go to /sdcard/VeraDroid/stats/ and can be downloaded under “Files” on the transfer web page.
+导出 CSV（表格）	Export CSV (spreadsheet)
+导出 JSON	Export JSON
+导入 KOReader 统计	Import KOReader statistics
+KOReader 的阅读统计在 koreader/settings/statistics.sqlite3。把它用传书网页传到“下载”文件夹，或插线拷到 Kindle 的 documents，再点下面导入。按文件（部分 MD5）或书名对上本地的书；再导入一次会整份替换上次导入的。	KOReader keeps its reading statistics in koreader/settings/statistics.sqlite3. Upload it to the Download folder with the transfer web page, or copy it to the Kindle's documents over USB, then tap Import below. Books are matched by file (partial MD5) or title; importing again replaces the previous import.
+移除导入的数据	Remove imported data
+移除导入的 KOReader 数据？	Remove imported KOReader data?
+只删导入进来的 KOReader 记录，本机的阅读记录不动。之后可以重新导入。	Only the imported KOReader records are removed; this device's records stay. You can import again later.
+移除	Remove
+说明	About
+计时只算亮屏在看的时间：息屏、屏保不算；一页停太久（发呆、放在桌上）最多算 5 分钟，知道你的速度后按平均一页的 4 倍封顶；快速翻过的页不算进速度。老版本的阅读时长已经并进来：分得出哪天读哪本的按天记，分不出的只算在这本书的合计里。	Only time with the screen on counts: sleep and the screensaver do not. A page left open too long (daydreaming, device on the desk) counts at most 5 minutes, or 4× your average page once your speed is known; pages flipped quickly do not count toward speed. Reading time from older versions has been merged: by day where the day and book are known, otherwise only into the book's total.
+正在导出…	Exporting…
+导出失败	Export failed
+已导出到 {0}	Exported to {0}
+没找到 KOReader 统计文件	No KOReader statistics file found
+在这些地方找过：KOReader（安卓版）的 settings、下载、Kindle 书库（documents）、VeraDroid、Books。文件名里要有 statistics，比如 statistics.sqlite3。	Looked in: KOReader (Android) settings, Download, the Kindle library (documents), VeraDroid, Books. The file name must contain “statistics”, e.g. statistics.sqlite3.
+选一份 KOReader 统计	Choose a KOReader statistics file
+导入 KOReader 统计？	Import KOReader statistics?
+{0}（{1} KB）\n\n会替换上次导入的 KOReader 数据；本机的记录不动。	{0} ({1} KB)\n\nThis replaces the previously imported KOReader data; this device's records stay.
+导入	Import
+导入了 {0} 本书、{1} 条逐页记录，共 {2}。\n按文件对上 {3} 本，按书名对上 {4} 本，其余 {5} 本单独建档。	Imported {0} books, {1} page records, {2} in total.\n{3} matched by file, {4} by title, {5} kept as separate books.
+KOReader 统计	KOReader statistics
+今天读满 {0} 分钟，每日阅读目标达成	{0} minutes today — daily reading goal reached
+今年已经读完 {0} 本，年度阅读目标达成	{0} books finished this year — yearly goal reached
+{0} 从 {1} 导入：{2} 本书，{3}	{0} imported from {1}: {2} books, {3}
+这不是 KOReader 的阅读统计文件（没有 book 表）	This is not a KOReader statistics file (no book table)
+写不进统计文件	Could not write the statistics file
+阅读统计：图表、速度、目标、年度报告、导出 / 导入　›	Reading statistics: charts, speed, goals, yearly report, export / import ›
+今年已读完 {0} 本，正好跟上进度	{0} finished this year — right on schedule
+每日目标 {0} 分钟	Daily goal {0} min
+图表 · 目标 · 年报	Charts · goals · yearly report
+# 批 F 笔记导入导出（NotesActivity / NotesHub / NotesPush / 生词本导出）
+笔记导入导出	Notes import & export
+划线和笔记导出成 HTML、Markdown、Obsidian、Kindle My Clippings 等；推送到 Memos、Joplin、纸间书摘；导入 Kindle 原生标注和 KOReader 划线。	Export highlights and notes as HTML, Markdown, Obsidian, Kindle My Clippings and more; push to Memos, Joplin, XMnote; import Kindle highlights and KOReader highlights.
+推送到	Send to
+推送	Send
+还没有书有笔记	No book has notes yet
+还在数，稍等	Still counting, one moment
+导出失败：	Export failed: 
+地址要以 http:// 或 https:// 开头	The address must start with http:// or https://
+地址要以 http:// 开头	The address must start with http://
+导入 Kindle 标注	Import Kindle highlights
+导入 KOReader 划线	Import KOReader highlights
+纸间书摘	XMnote
+导入 KOReader 生词本	Import KOReader vocabulary
+导出生词本	Export vocabulary
+导出格式	Export formats
+正在数…	Counting…
+导出全部书	Export all books
+只导出一本	Export one book
+从有笔记的书里选	Pick from books with notes
+选书	Pick
+{0} 本书有笔记	{0} books with notes
+存到 {0}（每次一个带日期的文件夹，外加一个同名 zip）。传书网页 › 文件 › VeraDroid › notes 能下载；也可以插数据线拷。Obsidian、Joplin、Logseq 各是一个文件夹，整个拷进库里即可（Joplin 用“导入 › MD - Markdown + Front Matter”）。	Saved to {0} (a dated folder each time, plus a zip of the same name). Download it from the transfer web page › Files › VeraDroid › notes, or copy it over USB. Obsidian, Joplin and Logseq each get a folder: copy the whole folder into your vault (in Joplin use “Import › MD - Markdown + Front Matter”).
+没设置	Not set
+已设置 · 写笔记时自动发	Set · sent automatically when you write notes
+已设置 · 手动发	Set · sent manually
+上次失败：	Last failure: 
+把全部书推送到已设置的目标	Send all books to the configured services
+地址和令牌都是你自己填的，只存在这台 Kindle 上（flomo、Readwise 跟着设置备份；Memos、Joplin、纸间书摘不备份）。只有填了才会联网；失败的下次再试，同一个错误只提示一次。	Addresses and tokens are the ones you enter, and stay on this Kindle (flomo and Readwise are included in settings backup; Memos, Joplin and XMnote are not). Nothing is sent unless you fill them in; failures are retried next time and the same error is shown only once.
+Kindle 原生阅读器的标注	Highlights from the Kindle reader
+没找到 documents/My Clippings.txt（在 Kindle 阅读器里划过线才有）	documents/My Clippings.txt not found (it appears after you highlight in the Kindle reader)
+KOReader 的划线和笔记	KOReader highlights and notes
+书旁边的 .sdr 文件夹（metadata.*.lua）	The .sdr folder next to each book (metadata.*.lua)
+按书名（和作者）对上书库里的书，在书里找到原文就画在书页上；同一条不会重复加，原来没写笔记的补上笔记。原文件只读不改。	Books are matched by title (and author); when the quoted text is found in the book it is highlighted on the page. The same highlight is never added twice, and missing notes are filled in. The source files are only read, never changed.
+生词本导出 / 导入	Vocabulary export / import
+导出 Anki（TSV）或表格（CSV）；导入 KOReader 生词本	Export for Anki (TSV) or as a spreadsheet (CSV); import KOReader vocabulary
+导出格式（可多选）	Export formats (choose any)
+至少选一种	Choose at least one
+选一本书导出	Pick a book to export
+已导出 {0} 本书的笔记：\n{1}\n{2}	Exported notes of {0} books:\n{1}\n{2}
+API 链接	API link
+flomo 网页版 › 设置 › API 里复制。每条划线发一条记录（带书名和 #读书笔记）。留空就不发。	Copy it from flomo web › Settings › API. Each highlight becomes one memo (with the book title and #读书笔记). Leave empty to stop sending.
+在 readwise.io/access_token 复制。划线按书名归到一本书里，再由 Readwise 转到 Obsidian、Notion 等。留空就不发。	Copy it from readwise.io/access_token. Highlights are grouped by book title, and Readwise can forward them to Obsidian, Notion and others. Leave empty to stop sending.
+Memos 地址	Memos address
+访问令牌	Access token
+你自己搭的 Memos（0.18 以后）。令牌在 Memos 网页 › 设置 › 我的账号 › 访问令牌 里自己新建后复制过来。每条划线一条私密 memo，带 #读书笔记。两项都留空就不发。	Your own Memos server (0.18 or later). Create a token yourself in Memos web › Settings › My account › Access tokens and paste it here. Each highlight becomes one private memo tagged #读书笔记. Leave both empty to stop sending.
+Joplin 地址	Joplin address
+令牌	Token
+电脑上 Joplin › 设置 › 网页剪藏器：打开服务，令牌在“高级选项”里。每本书一条笔记，放在“VeraDroid”笔记本，以后更新同一条。Joplin 默认只让本机连，要在电脑上把 41184 端口转出来；做不到就用导出里的 Joplin 文件夹导入。	In Joplin on your computer › Settings › Web Clipper: enable the service; the token is under “Advanced options”. Each book becomes one note in the “VeraDroid” notebook and is updated later. Joplin only accepts local connections by default, so port 41184 must be forwarded on the computer; otherwise import the Joplin folder from Export.
+手机的 IP	Phone IP
+手机和 Kindle 连同一个 Wi-Fi，纸间书摘 App 里打开“导入书摘 › 通过局域网”，把它显示的 IP 填在这里，然后点“把全部书推送”。整本书一起发。	Connect the phone and the Kindle to the same Wi-Fi, open “Import excerpts › Via LAN” in the XMnote app, enter the IP it shows here, then tap “Send all books”. Whole books are sent at once.
+写笔记时自动发	Send automatically when writing notes
+先设置一个推送目标	Set up a service first
+正在推送…	Sending…
+没找到 Kindle 书库里的 My Clippings.txt。在 Kindle 原生阅读器里划线、写笔记以后才会有；VeraDroid 开着时也能读到它。	My Clippings.txt was not found in the Kindle library. It appears after you highlight or write notes in the Kindle reader; it can be read while VeraDroid is running.
+正在导入…（要在书里找原文，大书会慢一点）	Importing… (looking up the text in each book; large books take longer)
+正在找 KOReader 的 .sdr…	Looking for KOReader .sdr folders…
+书库里的书旁边都没有 KOReader 的 .sdr 文件夹。KOReader 默认把划线存在书旁边的“书名.sdr”里；如果你在 KOReader 里改成了存到 docsettings 或按哈希存，这里找不到。	None of the books in the library has a KOReader .sdr folder next to it. KOReader keeps highlights in “title.sdr” next to the book by default; if you changed it to docsettings or hash-based storage, they cannot be found here.
+HTML（可打印）	HTML (printable)
+纯文本	Plain text
+{0}：发了 {1} 本书	{0}: sent {1} books
+笔记没发到 {0}：{1}	Notes not sent to {0}: {1}
+{0} 本书：新加 {1} 条，补上笔记 {2} 条，已有的 {3} 条没重复加。	{0} books: {1} added, {2} notes filled in, {3} already there (not added again).
+{0} 条在书里没找到对应的文字，放在笔记列表里，但书页上不会画线。	{0} were not found in the book text: they are in the notes list but not highlighted on the page.
+{0} 本书在书库里没找到：	{0} books not found in the library:
+还没填访问令牌	No access token yet
+访问令牌不对或过期了（HTTP {0}）	Access token is wrong or expired (HTTP {0})
+这个地址上没有 Memos 接口（HTTP 404），检查地址；太老的 Memos（0.18 以前）不支持	No Memos API at this address (HTTP 404): check the address; Memos older than 0.18 is not supported
+地址要以 http:// 开头，形如 http://192.168.1.5:41184	The address must start with http://, like http://192.168.1.5:41184
+还没填令牌	No token yet
+建不了“VeraDroid”笔记本（令牌对吗？）	Could not create the “VeraDroid” notebook (is the token right?)
+令牌不对（HTTP {0}）	Wrong token (HTTP {0})
+这个地址上没有 Joplin 网页剪藏器服务（在 Joplin 设置 › 网页剪藏器里打开）	No Joplin Web Clipper service at this address (enable it in Joplin Settings › Web Clipper)
+纸间书摘：{0}	XMnote: {0}
+填手机上纸间书摘显示的 IP，形如 192.168.1.8	Enter the IP shown in XMnote on the phone, like 192.168.1.8
+API 链接不对（在 flomo 网页版 › 设置 › API 里复制，形如 https://flomoapp.com/iwh/…）	Wrong API link (copy it from flomo web › Settings › API, like https://flomoapp.com/iwh/…)
+连不上网（找不到这个地址）	No connection (address not found)
+连不上（对方没开服务，或不在同一个网络）	Cannot connect (the service is off, or not on the same network)
+地址格式不对	Invalid address
+KOReader 里查过	Looked up in KOReader
+导出（Anki / 表格）	Export (Anki / spreadsheet)
+Anki（TSV，电脑版 Anki “文件 › 导入”）	Anki (TSV, desktop Anki “File › Import”)
+表格（CSV，Excel / Numbers）	Spreadsheet (CSV, Excel / Numbers)
+已导出 {0} 个词：{1}	Exported {0} words: {1}
+传书网页 › 文件 › VeraDroid › notes 里能下载；也可以用数据线拷。	Download it from the transfer web page › Files › VeraDroid › notes, or copy it over USB.
+没找到 vocabulary_builder.sqlite3。\n\n它在 KOReader 文件夹的 settings 里（Kindle 上是 koreader/settings/）。把它拷到 Kindle 书库根目录（documents）或 VeraDroid 文件夹，再点一次。只读，不改原文件。	vocabulary_builder.sqlite3 not found.\n\nIt is in the settings folder of KOReader (koreader/settings/ on a Kindle). Copy it to the Kindle library root (documents) or the VeraDroid folder and tap again. It is only read, never changed.
+读不了这个生词本文件	Cannot read this vocabulary file
+从 KOReader 生词本加进来 {0} 个	Added {0} from KOReader vocabulary
+# D1 文字类新格式（DOCX / ODT / FB2 / ZIP / UMD / RTF / MHT）打不开时的原因
+压缩包损坏，书解不出来	The archive is damaged; the book can’t be extracted
+压缩包损坏，打不开	The archive is damaged and can’t be opened
+缓存目录写不进去	Can’t write to the cache folder
+压缩包里没有能读的书（支持 TXT、EPUB、FB2、MOBI、DOCX、ODT、UMD、RTF、Markdown、网页）	No readable book in this archive (supported: TXT, EPUB, FB2, MOBI, DOCX, ODT, UMD, RTF, Markdown, web pages)
+压缩包里的书都打不开	None of the books in this archive can be opened
+压缩包里的书太大（超过 256 MB）	The book in this archive is too large (over 256 MB)
+文件损坏，不是有效的 {0} 文档	The file is damaged or not a valid {0} document
+这不是 Word 文档（缺 word/document.xml）	Not a Word document (word/document.xml is missing)
+这不是 ODT 文档（缺 content.xml）	Not an ODT document (content.xml is missing)
+这不是 UMD 文件（太短）	Not a UMD file (too short)
+这不是 UMD 文件（文件头不对）	Not a UMD file (wrong header)
+UMD 文件损坏（块长度不对）	The UMD file is damaged (bad block length)
+这本 UMD 里没有正文（文件可能不完整）	This UMD has no text (the file may be incomplete)
+这是漫画型 UMD（整本是图片），内置阅读器暂不支持，可以用 KOReader 打开	This is a comic UMD (all images); the built-in reader doesn’t support it yet. Try KOReader
+这个网页存档里没有网页	This web archive contains no page
+文件太大（超过 {0} MB），内存放不下	The file is too large (over {0} MB) to fit in memory
+页面浏览（缩略图）	Page browser (thumbnails)
+跳到页码…	Go to page…
+跳到页码	Go to page
+跳转	Go
+请输入页码数字	Please enter a page number
+现在第 {0} 页，共 {1} 页	Now on page {0} of {1}
+第 {0}–{1} 页 / 共 {2} 页	Pages {0}–{1} of {2}
+漫画	Comic
+版面	Layout
+版面：{0}	Layout: {0}
+整页	Whole page
+上下半页	Top / bottom halves
+左右两栏	Two columns
+适宽（往下分屏）	Fit width (screen by screen down)
+横屏时“自动”按宽度放大；扫描论文、双栏 PDF 用“左右两栏”，一页分几屏依次翻	In landscape, “Auto” fits the width. For scanned papers and two-column PDFs use “Two columns”: each page is read in several screens
+裁白边	Crop margins
+裁白边：{0}	Crop margins: {0}
+不裁	Off
+每页自动	Auto, per page
+全书统一	Same for whole book
+手动	Manual
+“全书统一”抽 10 页量出一个框（单双页分开），翻页时文字不跳；“手动”自己拖四条边	“Same for whole book” measures 10 sample pages (odd and even separately) so text doesn’t jump when turning pages; “Manual” lets you drag the four edges
+手动裁边	Manual crop
+拖动框的四条边；全书每页都按这个框裁	Drag the four edges of the frame; every page is cropped to it
+用自动结果	Use auto result
+缩放	Zoom
+缩放：{0}	Zoom: {0}
+适配	Fit
+1.5 倍	1.5×
+2 倍	2×
+3 倍	3×
+放大后点按一屏一屏跳（不连续滚动）；也可以两指捏合缩放、按住拖动挪位置	When zoomed, taps jump screen by screen (no smooth scrolling). You can also pinch to zoom and drag to move
+对比度：{0}	Contrast: {0}
+纸更白、字更黑：扫描件发灰时调高	Whiter paper, blacker ink: raise it when a scan looks gray
+加深	Darken
+加深：{0}	Darken: {0}
+压暗中间调（伽马）：漫画网点、细线太淡时调高	Darkens mid tones (gamma): raise it when comic screentones or thin lines look faint
+阅读方向：右开（从右往左）	Reading direction: right to left
+阅读方向：左开（从左往右）	Reading direction: left to right
+右开：点左边下一页，宽图先看右半	Right to left: tap the left side for the next page; wide spreads show the right half first
+左开：点右边下一页	Left to right: tap the right side for the next page
+宽图切成两半：开	Split wide spreads: on
+宽图切成两半：关	Split wide spreads: off
+双击缩放：开	Double-tap zoom: on
+双击缩放：关	Double-tap zoom: off
+双击放大 / 还原；单击翻页会晚约 0.3 秒	Double-tap to zoom in / out; single-tap page turns get about 0.3 s slower
+已关闭双击缩放	Double-tap zoom turned off
+这个漫画包里没有图片	This comic archive contains no images
+这个 CBR 是 RAR5 格式，内置阅读器暂不支持。请在电脑上转成 CBZ 再传过来	This CBR is in RAR5 format, which the built-in reader doesn’t support yet. Convert it to CBZ on a computer and send it again
+这个 CBR 是压缩过的 RAR，内置阅读器只能打开不压缩（仅存储）的 CBR。请在电脑上转成 CBZ（解开后重新打成 zip）再传过来	This CBR is a compressed RAR; the built-in reader only opens uncompressed (store-only) CBR. Convert it to CBZ on a computer (extract and re-zip) and send it again
+这个 CBR 设了密码，内置阅读器打不开	This CBR is password-protected; the built-in reader can’t open it
+内存不够画这一页（试试关掉缩放或换整页版面）	Not enough memory to draw this page (try turning off zoom or using the whole-page layout)
+文字	Text
+章节名	Chapter title
+页码 / 总页	Page / total
+页码 · 百分比	Page · percent
+本章页码 / 本章总页	Chapter page / chapter pages
+本章剩余页	Pages left in chapter
+本章剩余页（约几分钟）	Pages left in chapter (about N min)
+全书剩余页	Pages left in book
+全书百分比	Book percent
+本章百分比	Chapter percent
+电量（数字）	Battery (number)
+电量（图标）	Battery (icon)
+时间 · 电量	Time · battery
+已读时长（本次）	Time read (this session)
+已读时长（本书）	Time read (this book)
+预计剩余（本章）	Time left (chapter)
+预计剩余（全书）	Time left (book)
+全书还剩 {0} 页	{0} pages left in book
+本章 {0}%	Chapter {0}%
+本次 {0}	Session {0}
+本书 {0}	Book {0}
+本章不到 1 分钟	Under 1 min left in chapter
+本章约 {0}	About {0} left in chapter
+全书不到 1 分钟	Under 1 min left in book
+全书约 {0}	About {0} left in book
+{0} 小时 {1} 分钟	{0} hr {1} min
+极简	Minimal
+信息全	Detailed
+仿 KOReader	KOReader style
+仿 Kindle	Kindle style
+页眉页脚	Header & footer
+预览（点“完成”后用到正文）	Preview (applied to the page when you tap “Done”)
+预设	Presets
+我的方案	My layouts
+删除方案	Delete layout
+删除“	Delete “
+”？	”?
+长按方案可以删除。	Long-press a layout to delete it.
+把现在的设置存成方案…	Save current settings as a layout…
+页眉	Header
+页脚	Footer
+进度条	Progress bar
+不要	None
+全书	Book
+本章	Chapter
+放在页眉下	Below the header
+放在页脚上	Above the footer
+不画章节刻度	No chapter marks
+画章节刻度	Chapter marks
+字重	Weight
+与正文的间距	Space from text
+分隔线	Divider
+没有	Off
+有	On
+文字颜色	Text color
+黑	Black
+深灰	Dark gray
+灰	Gray
+时间和电量只在翻页时更新，停在一页时页眉页脚不刷新。整条不要：显示设置里的“极简全屏”。	Time and battery update only when you turn the page, so the header and footer never refresh while you stay on a page. To hide both bars, use “Minimal mode” in Display.
+隐藏	Hide
+左边	Left
+中间	Center
+右边	Right
+：	: 
+点一下加上、再点去掉；一格里几项按点的先后排。	Tap to add, tap again to remove; items appear in the order you tap them.
+自定义文字…	Custom text…
+（点一下去掉）	 (tap to remove)
+清空（无）	Clear (none)
+自定义文字	Custom text
+加上	Add
+方案名字	Layout name
+页眉页脚…	Header & footer…
+未定位	Not located
+这条还没对上原文的位置	This entry is not matched to a place in the book yet
+更换封面…	Change cover…
+从图片选…	Choose a picture…
+用书里第一张插图	Use the first illustration in the book
+恢复默认封面	Restore default cover
+已恢复默认封面	Default cover restored
+封面已更换	Cover changed
+更换封面	Change cover
+这不是能打开的图片（jpg / png / webp）	This picture cannot be opened (jpg / png / webp)
+书里没有找到插图	No illustration found in the book
+书架显示	Shelf view
+封面网格	Cover grid
+封面列表	Cover list
+纯文字列表	Text list
+书架显示：封面列表…	Shelf view: cover list…
+书架显示：纯文字列表…	Shelf view: text list…
+内置图标…	Built-in icons…
+更换图标：{0}	Change icon: {0}
+选一个图标：{0}	Pick an icon: {0}
+给《{0}》选一张封面	Choose a cover for “{0}”
+书架	Shelf
+星	Star
+心	Heart
+云	Cloud
+相机	Camera
+音乐	Music
+地图	Map
+灯泡	Bulb
+咖啡	Coffee
+月亮	Moon
+太阳	Sun
+字典	Dictionary
+地球	Globe
+闹钟	Alarm
+礼物	Gift
+# A2 Calibre 无线连接 + RSS
+正在连接 {0}:{1}…	Connecting to {0}:{1}…
+已连上 calibre（{0}）	Connected to calibre ({0})
+calibre 说密码不对：在这页“密码”里改成 calibre 里设的那个	calibre says the password is wrong: set it under “Password” on this page to the one set in calibre
+已断开。这次收到 {0} 本，删了 {1} 本	Disconnected. Received {0} books, deleted {1} this time
+已断开	Disconnected
+calibre 书库：{0}	calibre library: {0}
+正在接收第 {0}/{1} 本：{2}	Receiving book {0}/{1}: {2}
+正在接收：{0}（{1}%）	Receiving: {0} ({1}%)
+收到第 {0}/{1} 本：{2}	Received book {0}/{1}: {2}
+收到：	Received: 
+calibre：	calibre: 
+calibre 要删 {0} 本，按你的选择留在了书库里	calibre asked to delete {0} books; kept in the library as you chose
+按 calibre 的要求删了 {0} 本	Deleted {0} books as calibre asked
+Calibre 无线连接	Calibre wireless
+手动连接	Connect manually
+查找并连接	Find & connect
+calibre 要删除书	calibre wants to delete books
+calibre 要从这台 Kindle 上删除 {0} 本书：	calibre wants to delete {0} books from this Kindle:
+选“留着”：书留在书库里，只是不再归 calibre 管。	“Keep”: the books stay in the library, just no longer managed by calibre.
+留着	Keep
+在电脑上的 calibre 里点“连接/共享 → 启动无线设备连接”，再点下面的“查找并连接”。	In calibre on your computer choose “Connect/share → Start wireless device connection”, then tap “Find & connect” below.
+正在连接…	Connecting…
+断开连接	Disconnect
+calibre 里也可以点“断开设备”	You can also click “Disconnect device” in calibre
+连接上次的 {0}:{1}	Reconnect to {0}:{1}
+电脑地址变了就用“查找并连接”	If the computer's address changed, use “Find & connect”
+已设（和 calibre 里“无线设备连接”设的密码一致才能连上）	Set (must match the password in calibre's wireless device connection)
+calibre 里没设密码就空着	Leave empty if calibre has no password
+同步“已读”	Sync “read”
+calibre 的列：{0}（是/否 类型）	calibre column: {0} (Yes/No)
+没设：填 calibre 里一个“是/否”自定义列的查找名，如 #read	Off: enter the lookup name of a Yes/No custom column in calibre, e.g. #read
+这次连接	This connection
+calibre 发来的书（{0}）	Books from calibre ({0})
+还没有。在 calibre 里选中书 → “发送到设备”。书放在书库的 Calibre 文件夹里。	None yet. In calibre select books → “Send to device”. They go into the Calibre folder of the library.
+（文件已不在）	(file gone) 
+· 两边要在同一个 Wi-Fi。calibre 默认端口 9090；电脑防火墙要放行 calibre。\n· 发来的书进书库的 Calibre 文件夹，书名、作者、系列、封面用 calibre 的。\n· calibre 读取设备书单时会带上“已读”状态；设了同步列，两边的已读会互相同步。\n· 在 calibre 里删设备上的书，这里会先问你。\n· Kindle 回到原生系统或睡眠时连接会断，回来后再连一次。	· Both must be on the same Wi-Fi. calibre's default port is 9090; allow calibre through the computer's firewall.\n· Received books go into the Calibre folder, with calibre's title, author, series and cover.\n· The device book list sent to calibre includes the “read” state; with a sync column set, read status syncs both ways.\n· When you delete a book on the device from calibre, you will be asked here first.\n· The connection drops when the Kindle goes back to its own system or sleeps; connect again afterwards.
+书库还在整理，稍等再点	The library is still updating; tap again in a moment
+这本书的文件已经不在了	This book's file is gone
+正在局域网里找 calibre…（大约 5 秒）	Looking for calibre on the local network… (about 5 s)
+没找到 calibre	calibre not found
+确认电脑上的 calibre 已经点了“连接/共享 → 启动无线设备连接”，两边在同一个 Wi-Fi。也可以手动填电脑的 IP 地址和端口（calibre 那个菜单里能看到）。	Make sure calibre has “Connect/share → Start wireless device connection” on and both are on the same Wi-Fi. You can also enter the computer's IP address and port manually (shown in that calibre menu).
+找到几台电脑，连哪台？	Found several computers. Which one?
+电脑的 IP 地址（如 192.168.1.20）	Computer's IP address (e.g. 192.168.1.20)
+端口（calibre 默认 9090）	Port (calibre default 9090)
+手动连接 calibre	Connect to calibre manually
+地址或端口不对	Invalid address or port
+calibre 里设的密码（没有就空着）	Password set in calibre (empty if none)
+calibre 无线连接密码	calibre wireless password
+这是你在 calibre“无线设备连接”里自己设的密码，加密存在这台 Kindle 上。	This is the password you set in calibre's wireless device connection. It is stored encrypted on this Kindle.
+“已读”列的查找名（如 #read，空 = 不同步）	Lookup name of the “read” column (e.g. #read; empty = no sync)
+“读完日期”列（可空，日期类型，如 #read_date）	“Date read” column (optional, date type, e.g. #read_date)
+和 calibre 同步已读	Sync read status with calibre
+calibre 里先建一个“是/否”类型的自定义列。下次连接时生效。	First create a Yes/No custom column in calibre. Takes effect on the next connection.
+自定义列的查找名以 # 开头	Custom column lookup names start with #
+RSS 订阅	RSS feeds
+添加订阅	Add feed
+立即抓取	Fetch now
+正在抓取…	Fetching…
+每个源有新文章就打成一本 EPUB，放进书库的“新闻”文件夹。	Each feed with new articles becomes one EPUB in the library's “新闻” (News) folder.
+抓完了：{0} 个源有新文章	Done: {0} feeds had new articles
+，{0} 个失败（见下面）	, {0} failed (see below)
+订阅源（{0}）	Feeds ({0})
+还没有订阅。点“添加订阅”填 RSS / Atom 地址，或者从 OPML 文件导入。	No feeds yet. Tap “Add feed” and enter an RSS / Atom address, or import an OPML file.
+已停用	Disabled
+抓全文	Full text
+上次成功：	Last success: 
+每天一次（有网时）	Once a day (when online)
+只在充电时（大约每天一次）	Only while charging (about once a day)
+定时抓取	Scheduled fetch
+每个源保留最近几期	Issues to keep per feed
+{0} 期，更早的自动删除	{0} issues; older ones are deleted
+{0} 期	{0} issues
+保留最近几期	Keep the latest issues
+下载文章里的图片	Download images in articles
+转成灰度、压缩到屏幕宽度；关掉更快更省空间	Converted to grayscale and shrunk to screen width; off is faster and smaller
+从 OPML 文件导入	Import from OPML
+把 .opml 文件放进 Download 或 Books 文件夹（传书网页可以上传）	Put the .opml file into Download or Books (you can upload it with the transfer web page)
+导出为 OPML	Export as OPML
+存到 Download/veradroid-rss.opml，可导入别的阅读器	Saved to Download/veradroid-rss.opml for other readers
+抓取记录	Fetch log
+看最近哪些源、图片、网页没抓到	See which feeds, images and pages failed recently
+正在抓取，稍等	Fetching, please wait
+{0} 本新闻已放进书库“新闻”文件夹	{0} news books added to the library's “新闻” folder
+没有新文章	No new articles
+现在抓这个	Fetch this one now
+停用（定时和“立即抓取”跳过它）	Disable (skipped by schedule and “Fetch now”)
+删除订阅	Delete feed
+删掉“{0}”？已经生成的新闻书留在书库里。	Delete “{0}”? News books already made stay in the library.
+RSS / Atom 地址（http:// 或 https://）	RSS / Atom address (http:// or https://)
+名字（空着用源自己的标题）	Name (empty = the feed's own title)
+每期最多几篇	Max articles per issue
+只有摘要时按链接抓全文：开	Fetch full text when the feed only has summaries: on
+只有摘要时按链接抓全文：关	Fetch full text when the feed only has summaries: off
+修改订阅	Edit feed
+已经订阅过了	Already subscribed
+没找到 OPML 文件	No OPML file found
+把从别的阅读器（Feedly、Inoreader、KOReader…）导出的 .opml 文件放进 Download 或 Books 文件夹（可以用传书网页上传），再点一次。	Put a .opml file exported from another reader (Feedly, Inoreader, KOReader…) into Download or Books (the transfer web page can upload it), then tap again.
+导入哪个文件？	Import which file?
+导入了 {0} 个订阅源（文件里共 {1} 个）	Imported {0} feeds ({1} in the file)
+读不了这个文件：	Can't read this file: 
+已导出 {0} 个订阅源到 Download/veradroid-rss.opml	Exported {0} feeds to Download/veradroid-rss.opml
+还没有记录	No log yet
+正在抓第 {0}/{1} 个：{2}	Fetching {0}/{1}: {2}
+连接断了	Connection lost
+calibre 发来的数据不对（JSON）	calibre sent invalid data (JSON)
+calibre 发来的数据不对（帧长度）	calibre sent invalid data (frame length)
+calibre 很久没有消息，已断开	No message from calibre for a long time; disconnected
+密码不对	Wrong password
+Kindle 空间不够	Not enough space on the Kindle
+书没传完连接就断了	The connection dropped before the book finished
+不是 RSS / Atom 订阅源	Not an RSS / Atom feed
+这是网页，不是订阅源（找找页面上的 RSS 链接）	This is a web page, not a feed (look for an RSS link on the page)
+已连上 calibre，在电脑上“发送到设备”即可	Connected to calibre: just “Send to device” on the computer
+calibre 里“启动无线设备连接”后，直接把书发到这台 Kindle	After “Start wireless device connection” in calibre, send books straight to this Kindle
+把订阅的博客、新闻每期打成一本 EPUB，放进书库“新闻”文件夹	Turns subscribed blogs and news into one EPUB per issue in the library's “新闻” folder
+绑定账号后才有收件地址	Link an account to get your mail-in address
+邮件传书要先绑定 VeraDroid 账号：收到的书按账号保管和确认，别人拿到地址也冒用不了。同一账号可以绑定多台设备。	Mail-to-Kindle needs a linked VeraDroid account: received books are kept and confirmed per account, so nobody else can misuse your address. One account can link several devices.
+系列 · {0} 本	Series · {0} books
+已读 {0}	Read {0}
+{0} 本 · 已读 {1}	{0} books · read {1}
+移出系列「{0}」	Remove from series “{0}”
+《{0}》已移出系列	“{0}” removed from its series
+手动设系列…	Set series…
+查看各卷	Show volumes
+读《{0}》	Read “{0}”
+解散这一摞…	Unstack…
+解散「{0}」？	Unstack “{0}”?
+这几本书都移出系列，在书架上分开放。书本身不动；以后可以长按书“手动设系列”放回去。	These books leave the series and show separately on the shelf. The files are not touched; long-press a book and use “Set series…” to put it back.
+系列名，比如：三体	Series name, e.g. The Three-Body Problem
+第几卷（数字，可不填）	Volume number (optional)
+《{0}》的系列	Series of “{0}”
+已恢复自动识别系列	Series detection set back to automatic
+已放进系列「{0}」	Added to series “{0}”
+书架按系列叠起来	Stack series on the shelf
+同一套书（三体 1/2/3、第一卷 / 卷二、（上）（下）、书里写的系列）在书架上叠成一摞，点开按卷号排；读到最后一页会出现“下一卷”。关掉后每本分开放。	Books of one series (numbered titles, Volume 1 / 2, Part I / II, or the series written in the book) form one stack on the shelf, opened in volume order; the last page offers “Next volume”. Turn off to show every book separately.
+同一套书在“全部书”里叠成一摞，点开按卷号排；读到最后一页出现“下一卷”	Books of one series form one stack in “All books”, opened in volume order; the last page offers “Next volume”
+下一卷：《{0}》	Next volume: “{0}”
+打不开下一卷	Can’t open the next volume
+不在书库显示	Hide from library
+《{0}》不再在书库显示。要恢复：设置 › 已隐藏的书	“{0}” is hidden from the library. To restore: Settings › Hidden books
+已隐藏的书（{0}）	Hidden books ({0})
+点一本让它回到书库。	Tap a book to bring it back to the library.
+全部恢复	Restore all
+已恢复到书库	Back in the library
+已全部恢复到书库	All books are back in the library
+没有隐藏的书	No hidden books
+显示哪些格式	Formats to show
+勾上的格式才在书库里显示。	Only checked formats are shown in the library.
+{0}（{1} 本）	{0} ({1} books)
+一种都没勾，书库显示全部格式	Nothing checked; the library shows all formats
+格式…	Formats…
+格式…（已筛选）	Formats… (filtered)
+{0} · 部分格式	{0} · some formats
+格式	Formats
+格式（已筛选）	Formats (filtered)
+书库不收 Kindle 系统文件	Keep Kindle system files out of the library
+Kindle 的剪报（My Clippings.txt）、用户指南、.sdr 文件夹里的东西、别的应用放进下载文件夹的日志，不当成书。只按固定的文件名认，不会藏掉普通的书。	Kindle clippings (My Clippings.txt), user guides, files inside .sdr folders and logs other apps put in Download are not treated as books. Only fixed file names are matched, so normal books are never hidden.
+长按书选“不在书库显示”的书在这里恢复。书库的“筛选 › 格式…”可以只显示某几种格式。	Books hidden with long-press › “Hide from library” can be restored here. In the library, “Filter › Formats…” shows only the formats you pick.
+剪报 My Clippings.txt、用户指南、.sdr 里的东西、下载文件夹里的日志不当成书；只按固定文件名认	Clippings (My Clippings.txt), user guides, files inside .sdr and logs in Download are not books; only fixed file names are matched
+长按书选“不在书库显示”的在这里恢复；“全部书”右上角的“格式”可以只显示某几种格式	Restore books hidden with long-press › “Hide from library”; “Formats” at the top right of “All books” shows only the formats you pick
+今日时长	Today
+今日翻页	Pages today
+点开看完整日票	tap for the full daily ticket
+经典小票	Classic receipt
+今日阅读小票用以前的锯齿票据样式：条形码、撕口、在读的书和进度。关掉是现在的素净样式。	Show the daily reading slip in the earlier ticket style: zigzag edges, tear line, barcode, current book and progress. Off = the current plain style.
+今日小票用以前的锯齿样式	Daily slip in the earlier ticket style
+经典刊头	Classic masthead
+刊头用以前的大日期样式	Masthead in the earlier large-date style
+刊头用以前的大日期样式：大号日期、星期、农历和连续阅读天数。关掉是现在的每日一句。	Masthead in the earlier style: large date, weekday, lunar date and day streak. Off = the current daily quote.
+# R41 / R47 / R48 / R51 阅读器样式与手势
+书里的粗体、斜体和标题	Bold, italics and headings from the book
+章节首页美化（标题放大、上方留白）	Chapter opening (larger title, space above)
+章节首页美化	Chapter opening
+章节标题字号	Chapter title size
+章节标题对齐	Chapter title alignment
+章节标题行距	Chapter title line spacing
+首字下沉	Drop cap
+保留	Keep
+屏幕左边缘上下划调亮度、右边缘调色温	Swipe up/down on the left edge for brightness, right edge for warmth
+边缘滑动调光	Edge swipe for light
+字号 {0}	Font size {0}
+亮度 {0} / {1}	Brightness {0} / {1}
+色温 {0} / {1}	Warmth {0} / {1}
+今日阅读	Read today
+现在在读	Now reading
+已读 {0}%	{0}% read
+本月 {0} 小时	{0} h this month
+本周 {0} 小时	{0} h this week
+比上周日均 {0}	{0} vs. last week's daily avg
+比上周 {0}	{0} vs. last week
+与上周日均持平	Same daily avg as last week
+与上周持平	Same as last week
+生成阅读小票（截至今天）	Make reading receipt (so far)
+这本书还没有阅读记录，读一会儿再来生成小票	No reading record for this book yet. Read a bit, then make a receipt.
+阅读小票 · READING TICKET	READING TICKET
+截至今天 / READING SO FAR	READING SO FAR
+截至日期 · TO DATE	TO DATE
+截至今天 SO FAR	SO FAR
+读到 {0}%	{0}% READ
+读到 	Read 
+读到	Read
+电量（Oasis 1 带皮套时也显示皮套电量）	Battery (Oasis 1 with its charging cover: cover battery too)
+主机	Kindle
+皮套	Cover
+耗电统计	Battery usage
+正在充电	Charging
+预计还能用不到 1 小时	Less than 1 hour left
+预计还能用约 {0} 小时	About {0} h left
+预计还能用约 {0} 天	About {0} days left
+跟随点击	Follow tap
+一律向下	Always down
+一律向上	Always up
+按点击位置方向滑动，或固定一律向下 / 一律向上	Slide by tap direction, or always down / always up
+已生效：翻页动画方向 › 	Applied: Page-turn animation direction › 
+已生效：翻页动画方向 › {0}	Applied: Page-turn animation direction › {0}
+将退出 VeraDroid 回到 Kindle 原生界面。	Exit VeraDroid and return to the Kindle home screen.
+重启 Kindle	Reboot Kindle
+重启 Kindle？	Reboot Kindle?
+将先安全停止安卓并卸载系统盘，然后重启整台 Kindle 设备。确定重启吗？	Android will be safely stopped and the system image unmounted before rebooting the Kindle. Continue?
+先停安卓再重启	Stop Android safely, then reboot
+返回 Kindle（冻结在后台）	Back to Kindle (keep frozen)
+关闭安卓（完全退出）	Shut down Android (full exit)
+重启 Kindle（先停安卓再重启）	Reboot Kindle (safe stop first)
+实体翻页键方向	Page-turn buttons direction
+当前：上键下一页、下键上一页（切换立即生效）	Current: Top = Next page, Bottom = Previous (takes effect immediately)
+当前：上键上一页、下键下一页（切换立即生效）	Current: Top = Previous page, Bottom = Next (takes effect immediately)
+已切换：上键下一页、下键上一页	Switched: Top = Next page, Bottom = Previous
+已切换：上键上一页、下键下一页	Switched: Top = Previous page, Bottom = Next
+切换上下实体翻页键的翻页方向（立即生效）	Switch physical page-turn button direction (takes effect immediately)
+上键上一页	Top = Previous
+上键下一页	Top = Next
+刷新微信读书	Refresh WeRead
+Wi-Fi 未打开，无法刷新微信读书	Wi-Fi is off, cannot refresh WeRead
+正在刷新微信读书…	Refreshing WeRead…
+刚刚刷新过，请稍后再试	Just refreshed, please wait a moment
+刷新失败	Refresh failed
+顶部显示日期	Show date at top
+关闭后桌面顶部不显示日期与农历，界面更简洁	Hide date and lunar calendar at the top of Home for a cleaner layout
+微信读书卡片	WeChat Read card
+在经典主页显示微信读书今日 / 本周阅读时长与最新划线（需先在手机管理网页连接微信读书）。	Show today's / this week's WeChat Read reading time and latest highlight on the classic Home (connect WeChat Read in the admin web page first).
+今日 {0}	Today {0}
+上次一周 {0} 小时	Last week {0} h
+Wi-Fi 开着时自动同步，或点右侧刷新	Syncs automatically when Wi-Fi is on, or tap refresh on the right
+暂无阅读时长与划线记录	No reading time or highlights yet
+——《{0}》	— {0}
+检查更新	Check for updates
+上传日志	Upload logs
+问题反馈 / 上传日志	Feedback / Upload logs
+提交问题反馈（附系统日志）	Report a problem (with system logs)
+仅上传系统日志	Upload system logs only
+查看我的反馈	View my feedback
+检查 VeraDroid 系统与桌面更新，查看更新内容并一键升级。	Check for VeraDroid system and launcher updates, view release notes, and upgrade in one tap.
+提交问题反馈（附系统日志）、直接上传诊断日志或查看处理进度。	Submit a problem report with system logs, upload diagnostic logs directly, or check feedback status.
+在首页卡片中开启或关闭微信读书阅读时长与最新划线卡片（需先在手机管理网页连接微信读书）。	Show or hide the WeChat Read reading time and latest highlight card on Home (connect WeChat Read in the admin web page first).
+去设置	Configure
+对调上下实体翻页键方向：开 = 上键下一页、下键上一页；关 = 上键上一页、下键下一页（立即生效）。	Swap the physical page-turn buttons: On = top for next page, bottom for previous; Off = top for previous, bottom for next (takes effect immediately).
+左右手翻转自动倒屏，实体翻页键同步对调。	Automatically rotate 180° when switching hands and swap physical page-turn buttons accordingly.
+深色增强（文字加黑）	Dark enhance (bold text)
+把扫描版发虚字体与浅灰细笔画平滑压黑，不压暗浅灰底色	Smoothly deepen faint scanned text and thin gray strokes without darkening light backgrounds
+已生效：深色增强 › 	Applied: Dark enhance › 
+已生效：深色增强 › {0}	Applied: Dark enhance › {0}
+背景漂白（去底灰）	Background bleach (remove gray tint)
+把网页、知乎卡片或扫描 PDF 的浅灰底色漂白为纯白，减少残影并保护文字	Bleach light gray or tinted backgrounds in web pages, cards, and scanned PDFs to pure white while protecting text
+已生效：背景漂白 › 	Applied: Background bleach › 
+已生效：背景漂白 › {0}	Applied: Background bleach › {0}
+专业进阶调节（切软件清残影 / 60Hz / 网页内核）	Advanced tuning (clear on app switch / 60Hz / web engine)
+专业进阶调节（切软件清残影）	Advanced tuning (clear on app switch)
+锁屏休眠	Sleep / lock screen
+左亮右暖	Left brightness, right warmth
+仅调亮度	Brightness only
+仅调暖光	Warmth only
+双指上下滑调光	Two-finger slide light control
+双指同向连续上下滑平滑调光，防缩放误触	Slide two fingers vertically together for smooth light control without triggering pinch zoom
+双指同向连续上下滑动平滑调光（防缩放误触）。左亮右暖 = 左半屏调亮度、右半屏调色温，也可固定全屏只调亮度或暖光。	Slide two fingers vertically together for smooth light control (pinch-zoom resistant). Default adjusts brightness on the left half and warmth on the right, or lock full screen to brightness or warmth only.
+画面增强	Display enhance
+文字加黑：关	Bold text: Off
+文字加黑：轻	Bold text: Low
+文字加黑：中	Bold text: Med
+文字加黑：强	Bold text: High
+背景漂白：关	Bleach: Off
+背景漂白：轻	Bleach: Low
+背景漂白：中	Bleach: Med
+背景漂白：强	Bleach: High
+清晰文字	Crisp Text
+均衡图文	Balanced
+漫画深黑	Deep Comic
+极速滑动	Fast Scroll
+方块外观	Block appearance
+线框方格	Wireframe
+硬块阴影	Hard Shadow
+线框方格：默认圆角极简线框。硬块阴影：2.0.88 经典直角黑框 + 实心纯黑硬阴影，高对比、零灰阶残影。	Wireframe: default rounded minimal outline. Hard Shadow: classic 2.0.88 sharp corners + solid black drop shadow with high contrast and no grayscale ghosting.
+已切换为硬块阴影风格	Switched to Hard Shadow style
+已切换为线框方格风格	Switched to Wireframe style
+轻	Low
+墨水屏增强	E-Ink Enhance
+墨水屏增强：{0}	E-Ink Enhance: {0}
+加黑{0} · 漂白{1}	Bold {0} · Bleach {1}
+{0}（当前）	{0} (Current)
+已应用：{0}	Applied: {0}
+文字加黑：{0}	Bold text: {0}
+背景漂白：{0}	Background bleach: {0}
+背景漂白	Background bleach
+把发淡的灰字和细笔画压深，翻页不变慢	Darkens faint gray text and thin strokes. Page turns stay just as fast
+把扫描件的灰底、泛黄纸色变白，深色字不受影响	Whitens gray or yellowed scan backgrounds. Dark text is not affected
+跟随全局：{0}	Follow global: {0}
+已恢复跟随全局墨水屏设置	Restored global E-Ink settings
+让扫描件的字更黑、底色更白。只对这次阅读生效，退出后恢复全局设置	Makes scanned text darker and the page whiter. Applies only while reading this file; global settings return when you close it
+当前未连接，点击已保存网络可立即重连	Not connected; tap a saved network to reconnect now
+账号绑定	Account link
+已绑定	Linked
+当前状态：已绑定	Status: linked
+当前状态：未绑定	Status: not linked
+正在校验云端绑定状态…	Checking link status with the cloud…
+解除本地绑定	Unlink this device
+解除本地绑定？	Unlink this device?
+将清除本机保存的绑定凭证，之后可重新绑定账号。	This clears the link credential saved on this device; you can link the account again later.
+已解除本机绑定	This device is unlinked
+重新绑定	Link again
+云端状态：已确认绑定	Cloud status: link confirmed
+云端状态：未绑定（可能已在网页端解绑，可点下方“重新绑定”）	Cloud status: not linked (it may have been unlinked on the website; tap “Link again” below)
+云端状态：暂无法连接服务器，以本机绑定状态为准	Cloud status: can't reach the server; using this device's link status
+夜间模式	Night mode
+日间模式	Day mode
+‹ 返回跳前页	‹ Return to prev
+‹ 返回跳前页（{0}）	‹ Return (p.{0})
+暂无跳前位置	No previous position
+# 12-22 补翻：邮箱收件、读书专注、阅读底栏、账号绑定、导入与笔记推送的报错
+保持后台	Keep in background
+{0} 张 {1} KB / 上限 {2} KB	{0} covers, {1} KB / limit {2} KB
+太大（{0} KB）	Too large ({0} KB)
+取消了	Canceled
+太大	Too large
+订阅列表存不下	Couldn't save the subscription list
+页码 · 精确百分比	Page · exact percent
+精简	Compact
+页码 · %	Page · %
+方案 {0}	Preset {0}
+底栏快捷开关	Bottom bar quick toggles
+第{0}章	Chapter {0}
+太多 / 太大，没有载入：请解压后分别打开	Too many or too large, not loaded: unzip and open them separately
+太大，没有载入：请解压后单独打开	Too large, not loaded: unzip and open it on its own
+拦截  {0}	Blocked  {0}
+信任  {0}	Trusted  {0}
+已收 {0} 个文件到 Books；{1} 个等你确认	{0} files received to Books; {1} waiting for you to confirm
+没有待收文件；{0} 个等你确认	No files waiting; {0} waiting for you to confirm
+来自 {0} · {1}	From {0} · {1}
+还有 {0} 个应用要优化	{0} more apps to optimize
+上一个：	Previous: 
+已绑定（账号：{0}） · 设备 ID：{1}。点击查看状态、重新绑定或解除本地绑定。	Linked (account: {0}) · Device ID: {1}. Tap to see the status, link again or remove the local link.
+已绑定 · 设备 ID：{0}。点击查看状态、重新绑定或解除本地绑定。	Linked · Device ID: {0}. Tap to see the status, link again or remove the local link.
+当前状态：已绑定（账号：{0}）	Status: linked (account: {0})
+设备 ID：{0}\n机型：{1}	Device ID: {0}\nModel: {1}
+阅读底栏	Reading footer
+细进度条	Thin progress bar
+进度条范围	Progress bar range
+章节标题	Chapter title
+页码与百分比	Page and percent
+当前时间	Current time
+电池电量	Battery level
+更多自定义	More customization
+坚果云、群晖、Nextcloud、Alist / OpenList、路由器 FTP…（长按账号可修改、删除）	Jianguoyun, Synology, Nextcloud, Alist / OpenList, router FTP… (long-press an account to edit or delete it)
+图片解不开：{0}	Couldn't decode the image: {0}
+渲染失败：{0}	Rendering failed: {0}
+FTP 回复不对：{0}	Unexpected FTP reply: {0}
+HTTP 状态行不对：{0}	Bad HTTP status line: {0}
+证书和主机名不符：{0}	Certificate doesn't match the host name: {0}
+被动模式回复看不懂：{0}	Couldn't parse the passive-mode reply: {0}
+TYPE I 失败	TYPE I failed
+写不了 {0}	Can't write {0}
+这不是 RTF 文件（开头不是 {\\rtf）	This isn't an RTF file (doesn't start with {\\rtf)
+压缩包里有 {0} 本书：	The archive contains {0} books:
+旧文件删不掉：{0}	Couldn't delete the old file: {0}
+存不下：{0}	Couldn't save: {0}
+存不下 calibre 书单	Couldn't save the calibre book list
+文件太大	File too large
+文件名不安全或格式不支持：{0}	Unsafe file name or unsupported format: {0}
+缺少书的元数据	Book metadata missing
+calibre 发来的数据不对（帧长度 {0}）	Bad data from calibre (frame length {0})
+calibre 发来的数据不对（不是 [opcode, 参数]）	Bad data from calibre (not [opcode, args])
+存到 {0}（每次一个带日期的文件夹，外加一个同名 zip）。传书网页 › 文件 › VeraDroid › notes 能下载；也可以插数据线拷。	Saved to {0} (a dated folder each time, plus a zip of the same name). Download it from the transfer page › Files › VeraDroid › notes, or copy it over a USB cable.
+Obsidian、Joplin、Logseq 各是一个文件夹，整个拷进库里即可（Joplin 用“导入 › MD - Markdown + Front Matter”）。	Obsidian, Joplin and Logseq each get a folder; copy the whole folder into your vault (for Joplin use “Import › MD - Markdown + Front Matter”).
+电脑上 Joplin › 设置 › 网页剪藏器：打开服务，令牌在“高级选项”里。每本书一条笔记，放在“VeraDroid”笔记本，以后更新同一条。	On the computer: Joplin › Settings › Web Clipper: turn on the service; the token is under “Advanced options”. One note per book, in the “VeraDroid” notebook; later pushes update the same note.
+Joplin 默认只让本机连，要在电脑上把 41184 端口转出来；做不到就用导出里的 Joplin 文件夹导入。	By default Joplin only accepts connections from the same computer, so you need to forward port 41184 on it; if you can't, import the Joplin folder from the export instead.
+停用后发到 {0} 的邮件会被退回；永久地址 {1} 不受影响。	After this, mail sent to {0} is bounced; the permanent address {1} keeps working.
+现在是 {0}。改成别的名字直接保存；想停用，把名字清空后点“停用”。	Currently {0}. Enter another name and save to change it; to turn it off, clear the name and tap “Turn off”.
+以后发到 {0} 就行	From now on, send to {0}
+下载链接	Download link
+二维码	QR code
+停用	Turn off
+停用易记地址？	Turn off the easy address?
+删掉这个文件，并把这个发件人加入拦截名单，以后它的邮件直接退回。	Delete this file and add the sender to the block list; their mail will be bounced from now on.
+发件人名单	Sender list
+发件人名单（点一项移出名单）	Sender list (tap one to remove it)
+只填 @ 前面的部分：4–32 位小写字母、数字或 . _ -，比如 xiaoming 或 xiaoming.k。改名后旧名字 30 天内不会给别人；d- 开头的永久地址一直有效。	Enter only the part before @: 4–32 lowercase letters, digits or . _ -, e.g. xiaoming or xiaoming.k. After a rename, the old name isn't given to anyone else for 30 days; the permanent address starting with d- always works.
+只收信任发件人的邮件（关着时，陌生人发来的书要你点“接收”）	Only accept mail from trusted senders (when off, books from unknown senders wait for you to tap “Accept”)
+只收信任名单里的发件人；陌生人的邮件会被退回	Only senders on the trusted list are accepted; mail from unknown senders is bounced
+可以设一个好记的地址，比如 xiaoming@k.wenjin.jp。在 Z-Library 等网站的“发送到邮箱 / Kindle”里填这个地址。	You can set an easy-to-remember address, e.g. xiaoming@k.wenjin.jp. Enter it in “Send to email / Kindle” on sites such as Z-Library.
+名单是空的：在收件记录里点“接收 / 拒收”会自动加进来	The list is empty: tapping “Accept / Reject” in the inbox log adds senders here
+地址太长，生成不了二维码	Address too long for a QR code
+复制失败	Copy failed
+复制链接	Copy link
+已停用易记地址	Easy address turned off
+已复制：{0}	Copied: {0}
+已移出：{0}	Removed: {0}
+拒收	Reject
+拒收？	Reject?
+接收	Accept
+接收这封邮件的书？	Accept the books in this email?
+操作失败	Operation failed
+收下后放进书架，并把这个发件人加入信任名单，以后它发来的书直接收。	The books go onto your shelf and the sender is added to the trusted list; their books will be accepted directly from now on.
+收件地址	Inbox address
+易记地址	Easy address
+易记地址…	Easy address…
+服务器正在重新下载，稍后点“同步”	The server is downloading it again; tap “Sync” in a moment
+服务器还不支持发件人名单	The server doesn't support sender lists yet
+服务器还不支持易记地址，先用上面的永久地址	The server doesn't support easy addresses yet; use the permanent address above for now
+服务器还不支持这个功能	The server doesn't support this yet
+永久地址（不会变，别名停用后也照收）：	Permanent address (never changes; still works if the alias is turned off): 
+没填名字	No name entered
+用手机扫码，扫出来的文字就是收件地址，复制后填到网站的“发送到邮箱 / Kindle”设置里	Scan with your phone: the text is the inbox address. Copy it into the site's “Send to email / Kindle” setting
+还没有收件记录。支持 EPUB、MOBI、AZW3、PDF、TXT、FB2、DOCX、ZIP 等书籍文件，每个不超过 80 MB；只有下载链接的邮件会记在这里，可以复制链接用浏览器下载。	Nothing received yet. EPUB, MOBI, AZW3, PDF, TXT, FB2, DOCX, ZIP and other book files are supported, up to 80 MB each; emails that only contain a download link are logged here so you can copy the link and download it in a browser.
+邮件收件服务还在开通中，现在发到上面地址的书还收不到。开通后会在更新日志里说明；在这之前请用传书网页、云盘或链接导入。	The email inbox service is still being set up, so books sent to the address above can't be received yet. The changelog will say when it's ready; until then, use the transfer page, cloud drives or link import.
+邮箱收件是 Pro 功能，开通后发到上面的地址就能收	Email inbox is a Pro feature; once you have Pro, books sent to the address above are received
+陌生人发来的书会先放在下面，等你点接收	Books from unknown senders wait below until you tap Accept
+（没有附件）	(no attachment)
+高亮笔记	Notes
+高亮笔记（{0}）	Notes ({0})
+批注	Annotate
+写批注	Add note
+改批注	Edit note
+选整句	Select sentence
+已是整句	Already full sentence
+还没有高亮或笔记可导出	No highlights or notes to export yet
+已导出 Markdown：{0}	Exported Markdown: {0}
+长按正文即可高亮划线与批注，也可点底部「高亮笔记」查看和导出	Long-press text to highlight or annotate, or tap "Notes" in the bottom menu to view & export
+屏蔽广告域名	Block ad domains
+挡掉常见广告 SDK 的请求，少刷屏、更省电；靠看广告解锁的应用受影响时可以关掉	Blocks requests from common ad SDKs: fewer screen refreshes, less battery. Turn it off if an app that unlocks content with ads stops working
+已生效：屏蔽广告域名	Applied: ad domains blocked
+已生效：不再屏蔽广告域名	Applied: ad domains no longer blocked
+自动翻页	Auto page turn
+自动翻页…	Auto page turn…
+自动翻页（每 {0} 秒）…	Auto page turn (every {0} s)…
+每 {0} 秒	Every {0} s
+自动翻页：每 {0} 秒翻一页，碰一下屏幕就停	Auto page turn: turns a page every {0} s; touch the screen to stop
+自动翻页已停止	Auto page turn stopped
+自动翻页已连续 2 小时，先停下	Auto page turn stopped after running for 2 hours
+悬浮导航球	Floating navigation button
+屏幕边上放一个可以拖动的小圆点，点一下展开 返回 / 主页 / 多任务 / 整屏刷新 / 下拉面板，记不住手势时用	A small draggable dot at the edge of the screen. Tap it for Back / Home / Recents / Full refresh / Quick panel — handy if you can't remember the gestures
+线框方格：圆角细线框。硬块阴影：直角黑框加实心黑阴影，对比更强	Wireframe: thin rounded outlines. Hard shadow: square black frames with a solid black shadow, higher contrast
+正在切换语言…	Switching language…
+没有绑定账号，暂时不能在设备上下载；也可以到官网下载离线包安装	No account linked, so this device can't download yet. You can also get the offline package from the website
+# 12-22 下拉面板顶部日期后的电量（BlocksPanel / Panel 整句过 L.t）
+电量 {0}%	Battery {0}%
+电量 {0}% 充电中	Battery {0}% · charging
+{0}  电量 {1}%	{0}  Battery {1}%
+{0}  电量 {1}%（充电中）	{0}  Battery {1}% (charging)
+弹层关闭后闪刷	Flash after a popup closes
+评论、想法这类带深色底的弹层关掉时，对那一块闪刷一次把残影清干净。觉得闪眼可以关掉；关掉后那一块可能留下淡淡的印子，整屏刷新一次就没了。	When a popup with a dark backdrop (comments, notes) closes, that area is flashed once to clear ghosting. Turn it off if the flash bothers you; a faint trace may then remain there until the next full refresh.
+手势关掉以后在全屏应用里回不到桌面，已自动打开悬浮导航球	With gestures off there is no way back to the home screen from a full-screen app, so the floating navigation button was turned on
+手势关着、也没有底部按键时不能关导航球，否则在全屏应用里回不到桌面	The floating navigation button cannot be turned off while gestures are off and there are no bottom keys: there would be no way back to the home screen from a full-screen app
+预计续航：再用几个小时后显示	Time left: shown after a few more hours of use
+刷新档位（本阅读器）	Refresh level (this reader)
+让扫描件的字更黑、底色更白。只对这本书生效，下次打开这本书还在；离开阅读器后恢复全局设置	Makes scanned text darker and the background whiter. Applies to this book only and is remembered for it; the global settings come back when you leave the reader
+正在后台优化应用	Optimizing apps in background
+正在后台优化应用 {0}/{1}	Optimizing apps {0}/{1}
+忘了密码：用 USB 连电脑，在 veradroid 文件夹里新建 reset-pin.txt，再唤醒一次	Forgot your passcode? Connect to a computer by USB, create a file named reset-pin.txt in the veradroid folder, then wake the Kindle again
+# 12-23 走查：方块步进器显示截掉括号后的短名；壁纸“当前：X。”拆句后的 X
+没有壁纸（白底）	None (white background)
+倒过来	Upside down
+横屏 90°	Landscape 90°
+横屏 270°	Landscape 270°
+高灰度	High grayscale
+VeraDroid 阅读器	VeraDroid Reader
+下载里面的书	Download the books in it
+不挂载	Don't mount
+刊头	Masthead
+只在充电时	Only while charging
+只读挂载	Read-only
+后台挂起	Suspend in background
+完全退出	Exit completely
+左下一页	Bottom-left next
+已读时长	Time read
+快	Fast
+慢	Slow
+提交问题反馈	Report a problem
+文件名编码：GBK	File name encoding: GBK
+新内核	New engine
+正式版	Stable
+每天一次	Once a day
+测试版	Beta
+自带	Built-in
+表格	Spreadsheet
+适宽	Fit width
+部分 MD5	Partial MD5
+预计剩余	Time left
+没有壁纸（白底）。	None (white background). 
+下面还有	More below
+回到第一页	Back to first page
+桌面正在重新启动，请稍候	Restarting the home screen, one moment
+正在重启 Android…	Restarting Android…
+正在切换横竖屏…	Switching orientation…
+大约 1 分钟，较慢的机器要久一些。不用操作，请稍候	This takes about a minute, longer on slower devices. Just wait, nothing to do
+重启没有开始，请再试一次	The restart did not start. Please try again
+刚刚读过	Read just now
+今天读过	Read today
+昨天读过	Read yesterday
+很久以前读过	Read long ago
+点左上角 ‹ 回到书库。	Tap ‹ at the top left to go back to the Library.
+前光开关	Frontlight toggle
+前光 开	Light on
+前光 关	Light off
+更省电；关掉这项后醒来马上就有网，但待机耗电会多。	Saves more power. With this off the network is there as soon as you wake the device, but standby uses more battery.
+重启 Kindle 后跳过亚马逊书库直接进入 VeraDroid（三层防变砖保护）。	After the Kindle restarts it skips the Amazon library and goes straight into VeraDroid (three layers of anti-brick protection).
+# 12-23 夜 #587 清空阅读档案（StatsActivity）
+将清空本机的今日、本周、累计及各应用阅读时长记录（不影响书签和阅读进度）。阅读档案（日历、成就、读书票）不在这里，要清请用“清空阅读档案”。确定继续？	This clears today's, this week's, total and per-app reading time on this device (bookmarks and reading progress are not affected). The reading profile (calendar, badges, tickets) is separate; use “Clear reading profile” for that. Continue?
+清空阅读档案	Clear reading profile
+清空阅读档案？	Clear the reading profile?
+阅读日历、连续天数、成就、读书票、按书记录	Calendar, streak, badges, tickets, per-book records
+会清掉本机的：每天的阅读时长（日历、连续天数）、按书的累计时间和阅读日期、成就、读书票，以及从 KOReader 导入的阅读记录。清了不能恢复。	This removes from this device: daily reading time (calendar, streak), per-book totals and dates, badges, reading tickets, and reading records imported from KOReader. This can't be undone.
+不动：书本身、阅读位置和书签、划线笔记、阅读目标，以及这一页的今日 / 本周 / 累计时长（那一份用“重置本机阅读统计”清）。	Not touched: the books themselves, reading positions and bookmarks, highlights and notes, reading goals, and the today / week / total times on this page (clear those with “Reset reading stats on this device”).
+已开多设备互通：同一账号其它设备上的记录不受影响，仍会合在一起显示；要全部清掉，需要在每台设备上各清一次。	Multi-device sync is on: records from your other devices are not affected and will still be shown combined. To clear everything, do this on each device.
+清空档案	Clear profile
+阅读档案已清空	Reading profile cleared
+开机时直接跳过亚马逊书库进入 VeraDroid，省下 80-130 MB 内存。\n\n三层防变砖保护（不改原生分区与引导）：\n1. 随时可在本页关闭恢复原生开机\n2. 点「下次重启进原生 Kindle」单次回到原系统\n3. 若连续 2 次未能完成开机，将自动关闭直启并回到原生 Kindle	At power-on the Kindle skips the Amazon library and goes straight into VeraDroid, saving 80-130 MB of memory.\n\nThree layers of anti-brick protection (stock partitions and boot are not modified):\n1. You can turn it off on this page at any time to restore stock boot\n2. “Next restart into stock Kindle” goes back to the stock system once\n3. If boot fails twice in a row, direct boot turns itself off and the Kindle boots stock
+# 12-24 走查 2.0.201 漏翻
+本周 {0}	This week {0}
+累计 {0}	All time {0}
+1 项	1 item
+当前：{0}。	Current: {0}.
+书和 Kindle 的设置都没有动	Your books and Kindle settings were not touched
+数据、书架、绑定账号都保留	Your data, bookshelf and linked account are kept
+已安装 VeraDroid {0}	VeraDroid {0} installed
+已更新到 {0}	Updated to {0}
+更新没有装上	The update was not installed
+实验机型自检已完成	Self-check for experimental models is done
+请按一下电源键让 Kindle 休眠，几秒后再按一下唤醒；然后点“返回 Kindle”。结果在 USB 里的 veradroid/TEST-RESULT.txt	Press the power button to put the Kindle to sleep, wait a few seconds and press it again to wake it. Then tap “Back to Kindle”. The result is in veradroid/TEST-RESULT.txt on the USB drive
+内置翻页 {0} 页	built-in reader pages: {0}
+# 12-24 走查 2.0.202：拼接句子的漏翻
+连接 {0} 失败：{1}	Couldn't connect to {0}: {1}
+连接 {0} 失败：{1}。已回到原来的网络 {2}。	Couldn't connect to {0}: {1}. Back on the previous network {2}.
+连接 {0} 失败：{1}。仍连着原来的网络 {2}。	Couldn't connect to {0}: {1}. Still on the previous network {2}.
+连接 {0} 失败：{1}。	Couldn't connect to {0}: {1}.
+{0} 用的是 WEP 加密，请在 Kindle 设置里连接	{0} uses WEP encryption. Connect to it in Kindle settings
+网络连接中断（{0}）。再点一次安装会从断点继续	Connection lost ({0}). Tap Install again to resume where it stopped
+{0}（不能放进它自己里面）	{0} (can't be put inside itself)
+不能写入：{0}	Can't write: {0}
+Kindle 文档{0}	Kindle documents{0}
+宿主拒绝了请求（{0}）：回到 Kindle 再重新进来试试	The host refused the request ({0}). Go back to Kindle, open VeraDroid again and retry
+正在停止扫描，马上{0}…	Stopping the scan, next: {0}…
+包名不对：{0}	Invalid package name: {0}
+当前使用内置预设（{0}）。	Using the built-in preset ({0}). 
+{0} · 已单独设置：{1}	{0} · Custom: {1}
+{0} · 推荐：{1}	{0} · Recommended: {1}
+把 StarDict 格式的词典（同名的 .ifo、.idx、.dict 或 .dict.dz 几个文件）放进 Kindle 书库的 dict 文件夹（插数据线后在 documents 里新建 dict），或者 VeraDroid/dict，再回来长按查字。可以放好几本，每本一个子文件夹也行。	Put StarDict dictionaries (the .ifo, .idx and .dict or .dict.dz files with the same name) in the dict folder of the Kindle library (connect USB and create dict inside documents), or in VeraDroid/dict, then come back and long-press a word. You can add several, each in its own subfolder if you like.
+应用缩放已选「{0}」：调整该应用整体界面和控件大小	App scale set to “{0}”: changes the size of the whole app interface
+滑动惯性已选「{0}」：在墨水屏上减少多余惯性滑动与残影	Scroll inertia set to “{0}”: less extra scrolling and ghosting on E Ink
+文字增强已选「{0}」：让偏浅字体更黑更清晰	Text enhancement set to “{0}”: makes light text darker and clearer
+背景漂白已选「{0}」：把浅灰或彩色底色漂白成纯白	Background whitening set to “{0}”: turns light gray or colored backgrounds pure white
+应用动画已选「{0}」：去掉过渡动画可减少闪烁与残影	App animation set to “{0}”: removing transitions reduces flashing and ghosting
+界面边框/边缘已选「{0}」：让白底按钮与弹窗轮廓更分明	Borders and edges set to “{0}”: makes white buttons and dialogs stand out
+网页显示优化已选「{0}」：下次进入该应用网页生效	Web page display set to “{0}”: takes effect the next time you open a web page in this app
+上次：{0} {1} 搬到 Kindle 空间完成，{2} 个文件。	Last time: {0} {1}: moved to Kindle space, {2} files.
+上次：{0} {1} 搬到 Kindle 空间完成，{2} 个文件。Android 存储里空出来了，可以在上面“调整大小”缩小，把空间还给 Kindle。	Last time: {0} {1}: moved to Kindle space, {2} files. Android storage has been freed up. You can shrink it with “Resize” above to give the space back to Kindle.
+上次：{0} {1} 搬回 Android 存储完成，{2} 个文件。	Last time: {0} {1}: moved back to Android storage, {2} files.
+上次：{0} {1} 搬到 Kindle 空间完成了大部分，有 {2} 个文件没能搬（名字、大小不被 FAT32 接受，或拷贝核对没通过），原样留在原处，没有删。	Last time: {0} {1}: mostly moved to Kindle space. {2} files couldn't be moved (name or size not accepted by FAT32, or the copy check failed). They were left where they were, nothing was deleted.
+上次：{0} {1} 搬回 Android 存储完成了大部分，有 {2} 个文件没能搬（名字、大小不被 FAT32 接受，或拷贝核对没通过），原样留在原处，没有删。	Last time: {0} {1}: mostly moved back to Android storage. {2} files couldn't be moved (name or size not accepted by FAT32, or the copy check failed). They were left where they were, nothing was deleted.
+上次：{0} {1} 搬到 Kindle 空间没有进行（{2}），文件没有变化。	Last time: {0} {1}: not moved to Kindle space ({2}). Files are unchanged.
+上次：{0} {1} 搬回 Android 存储没有进行（{2}），文件没有变化。	Last time: {0} {1}: not moved back to Android storage ({2}). Files are unchanged.
+上次：{0} 扩大到 {1}，成功。	Last time: {0} expanded to {1}, done.
+上次：{0} 缩小到 {1}，成功。	Last time: {0} shrunk to {1}, done.
+上次：{0} 调整到 {1}，成功。	Last time: {0} resized to {1}, done.
+上次：{0} 扩大被中断，已恢复原样（{1}），数据没有变化。	Last time: {0} expanding was interrupted and rolled back ({1}). No data was changed.
+上次：{0} 缩小被中断，已恢复原样（{1}），数据没有变化。	Last time: {0} shrinking was interrupted and rolled back ({1}). No data was changed.
+上次：{0} 调整被中断，已恢复原样（{1}），数据没有变化。	Last time: {0} resizing was interrupted and rolled back ({1}). No data was changed.
+上次：{0} 扩大没有完成（{1}），数据没有变化。	Last time: {0} expanding did not finish ({1}). No data was changed.
+上次：{0} 缩小没有完成（{1}），数据没有变化。	Last time: {0} shrinking did not finish ({1}). No data was changed.
+上次：{0} 调整没有完成（{1}），数据没有变化。	Last time: {0} resizing did not finish ({1}). No data was changed.
+Wi-Fi 关	Wi-Fi off
+Wi-Fi 未连	Wi-Fi not connected
+{0} {1} 个#商店	{0}: {1} apps
+{0} 个字体 · 用户上传，都经过人工审核	{0} fonts · Uploaded by users, all reviewed by hand
+{0} 个字体（第 {1} / {2} 批） · 用户上传，都经过人工审核	{0} fonts (page {1} / {2}) · Uploaded by users, all reviewed by hand
+“{0}” {1} 个字体 · 用户上传，都经过人工审核	“{0}”: {1} fonts · Uploaded by users, all reviewed by hand
+“{0}” {1} 个字体（第 {2} / {3} 批） · 用户上传，都经过人工审核	“{0}”: {1} fonts (page {2} / {3}) · Uploaded by users, all reviewed by hand
+下载#进度	Downloading
+充电中	Charging
+安装#进度	Installing
+已收到 {0} 个文件	Files received: {0}
+已收到 {0} 本	Books received: {0}
+我的图片 {0} 张	My images: {0}
+我的图片 {0} 张（Android {1} · USB {2}）	My images: {0} (Android {1} · USB {2})
+接收#进度	Receiving
+正在下载新内核：{0} / {1} MB\n下完以后重启 Android 才会换。可以离开这一页，下载在后台继续。	Downloading new engine: {0} / {1} MB\nIt switches over after you restart Android. You can leave this page; the download continues in the background.
+正在下载新内核：{0} / {1} MB\n来源：{2}\n下完以后重启 Android 才会换。可以离开这一页，下载在后台继续。	Downloading new engine: {0} / {1} MB\nSource: {2}\nIt switches over after you restart Android. You can leave this page; the download continues in the background.
+正在下载新内核：{0} / {1} MB（{2}%）\n下完以后重启 Android 才会换。可以离开这一页，下载在后台继续。	Downloading new engine: {0} / {1} MB ({2}%)\nIt switches over after you restart Android. You can leave this page; the download continues in the background.
+正在下载新内核：{0} / {1} MB（{2}%）\n来源：{3}\n下完以后重启 Android 才会换。可以离开这一页，下载在后台继续。	Downloading new engine: {0} / {1} MB ({2}%)\nSource: {3}\nIt switches over after you restart Android. You can leave this page; the download continues in the background.
+这不是 RTF 文件（开头不是 {rtf）	Not an RTF file (it doesn’t start with {rtf)
+（{0} 个版本）	 ({0} versions)
+（{0} 个版本，推荐 {1}）	 ({0} versions, {1} recommended)
+版本 {0}	Version {0}
+这台机器推荐装 {0}：{1}	Recommended for this device: {0}. {1}
+这台机器推荐装 {0}。	Recommended for this device: {0}.
+你现在装的是 {0}，可以点“换成推荐版本”（数据保留）。	You have {0} installed. Tap “Switch to recommended” to change it (data is kept).
+有 {0} 个版本可以选，点“其他版本”。	{0} versions available. Tap “Other versions”.
+自己导入的字体（{0}）	Imported by you ({0})
+从本机删除“{0}”？	Delete “{0}” from this device?
+上传本书进度	Upload this book's progress
+拉取最新进度	Get the latest progress
+这本书还在排版，稍等一下再传	This book is still being laid out. Try uploading again in a moment.
+这本书还在排版，稍等一下再拉	This book is still being laid out. Try again in a moment.
+正在上传进度…	Uploading progress…
+正在拉取进度…	Getting progress…
+进度没有传上去：{0}	Progress was not uploaded: {0}
+已上传本书进度：{0}%	Progress uploaded: {0}%
+没有连上同步服务器，稍后再试	Couldn't reach the sync server. Try again later.
+服务器上还没有这本书的进度	The server has no progress for this book yet
+服务器上也是 {0}%，和这里一样	The server is also at {0}%, same as here
+服务器上读到了 {0}%（{1}），这里是 {2}%。跳过去？	The server is at {0}% ({1}); this device is at {2}%. Jump there?
+服务器上读到了 {0}%，这里是 {1}%。跳过去？	The server is at {0}%; this device is at {1}%. Jump there?
+进度同步没有打开	Progress sync is off
+认不出这本书，传不了	This book couldn't be identified
+Wi-Fi 没有连上，传不了	Wi-Fi is not connected
+没有传上去，稍后再试	Please try again later
+卡片上的那句话	Quote on the card
+卡片上的那句话…	Quote on the card…
+最新一条划线	Latest highlight
+随机一条划线（每小时换一句）	A random highlight (changes every hour)
+自己写一句…	Write my own…
+自己写一句	Write my own
+写一句想每天看到的话	A sentence you'd like to see every day
+没有写字：还是显示最新一条划线	Nothing entered, so the latest highlight will be shown
+—— 划线 ·《{0}》	— highlight · “{0}”
+不附截图。点这里附上最近一张（{0} 分钟前截的）	No screenshot will be attached. Tap here to attach the latest one (taken {0} min ago)
+会附上最近一张截图（{0} 分钟前截的）。点这里取消	The latest screenshot (taken {0} min ago) will be attached. Tap here to cancel
+想附截图：先在下拉面板点“截图”，半小时内回来提交	To attach a screenshot: tap “Screenshot” in the quick panel first, then come back and submit within 30 minutes
+长按直接查词	Hold a word to look it up
+长按一个词直接出释义（按住拖动仍是选字）	Hold a word to see its definition (hold and drag still selects text)
+词典顺序…	Dictionary order…
+词典顺序	Dictionary order
+查词时按这个先后显示。点一本，把它排到最前。	Results appear in this order. Tap a dictionary to move it to the top.
+没保存成功，请再试一次	Couldn’t save. Please try again.
+面板里显示“画面增强”	Show “Display enhance” in panel
+下拉面板的画面增强那一组；关掉后到 设置 › 显示 里改	The Display enhance group in the pull-down panel; when off, change it in Settings › Display
+下拉面板会显示画面增强	The panel will show Display enhance
+下拉面板不再显示画面增强	The panel no longer shows Display enhance
+面板里显示“优化机器状态”	Show “Optimize device” in panel
+下拉面板里清后台 · 提速 · 省电那一行	The clear apps · speed up · save power row in the panel
+下拉面板会显示优化机器状态	The panel will show Optimize device
+下拉面板不再显示优化机器状态	The panel no longer shows Optimize device
+面板里显示“重启 Kindle”	Show “Reboot Kindle” in panel
+下拉面板最下面的重启那一行	The reboot row at the bottom of the panel
+下拉面板会显示重启 Kindle	The panel will show Reboot Kindle
+下拉面板不再显示重启 Kindle	The panel no longer shows Reboot Kindle
+面板紧凑排列	Compact panel
+下拉面板各组排得更紧，尽量一页放完	Tighter spacing in the pull-down panel, to fit one page where possible
+下拉面板已改成紧凑排列	The panel is now compact
+下拉面板已恢复标准排列	The panel is back to standard spacing
+只改动画往哪边滑，不改点哪边翻页。点左边也是下一页的应用选“一律往后”	Only changes which way the animation slides, not where you tap. Pick Always forward for apps where the left side also turns forward
+一律往后	Always forward
+当前已启用独立配置。	This app has its own settings. 
+当前沿用全局默认配置。	Using the global settings. 
+总览	Overview
+第一次要取 12 个月，大约半分钟	The first time fetches 12 months, about half a minute
+打开 Wi-Fi 后再进这一页	Turn on Wi-Fi, then open this page again
+来自微信读书，{0} 更新	From WeChat Read, updated {0}
+正在更新…	Updating…
+本月日均	Daily avg this month
+今年读得最久	Most read this year
+统计 ›	Stats ›
+在读这本的阅读小票	Reading ticket for this book
+还没取到在读的书，先点卡片上的刷新	No current book yet. Tap refresh on the card first
+微信读书 WEREAD	WEREAD
+阅读进度	Progress
+数据来自微信读书	Data from WeChat Read
+上周	Last week
+上个月	Last month
+翻页动画（只改动画，不改点哪边翻页）	Page animation (animation only, tap areas unchanged)
+已经改成可以挂起了，下次启动 VeraDroid 后生效；这一次回 Kindle 还是完全退出。	Suspend is now allowed and takes effect the next time VeraDroid starts. This time, going back to Kindle still exits completely.
+要一起改 Kindle 界面的设置吗？	Change the Kindle interface setting too?
+现在 Android 运行时会停掉 Kindle 界面，把内存让给应用，所以回 Kindle 一定是完全退出。\n\n想挂起，要把它改成“冻结”：回 Kindle 更快，再进来不用重新开机；但应用能用的内存会少一些，内存小的机型上微信读书更容易被系统关掉。\n\n下次启动 VeraDroid 生效，随时可以改回来。	While Android runs, the Kindle interface is stopped to give its memory to apps, so going back to Kindle always exits completely.\n\nTo suspend instead, change it to “Freeze”: going back is faster and you can return without a restart, but apps get less memory, and on low-memory models WeChat Read is more likely to be closed.\n\nTakes effect the next time VeraDroid starts. You can change it back anytime.
+保持完全退出	Keep exiting completely
+改成冻结	Change to Freeze
+已改好，下次启动 VeraDroid 后生效	Changed. Takes effect the next time VeraDroid starts
+这本书已经移走或删除了	This book was moved or deleted
+本地阅读器	Local reader
+下次启动后生效	Takes effect after the next start
+不支持后台挂起	Background suspend isn’t supported
+最多 12 个：先点掉一个	Up to 12. Remove one first
+点一下加入（数字是顺序），再点一下拿掉。放 3 到 12 个，超过 6 个分成两排。	Tap to add (the number shows the order), tap again to remove. Choose 3 to 12; more than 6 are shown in two rows.
+下拉面板最上面的圆形开关放哪几个、什么顺序。当前 	Which round toggles appear at the top of the quick panel, and in what order. Selected: 
+下拉面板最上面的圆形开关放哪几个、什么顺序。当前 {0} 个。	Which round toggles appear at the top of the quick panel, and in what order. Selected: {0}.
+最多 12 个：	Up to 12: 
+最多 12 个：{0}	Up to 12: {0}
+卡片和文字大小：	Card and text size: 
+卡片和文字大小：小…	Card and text size: Small…
+卡片和文字大小：标准…	Card and text size: Standard…
+卡片和文字大小：大…	Card and text size: Large…
+卡片和文字大小：特大…	Card and text size: Extra large…
+Vera 阅读	Vera Reader
+应用列表里显示“Vera 阅读”	Show “Vera Reader” in the app list
+本地书库的图标，和微信读书这些应用放在一起，点开就是书库。长按可以换图标、改名字。	An icon for the local library, next to your other apps. Tap it to open the library; long-press to change its icon or name.
+不在应用列表里显示	Remove from the app list
+已拿掉。要放回来：设置 › 应用与输入 › 应用列表里显示“Vera 阅读”	Removed. To bring it back: Settings › Apps › Show “Vera Reader” in the app list
+手机扫码传书、装应用	Scan to send books and apps
+打开后，手机和 Kindle 连同一个 Wi-Fi 就能传书、装应用	Turn it on, then connect your phone to the same Wi-Fi as the Kindle to send books and apps
+完整页面	Full page
+已收到几本、复制地址	Books received, copy address
+休眠、切换应用、关闭安卓	Sleep, switch apps, close Android
+两根手指同时点对角：截图	Tap two opposite corners: screenshot
+左上和右下，或者右上和左下，和 Kindle 自带的截图手势一样。图片存在 Screenshots 文件夹。	Top left and bottom right, or top right and bottom left, like the Kindle's own screenshot gesture. Saved in the Screenshots folder.
+开关前光	Frontlight on/off
+已生效：动画一律往后滑，点哪边翻页不变	Applied: the animation always slides forward. Which side turns the page is unchanged

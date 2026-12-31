@@ -37,9 +37,12 @@ final class LibraryPage {
     private Icons.IconView viewIcon;
     private PagedBox content;
     private LinearLayout pager;
-    private int page, sort, filter, view;   // view: 0 = 封面，1 = 列表
+    private int page, sort, filter, view;   // view: ShelfRows.GRID 封面网格 / COVERS 封面列表 / TEXT 纯文字列表
     private boolean searching;
     private String query = "";
+    /** R39 系列页：点开一摞后只列这一系列的各卷（按卷号）；null = 平常的书架。shelfPage = 进系列页前在第几页。 */
+    private String seriesKey, seriesTitle = "";
+    private int shelfPage;
     private int renderedVersion = -1;
     private String renderedSig = "";
     private final List<CoverView> shownCovers = new ArrayList<CoverView>();
@@ -52,6 +55,7 @@ final class LibraryPage {
         sort = prefs.getInt("lib_sort", prefs.getBoolean("lib_recent", true) ? Lib.SORT_RECENT : Lib.SORT_TITLE);
         filter = prefs.getInt("lib_filter", Lib.FILTER_ALL);
         view = prefs.getInt("lib_view", 0);
+        if (view < ShelfRows.GRID || view > ShelfRows.TEXT) view = ShelfRows.GRID;
         root = new LinearLayout(a);
         root.setOrientation(LinearLayout.VERTICAL);
         build();
@@ -106,20 +110,28 @@ final class LibraryPage {
         tools.setOrientation(LinearLayout.HORIZONTAL);
         tools.setGravity(Gravity.CENTER_VERTICAL);
         tools.setPadding(dp(8), dp(2), dp(4), dp(2));
-        filterBtn = tool("", new View.OnClickListener() { @Override public void onClick(View v) { filterMenu(); } });
+        filterBtn = tool("", new View.OnClickListener() { @Override public void onClick(View v) { if (seriesKey != null) closeSeries(); else filterMenu(); } });
         tools.addView(filterBtn);
         countLabel = Ui.text(a, "", 14, false);
         countLabel.setGravity(Gravity.CENTER);
         tools.addView(countLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         sortBtn = tool("", new View.OnClickListener() { @Override public void onClick(View v) { sortMenu(); } });
         tools.addView(sortBtn);
-        View vb = Icons.bar(a, view == 0 ? Icons.Kind.LIST : Icons.Kind.GRID, 26, new View.OnClickListener() {
+        // 批 A：导入书（传书、邮件、OPDS、云盘、链接、本机文件夹都在那一页）
+        tools.addView(Icons.bar(a, Icons.Kind.PLUS, 26, new View.OnClickListener() {
+            @Override public void onClick(View v) { ImportActivity.open(a); a.overridePendingTransition(0, 0); }
+        }));
+        // 封面网格 / 封面列表 / 纯文字列表三选一（以前只在网格和列表之间来回切）；图标画的是现在这一种
+        View vb = Icons.bar(a, ShelfRows.icon(view), 26, new View.OnClickListener() {
             @Override public void onClick(View v) {
-                view = view == 0 ? 1 : 0;
-                prefs.edit().putInt("lib_view", view).apply();
-                page = 0;
-                render();
-                a.changed();
+                ShelfRows.pick(a, "lib", view, false, new ShelfRows.Picked() { @Override public void picked(int m) {
+                    if (m == view) return;
+                    view = m;
+                    prefs.edit().putInt("lib_view", view).apply();
+                    page = 0;
+                    render();
+                    a.changed();
+                } });
             }
         });
         viewIcon = (Icons.IconView) ((ViewGroup) vb).getChildAt(0);
@@ -186,7 +198,7 @@ final class LibraryPage {
     /** 一页放几行封面：封面按 2:3，放不下整行时允许压扁到 1:1.35（居中裁切），这样 6 寸屏上正好两行六本，和 Kindle 一样。 */
     private int gridRows() { return Math.max(1, (contentHeight() - gap()) / (cellW() * 135 / 100 + gap())); }
     private int cellH() { return Math.min(cellW() * 3 / 2, (contentHeight() - gap()) / gridRows() - gap()); }
-    private int listRowH() { return dp(84); }
+    private int listRowH() { return view == ShelfRows.TEXT && !searching ? dp(62) : dp(84); }
 
     private int contentHeight() {
         int h = content.getHeight();
@@ -201,7 +213,7 @@ final class LibraryPage {
         return gridRows() * cols();
     }
 
-    private String sig() { return Lib.version() + "|" + sort + "|" + filter + "|" + view + "|" + query + "|" + searching + "|" + page + "|" + contentHeight(); }
+    private String sig() { return Lib.version() + "|" + seriesKey + "|" + Lib.groupSeries + "|" + sort + "|" + filter + "|" + view + "|" + query + "|" + searching + "|" + page + "|" + contentHeight(); }
 
     private void turn(int dir) {
         Perf.measure(root, "library page");
@@ -217,10 +229,17 @@ final class LibraryPage {
     }
 
     void render() {
-        boolean list = view == 1 || searching;
+        boolean list = view != ShelfRows.GRID || searching;
         String shelf = searching ? "" : Lib.activeShelf(a);
-        List<Lib.Book> shown = Lib.sorted(sort, searching ? Lib.FILTER_ALL : filter, searching ? query : null,
-            shelf.length() > 0 ? Lib.shelfBooks(a, shelf) : null);
+        if (seriesKey != null && (searching || !Lib.groupSeries)) { seriesKey = null; page = shelfPage; }
+        List<Lib.Book> shown = null;
+        if (seriesKey != null) {
+            shown = Lib.volumes(seriesKey);
+            if (shown.size() < 2) { seriesKey = null; page = shelfPage; shown = null; }   // 这一摞散了（删了 / 移出了）：回到书架
+        }
+        if (shown == null) shown = searching ? Lib.sorted(sort, Lib.FILTER_ALL, query, null)
+            // R39：书架上同一系列叠成一摞（设置里可以关）；搜索时不叠
+            : Lib.shelf(a, sort, filter, shelf.length() > 0 ? Lib.shelfBooks(a, shelf) : null);
         List<ResolveInfo> apps = searching && query.length() > 0 ? a.appsMatching(query) : new ArrayList<ResolveInfo>();
         int total = shown.size() + apps.size();
         int per = perPage(list);
@@ -231,10 +250,24 @@ final class LibraryPage {
         renderedVersion = Lib.version();
 
         String shelfNow = Lib.activeShelf(a);
-        filterBtn.setText(L.t(shelfNow.length() > 0 ? "书单：" + shelfNow : "筛选：" + FILTERS[filter]));
+        if (seriesKey != null) {
+            filterBtn.setText("‹ " + seriesTitle);
+            sortBtn.setVisibility(View.INVISIBLE);   // 系列页按卷号排，不用排序
+        } else {
+            String fl = L.t(shelfNow.length() > 0 ? "书单：" + shelfNow : "筛选：" + FILTERS[filter]);
+            filterBtn.setText(Lib.formatFiltered() ? L.f("{0} · 部分格式", fl) : fl);
+            sortBtn.setVisibility(View.VISIBLE);
+        }
         sortBtn.setText(L.t("排序：" + SORTS[sort]));
-        viewIcon.setKind(view == 0 ? Icons.Kind.LIST : Icons.Kind.GRID);
-        String count = searching ? (query.length() == 0 ? "输入书名、作者或应用名" : "找到 " + total + " 项") : "共 " + shown.size() + " 本";
+        viewIcon.setKind(ShelfRows.icon(view));
+        String count;
+        if (seriesKey != null) {
+            int done = 0;
+            for (Lib.Book b : shown) if (b.percent >= 100) done++;
+            count = L.f("{0} 本 · 已读 {1}", String.valueOf(shown.size()), done + "/" + shown.size());
+        } else if (searching) count = query.length() == 0 ? "输入书名、作者或应用名" : "找到 " + total + " 项";
+        else { int n = 0; for (Lib.Book b : shown) n += b.isStack() ? b.vols.size() : 1; count = "共 " + n + " 本"; }
+        count = L.t(count);
         if (!count.equals(String.valueOf(countLabel.getText()))) countLabel.setText(count);
         String pl = (page + 1) + " / " + pages;
         if (!pl.equals(String.valueOf(pageLabel.getText()))) pageLabel.setText(pl);
@@ -249,8 +282,8 @@ final class LibraryPage {
                 // 第十三轮：空书库不再是三行说明，一个图标 + 一句话 + 下一步的按钮（传书；Kindle 书库没挂上时多一个“打开 Kindle 书库”）
                 LinearLayout e = Blocks.empty(a, Icons.Kind.BOOK, "还没有书", null, false);
                 e.setPadding(dp(32), dp(56), dp(32), 0);
-                TextView xfer = Blocks.button(a, "传书进来", true, new View.OnClickListener() { @Override public void onClick(View v) {
-                    a.startActivity(new android.content.Intent(a, TransferActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION));
+                TextView xfer = Blocks.button(a, "导入书", true, new View.OnClickListener() { @Override public void onClick(View v) {
+                    ImportActivity.open(a);
                     a.overridePendingTransition(0, 0);
                 } });
                 LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(dp(260), ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -276,6 +309,7 @@ final class LibraryPage {
         if (list) {
             for (int i = from; i < to; i++) {
                 if (i < apps.size()) content.addView(appRow(apps.get(i)), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, listRowH()));
+                else if (view == ShelfRows.TEXT && !searching) content.addView(textRow(shown.get(i - apps.size())), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, listRowH()));
                 else content.addView(listRow(shown.get(i - apps.size()), missing), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, listRowH()));
             }
         } else {
@@ -299,6 +333,15 @@ final class LibraryPage {
         }
         if (list) content.setPadding(0, 0, 0, 0);
         if (!missing.isEmpty()) Lib.generate(a, missing);
+        prefetchAround(shown, apps.size(), from, to, per);
+    }
+
+    /** 翻页前先在后台把下一页（放得下再加上一页）的封面解好：翻过去时直接从内存拿，不在主线程逐张解码。 */
+    private void prefetchAround(List<Lib.Book> shown, int skip, int from, int to, int per) {
+        List<Lib.Book> want = new ArrayList<Lib.Book>();
+        for (int i = Math.max(to, skip); i < to + per && i - skip < shown.size(); i++) want.add(shown.get(i - skip));
+        for (int i = Math.max(from - per, skip); i < from && i - skip < shown.size(); i++) want.add(shown.get(i - skip));
+        Lib.prefetch(a, want, to - from);
     }
 
     private CoverView cover(final Lib.Book b, boolean badge, List<Lib.Book> missing) {
@@ -329,17 +372,28 @@ final class LibraryPage {
         t.setSingleLine(true);
         t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         col.addView(t);
-        String sub = (b.author != null && b.author.length() > 0 ? b.author + " · " : "") + b.ext();
+        String sub = b.isStack() ? ShelfRows.stackSub(b) : (b.author != null && b.author.length() > 0 ? b.author + " · " : "") + b.ext();
         TextView s = Ui.text(a, sub, 14, false);
         s.setSingleLine(true);
         s.setEllipsize(android.text.TextUtils.TruncateAt.END);
         col.addView(s);
         line.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        line.addView(Ui.text(a, b.percent >= 100 ? "已读" : b.percent > 0 || b.lastRead > 1 ? b.percent + "%" : "", 16, false));
+        line.addView(Ui.text(a, b.isStack() ? b.volsDone + "/" + b.vols.size() : b.percent >= 100 ? "已读" : b.percent > 0 || b.lastRead > 1 ? b.percent + "%" : "", 16, false));
         r.addView(line, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         r.addView(Ui.rule(a, 1, Color.BLACK));
         r.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { Lib.open(a, b); } });
         r.setOnLongClickListener(new View.OnLongClickListener() { @Override public boolean onLongClick(View v) { a.bookMenu(b); return true; } });
+        return r;
+    }
+
+    /** 纯文字列表的一行：书名、作者 · 格式，右边进度；下面一道细线。 */
+    private View textRow(Lib.Book b) {
+        LinearLayout r = new LinearLayout(a);
+        r.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout line = ShelfRows.textRow(a, b);
+        line.setPadding(dp(16), 0, dp(16), 0);
+        r.addView(line, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        r.addView(Ui.rule(a, 1, Color.BLACK));
         return r;
     }
 
@@ -377,20 +431,50 @@ final class LibraryPage {
         render();
     }
 
+    // ------------------------------------------------------------------ R39 系列页
+
+    boolean inSeries() { return seriesKey != null; }
+
+    /** 点开一摞：同一棵树里换成这一系列的各卷（按卷号），筛选按钮变成“‹ 系列名”。 */
+    void openSeries(Lib.Book stack) {
+        if (stack == null || !stack.isStack()) return;
+        if (seriesKey == null) shelfPage = page;
+        seriesKey = stack.seriesKey;
+        seriesTitle = stack.title;
+        page = 0;
+        render();
+        a.changed();
+    }
+
+    void closeSeries() {
+        if (seriesKey == null) return;
+        seriesKey = null;
+        page = shelfPage;
+        render();
+        a.changed();
+    }
+
     // ------------------------------------------------------------------ menus
 
-    /** 筛选：全部 / 在读 / 未读 / 已读完，下面接着列出各个书单，最后是“新建书单 / 删除书单”。 */
+    /** 筛选：全部 / 在读 / 未读 / 已读完、“格式…”（#425 多选），下面接着列出各个书单，最后是“新建书单 / 删除书单”。 */
     private void filterMenu() {
         final List<String> shelves = Lib.shelves(a);
         final String cur = Lib.activeShelf(a);
         List<String> items = new java.util.ArrayList<String>();
         for (String f : FILTERS) items.add(f);
+        items.add(Lib.formatFiltered() ? "格式…（已筛选）" : "格式…");
+        final int fmtAt = FILTERS.length;
         for (String s : shelves) items.add("书单：" + s + "（" + Lib.shelfBooks(a, s).size() + "）");
         items.add("＋ 新建书单");
         if (!shelves.isEmpty()) items.add("删除书单…");
-        int sel = cur.length() > 0 ? FILTERS.length + shelves.indexOf(cur) : filter;
+        int sel = cur.length() > 0 ? FILTERS.length + 1 + shelves.indexOf(cur) : filter;
         new VeraDialog.Builder(a).title("筛选 / 书单").items(items.toArray(new String[0]), new VeraDialog.OnPick() {
             @Override public void onPick(int which) {
+                if (which == fmtAt) {
+                    a.formatFilterDialog(new Runnable() { @Override public void run() { page = 0; render(); } });
+                    return;
+                }
+                if (which > fmtAt) which--;   // 下面按没有“格式…”这一项算
                 if (which < FILTERS.length) {
                     filter = which; page = 0;
                     prefs.edit().putInt("lib_filter", filter).apply();

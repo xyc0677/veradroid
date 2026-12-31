@@ -67,6 +67,21 @@ final class AppProf {
     private static long kaMtime = -1, kaLen = -1;
     private static Map<String, String[]> kaTable;
 
+    /** 带 mtime+length 缓存的 appprof 表（只读快照，避免面板每次下拉重复打开解析 /dev/kfb/appprof，#511）。 */
+    static Map<String, String[]> cachedTable() {
+        File f = new File(TABLE);
+        if (!f.exists()) return new LinkedHashMap<String, String[]>();
+        long mt = f.lastModified(), len = f.length();
+        synchronized (KA_LOCK) {
+            if (kaTable == null || mt != kaMtime || len != kaLen) {
+                kaTable = table();
+                kaMtime = mt;
+                kaLen = len;
+            }
+            return new LinkedHashMap<String, String[]>(kaTable);
+        }
+    }
+
     /**
      * 宿主 /dev/kfb/appprof 里该包的 KEEPALIVE 设置：
      *   Boolean.TRUE  -> KEEPALIVE=1（保持后台，不被自动/手动清理）
@@ -92,6 +107,26 @@ final class AppProf {
         if ("1".equals(v)) return Boolean.TRUE;
         if ("0".equals(v)) return Boolean.FALSE;
         return null;
+    }
+
+    /** 宿主 appprof 表里该包是否开启了非 0 的 TAPZONE（R67 / #470：仅对开启了点屏翻页的前台应用监测书架/阅读页切换）。 */
+    static boolean hasTapZone(String pkg) {
+        if (pkg == null || pkg.length() == 0 || TapZoneRules.isSelfPackage(pkg)) return false;
+        File f = new File(TABLE);
+        if (!f.exists()) return false;
+        long mt = f.lastModified(), len = f.length();
+        String spec;
+        synchronized (KA_LOCK) {
+            if (kaTable == null || mt != kaMtime || len != kaLen) {
+                kaTable = table();
+                kaMtime = mt;
+                kaLen = len;
+            }
+            spec = lookup(kaTable, pkg)[1];
+        }
+        if (spec == null || spec.length() == 0) return false;
+        String v = parse(spec).get("TAPZONE");
+        return v != null && v.length() > 0 && !"0".equals(v);
     }
 
     /** 桌面长按 / 切换器加锁切换保活时，同步写入宿主 appprof 的 KEEPALIVE=1/0 并刷新内存缓存。 */
@@ -202,7 +237,8 @@ final class AppProf {
         String im = m.get("KFB_IMG");
         if (im != null) l.add("0".equals(im) ? "图片灰度关" : "图片灰度");
         if (m.containsKey("KFB_LIGHTF")) l.add("浅色过滤");
-        if (m.containsKey("KFB_DARKEN")) l.add("深色加深");
+        if (m.containsKey("KFB_DARKEN") && !"0".equals(m.get("KFB_DARKEN"))) l.add("深色加深");
+        if (m.containsKey("KFB_BLEACH") && !"0".equals(m.get("KFB_BLEACH"))) l.add("背景漂白");
         if (m.containsKey("KFB_ANIM_MODE")) l.add("0".equals(m.get("KFB_ANIM_MODE")) ? "无翻页动画" : "翻页动画");
         String tg = m.get("TOPGAP");
         if (tg != null && !"0".equals(tg)) l.add("顶部留白");
@@ -210,6 +246,32 @@ final class AppProf {
         StringBuilder b = new StringBuilder();
         for (String x : l) { if (b.length() > 0) b.append(" · "); b.append(x); }
         return b.toString();
+    }
+
+    /** 这个应用单独记着的刷新档位（内置推荐或用户选的）；没有（跟随全局）返回 -1。 */
+    static int smoothOf(Map<String, String[]> t, String pkg) {
+        try {
+            String v = parse(lookup(t, pkg)[1]).get("KFB_SMOOTH");
+            if (v == null || v.length() == 0) return -1;
+            int n = Integer.parseInt(v.trim());
+            return n >= 0 && n <= 4 ? n : -1;
+        } catch (Throwable e) { return -1; }
+    }
+
+    /**
+     * 把一条设置（spec）里的刷新档位换成 val，返回新的 spec。和下拉面板 BlocksPanel.pickRefresh 同一套规则：
+     * 档位决定的那几项（KFB_MODE / KFB_SCROLLDU / KFB_CLEAN / KFB_PACE / KFB_SCROLLWFM）一并去掉，免得旧值盖住新档位。纯函数。
+     */
+    static String withSmooth(String spec, int val) {
+        Map<String, String> m = parse(spec);
+        m.put("KFB_SMOOTH", String.valueOf(val));
+        m.remove("KFB_MODE"); m.remove("KFB_SCROLLDU"); m.remove("KFB_CLEAN"); m.remove("KFB_PACE"); m.remove("KFB_SCROLLWFM");
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> e : m.entrySet()) {
+            if (sb.length() > 0) sb.append(';');
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        return sb.toString();
     }
 
     /** 自带阅读器报给宿主的“包名”（宿主按普通应用处理：全局翻页动画、翻页计数、可单独设参数），见 HostService.writeForeground。 */
@@ -227,18 +289,44 @@ final class AppProf {
         if (wantsDensity(pkg)) awaitHost(pkg);
     }
 
+    private static final Object DENS_LOCK = new Object();
+    private static long densMtime = -1, densLen = -1;
+    private static List<String> densRules;
+
     /** 宿主要给这个应用换显示密度（appprof.sh 发布的 density.apps：内置表里带 DENSITY 的包名，可以以 * 结尾）。老宿主没有这个文件。 */
     static boolean wantsDensity(String pkg) {
-        try {
-            BufferedReader r = new BufferedReader(new FileReader(HostLink.KFB + "density.apps"));
-            try {
-                String k;
-                while ((k = r.readLine()) != null) {
-                    k = k.trim();
-                    if (k.equals(pkg) || (k.endsWith("*") && pkg.startsWith(k.substring(0, k.length() - 1)))) return true;
+        if (pkg == null || pkg.length() == 0) return false;
+        File f = new File(HostLink.KFB + "density.apps");
+        if (!f.exists()) return false;
+        long len = f.length();
+        if (len == 0L) return false;
+        long mt = f.lastModified();
+        List<String> rules;
+        synchronized (DENS_LOCK) {
+            if (densRules == null || mt != densMtime || len != densLen) {
+                List<String> list = new ArrayList<String>();
+                BufferedReader r = null;
+                try {
+                    r = new BufferedReader(new FileReader(f));
+                    String k;
+                    while ((k = r.readLine()) != null) {
+                        k = k.trim();
+                        if (k.length() > 0) list.add(k);
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    if (r != null) try { r.close(); } catch (Exception ignored) { }
                 }
-            } finally { r.close(); }
-        } catch (Exception ignored) { }
+                densRules = list;
+                densMtime = mt;
+                densLen = len;
+            }
+            rules = densRules;
+        }
+        for (int i = 0; i < rules.size(); i++) {
+            String k = rules.get(i);
+            if (k.equals(pkg) || (k.endsWith("*") && pkg.startsWith(k.substring(0, k.length() - 1)))) return true;
+        }
         return false;
     }
 

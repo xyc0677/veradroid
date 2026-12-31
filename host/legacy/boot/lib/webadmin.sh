@@ -83,7 +83,7 @@ wa_trusted() { [ -n "${CMD_TOK:-}" ] && printf '\n%s %s\n' "$CMD_TOK" "$*" > $X/
 # "fifo": VeraHome's way to send the verbs the FIFO now refuses from other apps (cmd.sh gate): the whole line is the data line of the request.
 wa_fifo() { # 一整行命令
     [ -n "$1" ] || return 1
-    case "${1%% *}" in reclaim|appset|compile|dns|localupdate|storage|directboot|rollback) wa_trusted "$1" ;; *) t "wa fifo: '${1%% *}' is not a gated verb"; return 1 ;; esac
+    case "${1%% *}" in reclaim|appset|compile|dns|localupdate|storage|directboot|rollback|reboot_kindle) wa_trusted "$1" ;; *) t "wa fifo: '${1%% *}' is not a gated verb"; return 1 ;; esac
 }
 
 # 原子写 $X/ctl/apkinst.status（不依赖外部 progress.sh/vp_kvw，PID 临时文件防并发覆盖）
@@ -219,6 +219,7 @@ wa_do() { # 编号 uid 动词 参数 数据
     adbkeydel) { wa_with adb wa_adbkeydel "$arg"; wa_adbstate; } | wa_put "$n" "$u" ;;
     autoupdate) wa_autoupdate "$arg" | wa_put "$n" "$u" ;;
     updatechannel) wa_updatechannel "$arg" | wa_put "$n" "$u" ;;
+    updatefetch) wa_updatefetch "$data" | wa_put "$n" "$u" ;;
     # 更新前备份 / 已备份的数据（backup.sh）：改设置、列出、删除。删除只认 backup.sh 自己拼出来的路径
     updatebackup)
         if type vb_setmode >/dev/null 2>&1; then
@@ -258,7 +259,7 @@ wa_do() { # 编号 uid 动词 参数 数据
 #   再 ln 成正式名字（已存在就加 " (2)"…，绝不覆盖），最后删掉临时名和源文件。
 WA_LIBDIR=/mnt/base-us/documents
 wa_libput() { # 编号 uid 文件名
-    id=$1; lu=$2; name=$(printf '%s' "$3" | tr -d '\000-\037\177' | head -c 200)
+    id=$1; lu=$2; name=$(printf '%s' "$3" | tr -d '\000-\037\177' 2>/dev/null | head -c 200)
     case "$id" in ''|*[!0-9a-f]*) echo "error=badid"; return 0 ;; esac
     src=
     for _cand in "$SYS/data/user/0/$WA_PKG/files/libput/$id.part" "$SYS/data/data/$WA_PKG/files/libput/$id.part"; do
@@ -456,6 +457,49 @@ wa_updatechannel() { # stable|beta
     esac
 }
 
+# #517：容器内检查系统更新连不上时，由宿主原生网络代拉更新元数据/日志（仅允许官网只读更新路径，防 SSRF）
+wa_updatefetch() { # URL（第二行）
+    _uf_u=$1
+    case "$_uf_u" in
+        https://veradroid.wenjin.jp/api/bootstrap|https://veradroid.wenjin.jp/api/bootstrap\?*|\
+        https://veradroid.wenjin.jp/api/changelog|https://veradroid.wenjin.jp/api/changelog\?*|\
+        https://veradroid.wenjin.jp/static/bootstrap-*.json|https://veradroid.wenjin.jp/static/bootstrap-*.json\?*) ;;
+        *) wa_log "wa: updatefetch rejected url"; echo "error=badurl"; return 1 ;;
+    esac
+    case "$_uf_u" in *..*|*[\;\|\$\`\(\)\<\>\\\"\'\ \	]*) wa_log "wa: updatefetch rejected unsafe chars"; echo "error=badurl"; return 1 ;; esac
+    command -v curl >/dev/null 2>&1 || { echo "error=nocurl"; return 1; }
+    _uf_co="-4 --http1.1"
+    _uf_nc=${VD_NETCONF:-/mnt/base-us/veradroid/network.conf}
+    if [ -f "$_uf_nc" ] && [ ! -L "$_uf_nc" ]; then
+        while IFS= read -r _uf_l || [ -n "$_uf_l" ]; do
+            _uf_l=$(printf '%s' "$_uf_l" | tr -d '\r')
+            case "$_uf_l" in
+                VD_PROXY=*) _uf_v=$(printf '%s' "${_uf_l#VD_PROXY=}" | sed 's/^[" ]*//; s/[" ]*$//'); case "$_uf_v" in ''|*[!A-Za-z0-9._:/@-]*) ;; *) _uf_co="$_uf_co -x $_uf_v" ;; esac ;;
+                VD_IP=*)    _uf_v=$(printf '%s' "${_uf_l#VD_IP=}"    | sed 's/^[" ]*//; s/[" ]*$//'); case "$_uf_v" in ''|*[!0-9.]*) ;; *) _uf_co="$_uf_co --resolve veradroid.wenjin.jp:443:$_uf_v --resolve veradroid.wenjin.jp:80:$_uf_v" ;; esac ;;
+                VD_DNS=*)   _uf_v=$(printf '%s' "${_uf_l#VD_DNS=}"   | sed 's/^[" ]*//; s/[" ]*$//'); case "$_uf_v" in ''|*[!0-9.,]*) ;; *) _uf_co="$_uf_co --dns-servers $_uf_v" ;; esac ;;
+            esac
+        done < "$_uf_nc"
+    fi
+    _uf_p=$$; [ -r /proc/self/stat ] && read -r _uf_p _ < /proc/self/stat 2>/dev/null || true
+    _uf_b="${W:-/tmp}/.uf.$_uf_p.body"
+    rm -f "$_uf_b"
+    _uf_rc=0
+    _uf_code=$(curl $_uf_co -sS -L --max-redirs 3 --connect-timeout 10 --max-time 20 \
+        -H "User-Agent: VeraDroid/SysUpdate" -H "Connection: close" -H "Cache-Control: no-cache" \
+        -o "$_uf_b" -w '%{http_code}' "$_uf_u" 2>/dev/null) || _uf_rc=$?
+    case "$_uf_code" in
+        [1-5][0-9][0-9])
+            printf 'http=%s\n' "$_uf_code"
+            head -c 524288 "$_uf_b" 2>/dev/null
+            rm -f "$_uf_b"
+            return 0 ;;
+    esac
+    rm -f "$_uf_b"
+    wa_log "wa: updatefetch failed (curl rc=$_uf_rc http=${_uf_code:-000})"
+    printf 'error=curl:%s\n' "$_uf_rc"
+    return 1
+}
+
 # ---------------------------------------------------------------- SSH 诊断（docs/ssh-diagnostics.md）
 wa_sha256() { { sha256sum "$1" 2>/dev/null || openssl dgst -sha256 "$1" 2>/dev/null | sed 's/.*= *//'; } | cut -c1-64; }
 wa_ssh_pids() {   # 一次 ls 看完所有进程的可执行文件（逐个 readlink 太慢）
@@ -483,7 +527,7 @@ wa_sshstate() {
             [ -n "$fp" ] && echo "ssh.fingerprint=SHA256:$(printf '%s' "$fp" | wa_clean 60)"
         fi
     fi
-    wa_ssh_validkeys | awk -F'\t' '{ na = split($2, a, " "); c = ""; for (i = 3; i <= na; i++) c = c (c == "" ? "" : " ") a[i]
+    wa_ssh_validkeys | awk -F'\t' '{ na = split($2, a, " "); c = ""; for (i = 3; i <= na; i++) c = c "" (c == "" ? "" : " ") a[i]
         gsub(/[^A-Za-z0-9@._+:= -]/, "", c); printf "ssh.key=%d|%s|%s|%s\n", ++k, a[1], substr(a[2], length(a[2]) - 11), substr(c, 1, 60) }'
     [ -f "$WA_SSHB/my-public-keys.txt" ] && echo "ssh.keyfile=1" || echo "ssh.keyfile=0"
     tail -1 "$WA_SSHB/ssh.log" 2>/dev/null | wa_clean 160 | sed 's/^/ssh.last=/'
@@ -611,7 +655,7 @@ wa_adbstate() {
     echo "adb.ip=$ip"
     u=$(cat $W/adb.until 2>/dev/null); now=$(cut -d. -f1 /proc/uptime)
     case "$u" in ''|*[!0-9]*) ;; *) [ "$u" -gt "$now" ] && echo "adb.left=$(( (u - now + 59) / 60 ))" ;; esac
-    wa_adb_validkeys | awk '{ c = ""; for (i = 3; i <= NF; i++) c = c (c == "" ? "" : " ") $i
+    wa_adb_validkeys | awk '{ c = ""; for (i = 3; i <= NF; i++) c = c "" (c == "" ? "" : " ") $i
         gsub(/[^A-Za-z0-9@._+:= -]/, "", c); printf "adb.key=%d|%s|%s\n", ++k, substr($2, 689, 12), substr(c, 1, 60) }'
 }
 wa_adbstart() { # 分钟（5..240，默认 30）

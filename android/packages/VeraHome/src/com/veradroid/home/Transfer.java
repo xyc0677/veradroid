@@ -163,9 +163,12 @@ final class Transfer {
 
     static class Task {
         int id; String kind, name, state = "running", msg = ""; long done, total;
+        String title = "", author = "";   // R24：书里写的书名 / 作者（传完读一下文件头；没有是空串）
         JSONObject json() {
             JSONObject o = new JSONObject();
-            try { o.put("id", id); o.put("kind", kind); o.put("name", name); o.put("state", state); o.put("msg", msg); o.put("done", done); o.put("total", total); } catch (Exception ignored) { }
+            try { o.put("id", id); o.put("kind", kind); o.put("name", name); o.put("state", state); o.put("msg", msg); o.put("done", done); o.put("total", total);
+                if (title.length() > 0) o.put("title", title);
+                if (author.length() > 0) o.put("author", author); } catch (Exception ignored) { }
             return o;
         }
     }
@@ -194,7 +197,7 @@ final class Transfer {
         StringBuilder sb = new StringBuilder();
         for (Task t : tasks) {
             if ("running".equals(t.state)) {
-                sb.append(t.kind.equals("install") ? "安装 " : t.kind.equals("download") ? "下载 " : "接收 ").append(t.name);
+                sb.append(L.t(t.kind.equals("install") ? "安装" : t.kind.equals("download") ? "下载" : "接收", "进度")).append(' ').append(t.name);
                 if (t.total > 0) sb.append(" ").append(t.done * 100 / t.total).append("%");
                 sb.append("\n");
             }
@@ -574,7 +577,8 @@ final class Transfer {
         String ver = "";
         try { ver = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName; } catch (Exception ignored) { }
         return obj("ok", true, "name", Update.model(ctx), "free", d.getUsableSpace(), "received", received,
-            "idleMin", idleMs / 60000, "books", BOOKS, "kindle", KINDLE, "token", csrf, "home", ver, "locked", LockScreen.locked(ctx));
+            "idleMin", idleMs / 60000, "books", BOOKS, "kindle", KINDLE, "token", csrf, "home", ver, "locked", LockScreen.locked(ctx),
+            "txtMax", ReaderActivity.txtLimitBytes(), "txtPiece", TxtSplit.PIECE);   // 网页按这个问要不要把大 TXT 切开（#399）
     }
 
     private JSONObject tasksJson() {
@@ -781,11 +785,20 @@ final class Transfer {
     }
 
     /** What to do with a finished file: apk -> install, anything else stays where it is. */
+    /** 刚传完的书：读一下书名、作者（只读文件头），传书列表里显示“《书名》 作者”。 */
+    static void noteMeta(File f, Task t) {
+        try {
+            if (f == null || !f.isFile() || !Lib.isBook(f.getName())) return;
+            String[] m = Lib.readMeta(f);
+            t.title = m[0]; t.author = m[1];
+        } catch (Throwable ignored) { }
+    }
+
     private void afterFile(File f, Task t) {
         received++;
         if (isApk(f.getName())) install(f, t);
         else if (isFont(f.getName())) { t.state = "done"; t.msg = "字体已导入，去设置→显示选择"; }
-        else { t.state = "done"; t.msg = "已保存"; if (Lib.isBook(f.getName())) Lib.scan(ctx, 0); }
+        else { t.state = "done"; t.msg = "已保存"; if (Lib.isBook(f.getName())) { noteMeta(f, t); Lib.scan(ctx, 0); } }
         f.setReadable(true, false);
     }
 
@@ -1122,15 +1135,37 @@ final class Transfer {
                 }
                 if (!moved) { part0.delete(); t.state = "error"; t.msg = "保存失败"; results.put(obj("ok", false, "name", dest.getName(), "state", t.state, "msg", t.msg, "error", t.msg)); continue; }
             }
+            // 网页上问过、用户同意切开的大 TXT（#399）：按章节切成几本“书名（1/3）.txt”，原文件删掉
+            String splitMsg = null;
+            if ("1".equals(r.q.get("split")) && !"theme".equals(to) && !"gallery".equals(to) && dest.getName().toLowerCase(Locale.US).endsWith(".txt")) {
+                t.msg = "正在切分…";
+                try {
+                    // 不整段占着 FILE_LOCK（切 30 MB 在老机型上要好几秒，别的上传会被卡住）：只在起名字时拿
+                    TxtSplit.Result sr = TxtSplit.split(dest, dest.getParentFile(), TxtSplit.PIECE, new TxtSplit.Namer() {
+                        @Override public File name(File dir, String n) { synchronized (FILE_LOCK) { return uniqueFile(dir, n); } }
+                    });
+                    if (sr != null && !sr.files.isEmpty()) {
+                        dest.delete();
+                        for (File f : sr.files) f.setReadable(true, false);
+                        dest = sr.files.get(0);
+                        splitMsg = (sr.byChapter ? "已按章节分成 {0} 本" : "没找到章节标题，已按大小分成 {0} 本").replace("{0}", String.valueOf(sr.files.size()));
+                    }
+                } catch (Exception e) {
+                    splitMsg = "切分失败，已按原样保存（" + e.getMessage() + "）";
+                }
+            }
             if ("theme".equals(to)) {
                 t.msg = Theme.importFile(ctx, dest);
                 t.state = t.msg.startsWith("导入失败") || t.msg.startsWith("不认识") || t.msg.contains("没有可用") ? "error" : "done";
                 if ("done".equals(t.state)) received++;
-            } else if (folder != null) { received++; dest.setReadable(true, false); t.state = "done"; t.msg = "已保存到 " + dest.getName(); if (Lib.isBook(dest.getName())) Lib.scan(ctx, 0); }
+            } else if (folder != null) { received++; dest.setReadable(true, false); t.state = "done"; t.msg = "已保存到 " + dest.getName(); if (Lib.isBook(dest.getName())) { noteMeta(dest, t); Lib.scan(ctx, 0); } }
             else afterFile(dest, t);
+            if (splitMsg != null && "done".equals(t.state)) t.msg = splitMsg;
             boolean itemOk = !"error".equals(t.state);
             JSONObject itemRes = obj("ok", itemOk, "name", dest.getName(), "task", t.id, "state", t.state, "msg", t.msg);
             if (!itemOk) itemRes.put("error", t.msg);
+            if (t.title.length() > 0) itemRes.put("title", t.title);
+            if (t.author.length() > 0) itemRes.put("author", t.author);
             results.put(itemRes);
         }
         json(out, 200, obj("ok", true, "results", results));

@@ -23,6 +23,7 @@ while IFS= read -r f; do
     i=$((i + 1)); echo "$f" >&2
     if [ "$i" -ge "${FAKE_SLOWFROM:-999999}" ]; then sleep "${FAKE_DELAY2:-1}" >/dev/null 2>&1; else sleep "${FAKE_DELAY:-0}" >/dev/null 2>&1; fi
 done < "$l"
+sleep "${FAKE_TAIL:-0}" >/dev/null 2>&1   # 最后一个文件特别慢
 exec "$REALTAR" -cf - -C "$d" -T "$l"
 XEOF
 chmod 755 "$T/bin/tar"
@@ -83,14 +84,16 @@ capval junk 60 "" "UPDATE_BACKUP_CAP=abc"
 capval huge 60 "" "UPDATE_BACKUP_CAP=99999999999"
 capval spaces 30 "" "UPDATE_BACKUP_CAP= 30 "
 
-for I in cloud/static/bootstrap.sh cloud/static/bootstrap-legacy.sh; do
+# 两个安装器各跑各的，同时跑（都是等时间，不占处理器）
+one_installer() {
+    I=$1; T=$T/$2; mkdir -p "$T"; fail=0; cp -R "$TB" "$T/bin"
     # 1. 做得完：照旧 full，没有 timeout
     run_case $I full BOOKS=4 BOOKKB=100 FAKE_DELAY=0 VD_BACKUP_CAP=30
     valid || bad "$I fast: no valid backup"
     [ "$(nbooks)" = 4 ] && [ "$(last kind)" = full ] && [ -z "$(last timeout)" ] && [ "$(last result)" = ok ] || bad "$I fast: expected a full backup with 4 books ($(tr '\n' ' ' < "$R/veradroid/state/backup.last"))"
     grep -q '备份超时' "$T/tmp/show" 2>/dev/null && bad "$I fast: said timeout"
     # 2. 估计做不完：很快截短重做，一部分书
-    run_case $I full BOOKS=20 FAKE_DELAY=0.4 VD_BACKUP_CAP=6
+    run_case $I full BOOKS=20 FAKE_DELAY=0.5 VD_BACKUP_CAP=10
     valid || bad "$I partial: backup is not a valid tgz"
     nb=$(nbooks)
     [ "$nb" -ge 1 ] && [ "$nb" -lt 20 ] || bad "$I partial: $nb books in the backup (want 1..19)"
@@ -99,7 +102,7 @@ for I in cloud/static/bootstrap.sh cloud/static/bootstrap-legacy.sh; do
     grep -qx 'user-backup-20261130-120000.tgz partial' "$R/veradroid/state/backup-kinds" || bad "$I partial: backup-kinds"
     grep -q '备份超时，已改为轻量备份' "$T/tmp/show" || bad "$I partial: not said on the screen"
     grep -q '备份超时\|too slow' "$T/tmp/vlog" || bad "$I partial: not in the log"
-    [ "$SECS" -le 9 ] || bad "$I partial: took ${SECS}s with a 6s limit"
+    [ "$SECS" -le 14 ] || bad "$I partial: took ${SECS}s with a 10s limit"
     nopartial "$I partial"
     # 3. 中途变慢到了上限：改轻量，备份里没有书
     run_case $I full BOOKS=4 BOOKKB=1024 FAKE_DELAY=0.05 FAKE_SLOWFROM=6 FAKE_DELAY2=6 VD_BACKUP_CAP=8
@@ -125,7 +128,16 @@ for I in cloud/static/bootstrap.sh cloud/static/bootstrap-legacy.sh; do
     case "$lt" in *kual/config.json*) ;; *) bad "$I light: extension config not backed up ($lt)" ;; esac
     run_case $I off BOOKS=4 FAKE_DELAY=0.5 VD_BACKUP_CAP=1
     [ "$(last result)" = off ] && [ -z "$(last timeout)" ] && [ -z "$(tgz)" ] || bad "$I off: affected by the cap"
-done
+    # 6. 到点时只差一点：多等一次（上限的三分之一），整份做完，不丢掉已经备份的
+    run_case $I full BOOKS=4 BOOKKB=1024 FAKE_DELAY=0.3 FAKE_SLOWFROM=99 VD_BACKUP_CAP=6 FAKE_TAIL=5
+    [ "$(nbooks)" = 4 ] && [ "$(last kind)" = full ] && [ -z "$(last timeout)" ] || bad "$I grace: expected everything ($(tr '\n' ' ' < "$R/veradroid/state/backup.last"))"
+    return $fail
+}
+TB=$T/bin
+one_installer cloud/static/bootstrap.sh a & p1=$!
+one_installer cloud/static/bootstrap-legacy.sh b & p2=$!
+wait $p1 || fail=1
+wait $p2 || fail=1
 [ -n "${KEEP:-}" ] || rm -rf "$T"
 [ $fail = 0 ] && echo "backup-cap: ok"
 exit $fail

@@ -85,14 +85,19 @@ final class WebAdmin {
             if (p.equals("/api/sys/update")) { Transfer.json(out, 200, updateInfo()); return true; }
             if (p.equals("/api/bt")) { Transfer.json(out, 200, btState("1".equals(r.q.get("refresh")))); return true; }
             if (p.equals("/api/diag/result")) { Transfer.json(out, 200, diagResult()); return true; }
+            if (p.equals("/api/weread")) { Transfer.json(out, 200, WeRead.status(ctx)); return true; }
             if (p.equals("/api/du")) { Transfer.json(out, 200, kvJson(HostReq.run(ctx, "du", null, null, 180000))); return true; }
             return false;
         }
         // 只读自己的接口的请求体：上传（/api/upload）等老接口的请求体要原样留给 Transfer
-        if (!(p.startsWith("/api/fs/") || p.startsWith("/api/app/") || p.startsWith("/api/ssh/") || p.startsWith("/api/adb/") || p.startsWith("/api/sys/") || p.startsWith("/api/bt/") || p.startsWith("/api/diag/") || p.equals("/api/theme/icon/clear"))) return false;
+        if (!(p.startsWith("/api/fs/") || p.startsWith("/api/app/") || p.startsWith("/api/ssh/") || p.startsWith("/api/adb/") || p.startsWith("/api/sys/") || p.startsWith("/api/bt/") || p.startsWith("/api/diag/") || p.startsWith("/api/weread/") || p.equals("/api/theme/icon/clear"))) return false;
+        // 文件管理里给一本书“上传封面”：请求体就是图片本身（不是 JSON），?root=&path= 指书
+        if (p.equals("/api/fs/cover") && r.length > 8L * 1024 * 1024) { Transfer.json(out, 200, Transfer.obj("ok", false, "msg", "图片太大（最多 8 MB）")); return true; }
+        if (p.equals("/api/fs/cover")) { Transfer.json(out, 200, fsCover(r.q.get("root"), r.q.get("path"), t.body(r, in, 8 * 1024 * 1024))); return true; }
         JSONObject b;
         try { b = new JSONObject(new String(t.body(r, in, 16384), "UTF-8")); }
         catch (Exception e) { b = new JSONObject(); }
+        if (p.equals("/api/fs/coverclear")) { Transfer.json(out, 200, fsCover(b.optString("root"), b.optString("path"), null)); return true; }
         if (p.equals("/api/fs/mkdir")) { Transfer.json(out, 200, fsMkdir(b.optString("root"), b.optString("path"), b.optString("name"))); return true; }
         if (p.equals("/api/fs/rename")) { Transfer.json(out, 200, fsRename(b.optString("root"), b.optString("path"), b.optString("name"), b.optString("to"))); return true; }
         if (p.equals("/api/fs/delete")) { Transfer.json(out, 200, fsDelete(b.optString("root"), b.optString("path"), b.optJSONArray("names"))); return true; }
@@ -140,6 +145,7 @@ final class WebAdmin {
             Transfer.json(out, 200, Transfer.obj("ok", true, "since", System.currentTimeMillis()));
             return true;
         }
+        if (p.startsWith("/api/weread/")) { Transfer.json(out, 200, weread(p.substring(12), b)); return true; }
         if (p.equals("/api/sys/display")) { Transfer.json(out, 200, setDisplay(b.optString("key"), b.optString("value"))); return true; }
         if (p.equals("/api/sys/light")) { Transfer.json(out, 200, setLight(b.optString("what"), b.optInt("value", -1))); return true; }
         if (p.equals("/api/sys/autoupdate")) { Transfer.json(out, 200, setAutoUpdate(b.optString("which"), b.optBoolean("on", true))); return true; }
@@ -164,6 +170,39 @@ final class WebAdmin {
             return true;
         }
         return false;
+    }
+
+    // ================================================================== 微信读书（R28）
+
+    /**
+     * key：粘贴 Key（存进 VeraHome 私有目录，600），随后测一次连接；test：立即刷新一次（也就是测试连接）；
+     * disconnect：删 Key 和缓存，提醒去 App 里撤销授权。Key 只进不出：返回给网页的只有前后几位。这里跑在传输服务的线程上，不是主线程。
+     */
+    private JSONObject weread(String op, JSONObject b) throws Exception {
+        if (op.equals("key")) {
+            String err = WeRead.saveKey(ctx, b.optString("key"));
+            if (err != null) return Transfer.obj("ok", false, "msg", err);
+            String r = WeRead.refreshNow(ctx);
+            JSONObject o = WeRead.status(ctx);
+            o.put("ok", r == null);
+            o.put("msg", r == null ? "已连接微信读书" : "Key 已保存，但测试没通过：" + r);
+            return o;
+        }
+        if (op.equals("test")) {
+            if (!WeRead.configured(ctx)) return Transfer.obj("ok", false, "msg", "还没有连接微信读书");
+            String r = WeRead.refreshNow(ctx);
+            JSONObject o = WeRead.status(ctx);
+            o.put("ok", r == null);
+            o.put("msg", r == null ? "连接正常，已刷新" : r);
+            return o;
+        }
+        if (op.equals("disconnect")) {
+            WeRead.disconnect(ctx);
+            JSONObject o = WeRead.status(ctx);
+            o.put("msg", "已断开，本机的 Key 和缓存都删了。还请到微信读书 App“我的 → 设置 → 微信读书 Skill”里撤销授权");
+            return o;
+        }
+        return Transfer.obj("ok", false, "msg", "未知操作");
     }
 
     private void toast(final String s) {
@@ -398,6 +437,24 @@ final class WebAdmin {
         return f;
     }
 
+    /** 给书换封面（data == null：恢复默认）。等 Covers 在后台做完（最多 30 秒）再答复，网页上马上知道成没成。 */
+    private JSONObject fsCover(String root, String rel, byte[] data) {
+        File f = resolve(root, rel);
+        if (f == null || !f.isFile() || !Lib.isBook(f.getName())) return Transfer.obj("ok", false, "msg", "这不是书库里认得的书");
+        Lib.Book bk = Lib.find(f);
+        final String path = bk != null ? bk.path : f.getAbsolutePath();
+        if (data == null) {
+            main.post(new Runnable() { @Override public void run() { Covers.clear(ctx, path); } });
+            return Transfer.obj("ok", true);
+        }
+        if (data.length == 0) return Transfer.obj("ok", false, "msg", "没有收到图片");
+        final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        final String[] err = { "超时" };
+        Covers.setFromBytes(ctx, path, data, new Covers.Done() { @Override public void done(String e) { err[0] = e; done.countDown(); } });
+        try { done.await(30, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+        return err[0] == null ? Transfer.obj("ok", true) : Transfer.obj("ok", false, "msg", err[0]);
+    }
+
     static String relOf(String which, File f) {
         String r = rootDir(which).getPath(), p = f.getPath();
         return p.length() <= r.length() ? "" : p.substring(r.length() + 1);
@@ -442,7 +499,8 @@ final class WebAdmin {
     static String readOnlyWhy(String which, File dir) {
         String rel = relOf(which, dir);
         if (!"kindle".equals(which)) {
-            if (rel.equals("KindleFonts") || rel.startsWith("KindleFonts/")) return "Kindle 自带字体，只读";
+            String bind = FsBinds.why(rel);   // 只读挂进来的 Kindle 字体文件夹（KindleFonts、fonts/Kindle、KindleUserFonts……，#588）
+            if (bind != null) return bind;
             if (rel.equals("KindleLibrary") || rel.startsWith("KindleLibrary/")) return "Kindle 书库请在“Kindle 书库”里管理";
             return null;
         }
@@ -485,6 +543,10 @@ final class WebAdmin {
             boolean link = isLink(f), dir = !link && f.isDirectory();
             JSONObject e = Transfer.obj("name", n, "dir", dir, "size", dir || link ? -1 : f.length(), "time", f.lastModified());
             if (link) e.put("link", true);
+            if (!dir && !link) {   // R24：书库里读出过书名的书，带上书名 / 作者（只查缓存，不在这里读文件）
+                String[] m = Lib.metaFor(f.getAbsolutePath(), f.length(), f.lastModified());
+                if (m != null) { e.put("title", m[0]); if (m[1].length() > 0) e.put("author", m[1]); }
+            }
             if (ro != null || link || isProtected(n) || (dir && readOnlyWhy(which, f) != null)) e.put("locked", true);
             if (!"kindle".equals(which) && d.equals(rootDir(which)) && (n.equals("KindleLibrary") || n.equals("KindleFonts"))) e.put("locked", true);
             a.put(e);
@@ -620,7 +682,8 @@ final class WebAdmin {
             File rf = resolve(which, (path == null ? "" : path) + "/" + n);
             if (rf == null || !rf.exists()) { failed.put(n); continue; }
             if (rf.isDirectory() && containsLocked(rf, 0, new int[] { 200000 })) { failed.put(n + "（里面有脚本或受保护的文件）"); continue; }
-            if (deleteTree(ctx, rf, 0)) done++; else failed.put(n);
+            if (deleteTree(ctx, rf, 0)) done++;
+            else failed.put(rf.exists() && (!d.canWrite() || !rf.canWrite()) ? n + "（只读，这里删不了）" : n);
         }
         if (done > 0) Lib.scan(ctx, 0);
         return Transfer.obj("ok", failed.length() == 0, "deleted", done, "failed", failed, "msg", failed.length() == 0 ? "" : "有些没有删掉");

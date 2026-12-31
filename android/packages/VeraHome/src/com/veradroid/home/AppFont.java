@@ -87,7 +87,7 @@ final class AppFont {
         float want = get(c, pkg);
         if (want <= 0f) { restore(c); return; }
         user(c);                                        // 先把用户的值记下来（没记过的话）
-        prefs(c).edit().putString("font_active", pkg).commit();
+        prefs(c).edit().putString("font_active", pkg).apply();   // 点图标的那一下不同步写盘（apply 内存里立即生效）
         write(c, want);
     }
 
@@ -96,7 +96,7 @@ final class AppFont {
         SharedPreferences p = prefs(c);
         if (p.getString("font_active", "").length() == 0) return;
         float u = user(c);
-        p.edit().putString("font_active", "").commit();
+        p.edit().putString("font_active", "").apply();
         write(c, u);
     }
 

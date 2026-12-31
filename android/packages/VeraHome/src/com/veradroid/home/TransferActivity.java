@@ -143,7 +143,7 @@ public class TransferActivity extends Activity {
     }
 
     /** 内容没变就不 setText：以前每 2 秒无条件写一遍，墨水屏跟着重画一遍。 */
-    private static void set(TextView v, String t) { if (!t.equals(String.valueOf(v.getText()))) v.setText(t); }
+    private static void set(TextView v, String zh) { String t = L.t(zh); if (!t.equals(String.valueOf(v.getText()))) v.setText(t); }
 
     private void refresh() {
         if (transfer == null) return;
@@ -161,7 +161,7 @@ public class TransferActivity extends Activity {
             StringBuilder sb = new StringBuilder();
             String t = transfer.statusText();
             if (t != null && t.length() > 0) sb.append(t);
-            sb.append("已收到 ").append(transfer.received()).append(" 本\n");
+            sb.append(L.f("已收到 {0} 本", transfer.received())).append('\n');   // 上面几行带文件名，整段查不到，各自翻好再拼
             set(tasks, sb.toString());
         } else {
             String err = transfer.lastError();

@@ -130,10 +130,14 @@ public class BluetoothActivity extends Activity {
             @Override public void onPick(int i) { HostLink.cmd("bt map " + MAP_V[i]); }
         });
         root.addView(map);
+        // 两行左边的标签一样宽；中文 56dp 够用，英文“Direction”更长，按字量出来（以前折成“Directi / on”，走查 2.0.203）
+        TextView dirL = Ui.text(this, "方向", 15, true), detL = Ui.text(this, "识别", 15, true);
+        int lw = dp(56);
+        for (TextView v : new TextView[] { dirL, detL }) lw = Math.max(lw, (int) Math.ceil(v.getPaint().measureText(v.getText().toString())) + dp(10));
         LinearLayout sr = new LinearLayout(this);
         sr.setOrientation(LinearLayout.HORIZONTAL); sr.setGravity(Gravity.CENTER_VERTICAL);
         sr.setPadding(0, dp(8), 0, 0);
-        sr.addView(Ui.text(this, "方向", 15, true), new LinearLayout.LayoutParams(dp(56), ViewGroup.LayoutParams.WRAP_CONTENT));
+        sr.addView(dirL, new LinearLayout.LayoutParams(lw, ViewGroup.LayoutParams.WRAP_CONTENT));
         swap = new Seg(this, new String[] { "正常", "反过来" }, 15, new Seg.Listener() {
             @Override public void onPick(int i) { HostLink.cmd("bt swap " + i); }
         });
@@ -143,7 +147,7 @@ public class BluetoothActivity extends Activity {
         LinearLayout fr = new LinearLayout(this);
         fr.setOrientation(LinearLayout.HORIZONTAL); fr.setGravity(Gravity.CENTER_VERTICAL);
         fr.setPadding(0, dp(8), 0, 0);
-        fr.addView(Ui.text(this, "识别", 15, true), new LinearLayout.LayoutParams(dp(56), ViewGroup.LayoutParams.WRAP_CONTENT));
+        fr.addView(detL, new LinearLayout.LayoutParams(lw, ViewGroup.LayoutParams.WRAP_CONTENT));
         force = new Seg(this, new String[] { "自动（键盘照常打字）", "都当翻页器" }, 15, new Seg.Listener() {
             @Override public void onPick(int i) { HostLink.cmd("bt force " + i); VeraToast.show(BluetoothActivity.this, "翻页器断开再连上后生效"); }
         });
@@ -232,7 +236,7 @@ public class BluetoothActivity extends Activity {
         }
         boolean on = "1".equals(st.get("bton"));
         set(power, on ? "蓝牙：已打开" : "蓝牙：已关闭");
-        ((android.widget.Button) powerBtn).setText(L.t(on ? "关闭" : "打开蓝牙"));
+        ((android.widget.Button) powerBtn).setText(on ? L.t("关闭", "开关") : L.t("打开蓝牙"));
         powerBtn.setVisibility(View.VISIBLE);
         String m = st.get("btmap");
         int mi = 0;
@@ -245,8 +249,8 @@ public class BluetoothActivity extends Activity {
             for (String d : dev.split(",")) {
                 int c = d.indexOf(':');
                 String n = c >= 0 ? d.substring(c + 1) : d;
-                if (n.equals("kindle-input-pt")) n = "Kindle 翻页器";
-                names += (names.length() > 0 ? "、" : "") + n;
+                if (n.equals("kindle-input-pt")) n = L.t("Kindle 翻页器");
+                names += (names.length() > 0 ? L.sep() : "") + n;
             }
         }
         String bb = st.get("btbridge");
@@ -395,10 +399,10 @@ public class BluetoothActivity extends Activity {
             status.setText(L.t("请等当前操作做完（" + opName(busyOp) + "）"));
             return;
         }
-        busy = true; busySince = System.currentTimeMillis(); busySecs = "scan".equals(p[0]) ? 18 : 45;
+        busy = true; busySince = System.currentTimeMillis(); busySecs = "scan".equals(p[0]) ? 25 : 45;
         busyOp = p[0]; busyName = name == null ? "" : name;
         lastResult = null;
-        status.setText(msg);
+        status.setText(L.t(msg));
         updateScanBtn();
         HostLink.cmd("bt " + cmd);
         tick();
@@ -458,6 +462,7 @@ public class BluetoothActivity extends Activity {
         else if ("off".equals(e)) msg = "蓝牙没有打开：先点上面的“打开蓝牙”。";
         else if ("unsupported".equals(e)) msg = "这台 Kindle 没有蓝牙。";
         else if ("lipc".equals(e)) msg = "Kindle 的蓝牙服务没有响应，请稍后再试；一直不行就回 Kindle 的设置里关开一次蓝牙。";
+        else if ("service".equals(e)) msg = "Kindle 的蓝牙服务未启动或无响应，请稍后再试，或回 Kindle 设置里关开一次蓝牙。";
         else if ("badmac".equals(e)) msg = "设备地址不对。";
         else if ("scan".equals(op)) {
             if (ok) renderList(read("bt.list"));
@@ -475,7 +480,7 @@ public class BluetoothActivity extends Activity {
         else if ("unbond".equals(op)) msg = ok ? "已取消配对：" + name : "取消配对超时，请再试一次。";
         else if ("power".equals(op)) msg = ok ? ("1".equals(r.get("on")) ? "蓝牙已打开。" : "蓝牙已关闭。") : "蓝牙开关没有响应，请回 Kindle 的设置里试试。";
         else msg = "";
-        status.setText(msg);
+        status.setText(L.t(msg));
         if (busy) tick();
         HostLink.cmd("status");
     }
@@ -496,7 +501,7 @@ public class BluetoothActivity extends Activity {
         return "蓝牙操作";
     }
 
-    private static void set(TextView t, String s) { if (!s.contentEquals(t.getText())) t.setText(s); }
+    private static void set(TextView t, String zh) { String s = L.t(zh); if (!s.contentEquals(t.getText())) t.setText(s); }
 
     private String read(String name) {
         StringBuilder sb = new StringBuilder();

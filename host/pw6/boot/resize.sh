@@ -24,7 +24,7 @@ e=$(st_check "$TO")
 RES=$(st_tool resize2fs) || { rm -f $ST_STATE; st_last failed $OP "$FROM" "$TO" notool; st_notify_last; st_unlock; trap - EXIT; st_cmd info; exit 5; }
 WAS=; P=$(cat $W/pid 2>/dev/null); [ -n "$P" ] && kill -0 "$P" 2>/dev/null && WAS=1
 st_log "offline $OP $FROM -> $TO MB (android ${WAS:+running}${WAS:-stopped}, used $ST_FS_USED, kindle free $ST_KFREE)"
-show() { [ -n "$WAS" ] && splash "$1" 36; st_log "step: $1"; }
+show() { [ -n "$WAS" ] && splash "$(vp_pick "$1" "$2" "$3")" 36; st_log "step: $1"; }   # 中文 英文 日文；日志一直记中文
 st_state $OP "$FROM" "$TO" check
 # 下面停 Android 时不恢复 Kindle 界面（$W/restarting），恢复靠 finish 最后重新启动 Android。本脚本要是没走到 finish 就没了
 # （被杀、被 OOM 杀、shell 出错退出……断电不算），屏幕就停在“正在调整”上，Kindle 界面一直暂停着，只能强制重启。
@@ -54,7 +54,7 @@ if [ -n "$WAS" ]; then
       st_unlock
       restart_after ) </dev/null >/dev/null 2>&1 &
     touch $X/ctl/sleep 2>/dev/null                          # 显示桥别再画 Android 的帧（冻结态也先置上，防 stop.sh 解冻期间残帧盖屏）
-    splash "正在调整存储空间（1/4）：关闭 Android…" 36
+    splash "$(vp_pick "正在调整存储空间（1/4）：关闭 Android…" "Changing storage size (1/4): closing Android…" "ストレージを調整中（1/4）：Android を終了しています…")" 36
     touch $W/restarting                                     # stop.sh：不要把 Kindle 界面放出来
     sh "$VD/boot/stop.sh" >/dev/null 2>&1
 else
@@ -75,18 +75,18 @@ finish() { # result reason
     st_notify_last
     st_unlock; trap - EXIT; unset ST_OWNER
     if [ -n "$WAS" ]; then
-        case "$1" in ok) splash "存储空间已调整为 $(st_img_mb) MB，正在启动…" 36 ;; *) splash "存储空间没有调整（数据没有变化），正在启动…" 36 ;; esac
+        case "$1" in ok) splash "$(vp_pick "存储空间已调整为 $(st_img_mb) MB，正在启动…" "Storage is now $(st_img_mb) MB. Starting…" "ストレージを $(st_img_mb) MB に変更しました。起動しています…")" 36 ;; *) splash "$(vp_pick "存储空间没有调整（数据没有变化），正在启动…" "Storage size was not changed (your data is untouched). Starting…" "ストレージは変更されませんでした（データはそのままです）。起動しています…")" 36 ;; esac
         restart_after       # Android 起不来就把 Kindle 界面放出来，别停在开机画面上
     fi
     touch $RDONE            # 守护进程：重启收尾完成，不用它管
     exit 0
 }
 if st_mounted || [ -n "$(img_loops)" ]; then st_log "image still busy"; finish failed busy; fi
-show "正在调整存储空间（2/4）：检查文件系统… 请勿关机"
+show "正在调整存储空间（2/4）：检查文件系统… 请勿关机" "Changing storage size (2/4): checking the file system… Do not turn off" "ストレージを調整中（2/4）：ファイルシステムを確認しています… 電源を切らないでください"
 st_fsck || finish failed fsck
 if [ $OP = grow ]; then
     st_state grow "$FROM" "$TO" extend
-    show "正在调整存储空间（3/4）：扩大到 $TO MB… 请勿关机"
+    show "正在调整存储空间（3/4）：扩大到 $TO MB… 请勿关机" "Changing storage size (3/4): expanding to $TO MB… Do not turn off" "ストレージを調整中（3/4）：$TO MB に拡張しています… 電源を切らないでください"
     if ! st_extend "$TO"; then st_cut "$FROM"; finish failed extend; fi
     sync
     st_state grow "$FROM" "$TO" resize
@@ -102,14 +102,14 @@ else
         [ $((pmb + 64)) -le "$TO" ] || finish refused small
     fi
     st_state shrink "$FROM" "$TO" resize
-    show "正在调整存储空间（3/4）：缩小到 $TO MB… 请勿关机"
+    show "正在调整存储空间（3/4）：缩小到 $TO MB… 请勿关机" "Changing storage size (3/4): shrinking to $TO MB… Do not turn off" "ストレージを調整中（3/4）：$TO MB に縮小しています… 電源を切らないでください"
     if ! "$RES" "$SYSTEM_IMG" "${TO}M"; then st_fsck; finish failed resize2fs; fi
     sync
     st_state shrink "$FROM" "$TO" truncate
     st_cut "$TO" || finish failed truncate
 fi
 sync
-show "正在调整存储空间（4/4）：再次检查… 请勿关机"
+show "正在调整存储空间（4/4）：再次检查… 请勿关机" "Changing storage size (4/4): checking again… Do not turn off" "ストレージを調整中（4/4）：もう一度確認しています… 電源を切らないでください"
 st_fsck || finish failed fsck-after
 sync
 finish ok offline

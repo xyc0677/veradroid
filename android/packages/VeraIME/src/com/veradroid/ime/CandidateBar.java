@@ -115,7 +115,8 @@ final class CandidateBar extends View {
         if (source == null) return;
         int w = getWidth() > 0 ? getWidth() : getResources().getDisplayMetrics().widthPixels;
         int h = getHeight() > 0 ? getHeight() : (int) dp(44);
-        float left = arrowW() + dp(2), right = nextRight(w) - arrowW() - dp(2), pad = dp(12), gap = dp(4), x = left;
+        // 第三十五轮：第一页没有“上一页”，候选从最左边开始，和上面的拼音对齐（以前空着 46dp 给一个不会出现的箭头）
+        float left = hasPrev ? arrowW() + dp(2) : 0, right = nextRight(w) - arrowW() - dp(2), pad = dp(12), gap = dp(4), x = left;
         int i = first = pageStarts.get(page);
         while (source.has(i)) {
             String s = source.get(i);
@@ -136,7 +137,7 @@ final class CandidateBar extends View {
         if (y < -slop || y > getHeight() + slop) return NONE;
         int w = getWidth();
         if (x >= hideLeft(w) - dp(2)) return HIDE;
-        if (x < arrowW()) return hasPrev ? PREV : NONE;
+        if (hasPrev && x < arrowW()) return PREV;
         if (x > nextRight(w) - arrowW()) return hasNext ? NEXT : NONE;
         for (int k = 0; k < rects.size(); k++) {
             RectF r = rects.get(k);
@@ -207,7 +208,7 @@ final class CandidateBar extends View {
         text.setFakeBoldText(false);
         int w = getWidth();
         if (hasPrev || hasNext) {
-            chevron(c, arrowW() / 2, cy, -1, hasPrev, pressed == PREV);
+            if (hasPrev) chevron(c, arrowW() / 2, cy, -1, true, pressed == PREV);
             chevron(c, nextRight(w) - arrowW() / 2, cy, 1, hasNext, pressed == NEXT);
         }
         // 收起键盘：画一个小键盘 + 向下的箭头，不再套框写“收起”

@@ -19,6 +19,43 @@ for n in $(ls /proc/$$/fd 2>/dev/null); do
     case "$n" in 0|1|2|*[!0-9]*) ;; *) eval "exec $n>&-" ;; esac
 done ;;
 esac
+# 回 Kindle 还没做完就又点了入口（同 Mini #418 / #417）：do_exit 在命令监听（或看门狗、--exit 后备）里同步跑。
+#  · 冻结返回（RETURN_MODE=freeze）：先写 $W/frozen 再 framework_start（写回书库画面、park 出组、起服务、叫书库回主页，低内存机型
+#    要十几秒），书库画面在这一段的开头就贴回去了。这时点入口：快速恢复把 thaw 写进 FIFO，监听还在 do_exit 里，2 秒没反应就走原路
+#    vd_resume → framework_stop：$FWD/paused 还在，判成“already paused”直接解冻 Android，随后 framework_start 做完又把书库叫回前台
+#    （界面叠在一起），或者 Android 刚出来又被书库盖回去，要再点几次。
+#  · 完全退出（512 MB 默认 park + RETURN_MODE=off，以及 KINDLE_UI=stop）：do_exit 里同步跑 stop.sh，书库画面在 framework_start 时
+#    就回来了，后面还要卸挂载、卸系统盘（PW5 十几秒）。这时点入口：加载 common.sh 时的 storage_mount、把输出接到系统盘上的
+#    veradroid.log，都在 stop.sh 卸系统盘的同时碰系统盘（卸不掉留着挂 / 刚卸完又被挂回去）；等 stop.sh 的那一段在这之后才开始。
+# 现在入口最前面（快速恢复、加载库之前）认 $W/exiting/pid：那个进程还活着、命令行是 veradroid.sh，就先脱离启动环境（VD_EXIT_WAIT），
+# 等它做完（最多 90 秒）再往下走：点一次就够。完全退出时 stop.sh 在跑，照以前一样画一行“正在退出上一次运行”。
+case "$1" in --in-ns|--in-chroot|--exit) ;; *)
+_xp=$(cat /dev/shm/veradroid/exiting/pid 2>/dev/null)
+case "$_xp" in ''|*[!0-9]*) _xp= ;; esac
+if [ -n "$_xp" ] && [ "$_xp" != "$$" ] && kill -0 "$_xp" 2>/dev/null && grep -q "veradroid.sh" /proc/$_xp/cmdline 2>/dev/null; then
+    if [ -z "$VD_EXIT_WAIT" ] && [ -z "$VERADROID_DETACHED" ] && command -v setsid >/dev/null 2>&1 && command -v env >/dev/null 2>&1; then
+        PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH; export PATH
+        exec env -i VD_EXIT_WAIT=1 PATH="$PATH" setsid sh "$0" "$@" </dev/null
+    fi
+    _xt0=$(cut -d' ' -f1 /proc/uptime); _xi=0; _xs=
+    while [ $_xi -lt 180 ] && kill -0 "$_xp" 2>/dev/null && grep -q "veradroid.sh" /proc/$_xp/cmdline 2>/dev/null; do
+        if [ -z "$_xs" ]; then
+            _xsp=$(cat /tmp/veradroid-stop.pid 2>/dev/null)
+            if [ -n "$_xsp" ] && kill -0 "$_xsp" 2>/dev/null; then
+                _xs=1; _xvd=$(cd "$(dirname "$0")/.." && pwd); _xft=
+                for _xf in /usr/java/lib/fonts/STHeitiMedium.ttf "$_xvd/fonts/DroidSansFallback.ttf"; do [ -f "$_xf" ] && { _xft=$_xf; break; }; done
+                for _xf in "$_xvd/bin/fbink" /mnt/us/koreader/fbink /mnt/us/libkh/bin/fbink; do
+                    [ -x "$_xf" ] && [ -n "$_xft" ] && "$_xf" -q -c -m -M -t regular=$_xft,px=36 "VeraDroid 正在退出上一次运行，退出完会自动启动…" >/dev/null 2>&1 && { _xs=2; break; }
+                done
+                [ $_xs = 2 ] || eips 1 2 "VeraDroid: finishing the previous run, will start right after" >/dev/null 2>&1
+            fi
+        fi
+        usleep 500000 2>/dev/null || sleep 1; _xi=$((_xi + 1))
+    done
+    mkdir -p /mnt/base-us/veradroid/logs 2>/dev/null
+    echo "[$(date '+%Y-%m-%d %H:%M:%S') up=$_xt0] start requested (${1:-home}), pid $$: return to kindle (pid $_xp${_xs:+, stop.sh}) still running, waited $((_xi / 2)) s for it" >> /mnt/base-us/veradroid/logs/start.log 2>/dev/null
+fi ;;
+esac
 # 快速恢复（性能）：从书库点进来、Android 冻着、命令监听活着并认 thaw：把恢复交给监听（它已经加载了全部库），这里什么库都不读。
 # 2 秒内没看到它开始恢复（监听卡住 / 老版本）就往下走原来的路；两边同时恢复由 $W/thawing 锁挡住。
 if [ "${1:-home}" = home ] && [ -z "$VERADROID_DETACHED" ] && [ -z "$VD_NO_FAST_THAW" ]; then
@@ -28,7 +65,7 @@ if [ "${1:-home}" = home ] && [ -z "$VERADROID_DETACHED" ] && [ -z "$VD_NO_FAST_
     if [ -f $_fw/frozen ] && [ ! -d $_fw/thawing ] && [ -p $_fw/kfb/ctl/cmd ] && [ -s $_fw/cmd.tok ] && grep -qx "thaw $_fsig" $_fw/cmd.caps 2>/dev/null \
        && kill -0 "$(cat $_fw/cmd.pid 2>/dev/null)" 2>/dev/null; then
         _ft0=$(cut -d' ' -f1 /proc/uptime)
-        echo "$(cat $_fw/cmd.tok) thaw" > $_fw/kfb/ctl/cmd 2>/dev/null
+        echo "$(cat $_fw/cmd.tok) thaw $_ft0" > $_fw/kfb/ctl/cmd 2>/dev/null   # 带上点下去的时刻：监听恢复完记耗时（timing.log，S9）
         _fi=0
         while [ $_fi -lt 20 ]; do
             { [ -d $_fw/thawing ] || [ ! -f $_fw/frozen ]; } && break
@@ -49,21 +86,51 @@ if [ -z "$VERADROID_DETACHED" ] && command -v setsid >/dev/null 2>&1 && command 
     echo 0 > /proc/$$/oom_score_adj 2>/dev/null
     _vsl=/mnt/base-us/veradroid/logs/start.log; mkdir -p "${_vsl%/*}" 2>/dev/null
     _vim=NOT-mounted; grep -q " /mnt/base-us/system/veradroid " /proc/mounts 2>/dev/null && _vim=mounted
+    _vsz=$(stat -c %s /mnt/base-us/veradroid-sys.img 2>/dev/null) && _vim="$_vim size=$_vsz"   # 镜像文件的字节数：哪一次开机后变短的，看这一列
     echo "[$(date '+%Y-%m-%d %H:%M:%S') up=$(cut -d' ' -f1 /proc/uptime)] start requested (${1:-home}), pid $$, image $_vim" >> "$_vsl" 2>/dev/null
-    exec env -i VERADROID_DETACHED=1 PATH="$PATH" setsid sh "$0" "$@" </dev/null
+    _vt0=; read -r _vt0 _ < /proc/uptime 2>/dev/null   # 点入口的时刻，带给脱离后的进程（再进入 / 冷启动计时，timing.log，S9）
+    exec env -i VERADROID_DETACHED=1 VD_T0="$_vt0" PATH="$PATH" setsid sh "$0" "$@" </dev/null
 fi ;;
 esac
 umask 022
 VD=${VD:-$(cd "$(dirname "$0")/.." && pwd)}
-. "$VD/boot/lib/common.sh"
-for m in settings memory memkeep appslim slim imgclass props freeze kmod framework container input network sleep status cmd watchdog afterboot splash bootwatch diagboot compile energy idle tz; do . "$VD/boot/lib/$m.sh"; done
+cd / 2>/dev/null || true
+# 加载库失败的兜底（S20，同 Mini 0.4.91：common.sh 在老 BusyBox 的 sh 上语法错误，sh 读到就退出，错误进了没人看的 stderr，
+# 启动、桌面里的更新都跑不了）。库的 stderr 先记到一个临时文件；sh 因为语法错误退出时 EXIT 陷阱照样执行：把错误写进
+# logs/start.log 和 Kindle 根目录的 veradroid-start-error.log（USB 连电脑直接能看到），普通启动时再在后台立刻跑一次
+# 自动更新（auto-update.sh 自己单独运行，不靠 common.sh；只往新版本装），拉到修好的版本，下次点入口就是新版。
+_vd_arg1=${1:-}; _vd_lok=0; _vd_lname=common
+_vd_lerr=/dev/null; [ -d /dev/shm ] && [ -w /dev/shm ] && _vd_lerr=/dev/shm/veradroid-liberr.$$
+vd_libfail() {
+    _lf_ts="[$(date '+%Y-%m-%d %H:%M:%S') up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null)]"
+    _lf_msg=$(grep -i -e 'error' -e 'unexpected' -e 'not found' "$_vd_lerr" 2>/dev/null | tail -n 3 | tr '\n' ' ')
+    _lf_ver=$(cat "$VD/version" 2>/dev/null)
+    echo "$_lf_ts start failed (${_vd_arg1:-home}, pid $$, version ${_lf_ver:-?}): boot/lib/$_vd_lname.sh did not load on this device's sh: ${_lf_msg:-no message}" >> "$VD/logs/start.log" 2>/dev/null
+    { echo "$_lf_ts VeraDroid 启动失败：boot/lib/$_vd_lname.sh 在这台 Kindle 的 sh 上加载出错（版本 ${_lf_ver:-?}）"
+      cat "$_vd_lerr" 2>/dev/null
+      echo "处理：已在后台尝试自动更新到最新版本（日志 veradroid/logs/autoupdate.log），过几分钟再点一次 VeraDroid；"
+      echo "      还是不行请用离线安装包重新安装，并把这个文件发给我们。"; } >> "${VD_START_ERRLOG:-/mnt/us/veradroid-start-error.log}" 2>/dev/null
+    [ "$_vd_lerr" = /dev/null ] || rm -f "$_vd_lerr"
+    case "$_vd_arg1" in --*) return 0 ;; esac
+    [ -f "$VD/boot/lib/auto-update.sh" ] && sh -n "$VD/boot/lib/auto-update.sh" 2>/dev/null || return 0
+    _lf_w=${VD_RESCUE_W:-/dev/shm/veradroid}   # 测试可以换地方
+    # 和平常一样从 $W/auto-update.sh 跑（au_is 按这个名字认实例，锁和“只留一个”照常管用）
+    mkdir -p "$_lf_w" 2>/dev/null && cp "$VD/boot/lib/auto-update.sh" "$_lf_w"/auto-update.sh.tmp 2>/dev/null \
+        && mv -f "$_lf_w"/auto-update.sh.tmp "$_lf_w"/auto-update.sh || return 0
+    ( cd / && VD_AU_RESCUE=1 exec setsid sh "$_lf_w"/auto-update.sh ) </dev/null >/dev/null 2>&1 &
+    return 0
+}
+trap '[ "$_vd_lok" = 1 ] || vd_libfail' EXIT
+. "$VD/boot/lib/common.sh" 2>>"$_vd_lerr"
+for m in settings memory memkeep appslim slim imgclass props freeze kmod framework kuihot container input network sleep status cmd watchdog afterboot splash bootwatch diagboot compile energy idle tz; do _vd_lname=$m; . "$VD/boot/lib/$m.sh" 2>>"$_vd_lerr"; done
+_vd_lok=1; trap - EXIT; [ "$_vd_lerr" = /dev/null ] || rm -f "$_vd_lerr"
 mkdir -p $SYS $W
 # 上次停在某个应用时留下的“当前应用显示参数”不带进这一次（开机时前台是桌面；appprof.sh）。
 # 解冻（Android 冻着、还活着）时不删：显示桥一直在跑，手里还是那个应用的参数（比如微信读书的 KFB_MODE=1 / FLASH=6）。以前这里删了，
 # 解冻后打开桌面时 appprof_fg 比较“新 = 全局、旧 = 空”判成“same as before”，不发 SET，桌面就一直用微信读书的灰度最准刷新
 # （每次局部刷新都是 GC16、每 6 页闪一次；Scribe 用户诊断 1.04：“卡顿不跟手”）。冷启动在下面另外删。
 _p=$(cat $W/pid 2>/dev/null); if ! { [ -f $W/frozen ] && [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null; }; then rm -f $SYS/settings.app $W/appprof.pkg; fi
-settings_load
+settings_load; _vd_slsig=$(settings_sig)
 perf_mark "libs loaded (${1:-}, pid $$${VERADROID_DETACHED:+, detached})"
 
 # 第二阶段：在新命名空间里
@@ -78,8 +145,12 @@ fi
 
 # 日志只留最近约 512 KB：以前从不清理，低内存机型上看门狗每 20 秒还写一行
 [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 1048576 ] && { tail -c 524288 "$LOG" > "$LOG.tmp" 2>/dev/null && mv -f "$LOG.tmp" "$LOG"; }
-# 日志写不进去（系统盘只读 / 挂载点不可写）时 exec 重定向失败会让整个脚本当场退出、什么都不留：先试，不行就写 tmpfs
-if ( : >>"$LOG" ) 2>/dev/null; then exec >>$LOG 2>&1
+# 日志写不进去（系统盘只读 / 挂载点不可写）或上一次 stop.sh 正在卸载系统盘时，不先打开系统盘上的 $LOG，改写 tmpfs，
+# 避免新启动在 stop.sh 卸载窗口期占住 $LOG 导致 umount 失败 / loop 残留（等后面 stop.sh 跑完再 log_reopen）
+_st_p=$(cat /tmp/veradroid-stop.pid 2>/dev/null)
+if [ -n "$_st_p" ] && [ "$_st_p" != "$$" ] && [ "$_st_p" != "$PPID" ] && kill -0 "$_st_p" 2>/dev/null && grep -q stop /proc/$_st_p/cmdline 2>/dev/null; then
+    exec >>/tmp/veradroid-stop.log 2>&1
+elif ( : >>"$LOG" ) 2>/dev/null; then exec >>$LOG 2>&1
 else vd_slog "cannot write $LOG (system image read-only or missing?): logging to /tmp/veradroid-start.log"; exec >>/tmp/veradroid-start.log 2>&1; fi
 # 脱离启动环境：新会话、干净环境、oom 调成 0，不被书库启动器的进程组牵连
 if [ -z "$VERADROID_DETACHED" ]; then
@@ -87,7 +158,8 @@ if [ -z "$VERADROID_DETACHED" ]; then
     vd_slog "start requested (${1:-$SYSTEM_APP}), pid $$, image $(grep -q " $SYS " /proc/mounts && echo mounted || echo NOT-mounted)"
     # 没有 setsid / env 时 exec 失败，sh 当场退出、没有任何提示：先看在不在，不在就不脱离，原地接着启动
     if command -v setsid >/dev/null 2>&1 && command -v env >/dev/null 2>&1; then
-        exec env -i VERADROID_DETACHED=1 PATH="$PATH" setsid sh "$0" "$@" </dev/null
+        _vt0=; read -r _vt0 _ < /proc/uptime 2>/dev/null
+        exec env -i VERADROID_DETACHED=1 VD_T0="$_vt0" PATH="$PATH" setsid sh "$0" "$@" </dev/null
     fi
     vd_slog "no setsid/env on this firmware: starting without detaching"
     VERADROID_DETACHED=1
@@ -119,6 +191,7 @@ fi
 installer_busy() {
     # 安装锁在 veradroid/state/；老版本的安装器（用户手里的旧离线包）还锁在根目录
     for IL in /mnt/base-us/veradroid/state/install.lock /mnt/base-us/veradroid-install.lock; do   # root-legacy
+        [ -f $IL/pid ] || continue    # 没有安装锁（几乎总是）：不为读一个不存在的文件起进程
         ip=$(cat $IL/pid 2>/dev/null); [ -n "$ip" ] && kill -0 "$ip" 2>/dev/null || continue
         [ "$(cat $IL/boot 2>/dev/null)" = "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" ] || continue
         IPHASE=$(cat $IL/phase 2>/dev/null)
@@ -131,7 +204,7 @@ installer_busy() {
 if [ -z "$VD_INSTWAITED" ] && installer_busy; then
     t "installer pid $ip is ${IPHASE:-replacing files}: waiting for it before starting"
     exec >>/tmp/veradroid-stop.log 2>&1          # 安装器要停 Android、卸载系统盘：这里不能开着系统盘上的日志
-    splash "VeraDroid 正在安装更新，装完会自动启动（约 1–3 分钟）" 36 || eips 1 2 "VeraDroid: installing an update, will start when done" >/dev/null 2>&1
+    splash "$(vp_pick "VeraDroid 正在安装更新，装完会自动启动（约 1–3 分钟）" "VeraDroid is installing an update and will start when it is done (about 1–3 minutes)" "VeraDroid のアップデートをインストールしています。完了すると自動で起動します（約 1～3 分）")" 36 || eips 1 2 "VeraDroid: installing an update, will start when done" >/dev/null 2>&1
     i=0
     while installer_busy && [ $i -lt 360 ]; do sleep 5; i=$((i + 1)); done
     if installer_busy; then
@@ -154,7 +227,8 @@ keepawake_heal() {
     lipc-set-prop -i com.lab126.powerd preventScreenSaver "$kh_v" >/dev/null 2>&1 && rm -f $kh_f && t "restored preventScreenSaver=$kh_v left by an installer that was killed"
 }
 keepawake_heal 2>/dev/null
-wifi_wifid_heal 2>/dev/null || true   # 旧版本留下的 wifid enable=0：原系统打不开 Wi-Fi（#72）
+# 旧版本留下的 wifid enable=0：原系统打不开 Wi-Fi（#72）。放后台（性能）：要问 Kindle 三次 lipc，和启动没有先后关系
+( wifi_stale_heal 2>/dev/null ) </dev/null 3>&- &
 
 # 把输出接回系统盘上的日志（之前为了让 stop.sh 能卸载系统盘挪到了 /tmp）。系统盘没挂上时不接：exec 重定向失败会让整个脚本退出，
 # 也不要在镜像下面的裸目录里建一个日志文件。
@@ -162,6 +236,13 @@ log_reopen() { if [ -d "$SYS" ] && { [ ! -f "$SYSTEM_IMG" ] || grep -q " $SYS " 
 open_app() { echo "$APP" > $X/ctl/app.tmp && mv -f $X/ctl/app.tmp $X/ctl/app; t "open: $APP"; }
 
 start_helpers() {
+    # vd_timeout 认哪种 timeout 写法只在这里探测一次，结果导出给后面起的看门狗、休眠监视、命令监听：以前调用多在 $(…) 或管道的
+    # 子 shell 里，探测结果存不回主进程，于是每次都重跑一遍 timeout 5 true（走查 12-25 按函数的表：看门狗里 timeout 排第三）。
+    if type vd_timeout >/dev/null 2>&1; then
+        vd_timeout 1 true >/dev/null 2>&1 || true
+        if [ -n "${VD_TMO:-}" ]; then export VD_TMO; fi                 # 新机型 / k49 两条线的变量名
+        if [ -n "${VD_TMO_STYLE:-}" ]; then export VD_TMO_STYLE; fi     # 老机型线和 Mini 的变量名
+    fi
     rm -rf $W/exiting $W/exit.ack     # 上一次回到 Kindle 的锁（do_exit）：解冻 / 重新开始后不再算数
     kill $(cat $W/cmd.pid 2>/dev/null) 2>/dev/null   # 上次留下的命令监听（冻结期间还活着）
     watchdog &
@@ -173,12 +254,14 @@ start_helpers() {
     sleep_watch &
     echo $! > $W/sleep.pid
     type usb_watch_start >/dev/null 2>&1 && usb_watch_start   # 插 USB 线时问要不要切到 USB 传输（usb.sh）
+    # 插着电脑时回过 Kindle 再进来：powerd 可能还以为在 USB 传输，电源键不理（#394，usb.sh usb_drive_heal）。后台查一次
+    type usb_drive_heal >/dev/null 2>&1 && { ( usb_drive_heal start ) </dev/null 3>&- & }
     cmd_listen &
     echo $! > $W/cmd.pid
     if [ "${VDMEMD:-1}" != 0 ] && [ -x "$VD/bin/vdmemd" ]; then
         _vmp=$(cat "$W/vdmemd.pid" 2>/dev/null)
         if ! { [ -n "$_vmp" ] && kill -0 "$_vmp" 2>/dev/null; }; then
-            ( cd / && exec env VDMEMD_FREEZE="${VDMEMD_FREEZE:-1}" VDMEMD_PARASITE="${VDMEMD_PARASITE:-1}" VDMEMD_EXCLUDE="${VDMEMD_EXCLUDE:-}" IDLE_FREEZE_EXCLUDE="${IDLE_FREEZE_EXCLUDE:-}" "$VD/bin/vdmemd" -w "$W" -x "$X" ) </dev/null >>$W/vdmemd.log 2>&1 &
+            ( cd / && exec env VDMEMD_PREFREE_KB="$(type vm_prefree_kb >/dev/null 2>&1 && vm_prefree_kb)" VDMEMD_FREEZE="${VDMEMD_FREEZE:-1}" VDMEMD_PARASITE="${VDMEMD_PARASITE:-1}" VDMEMD_EXCLUDE="${VDMEMD_EXCLUDE:-}" IDLE_FREEZE_EXCLUDE="${IDLE_FREEZE_EXCLUDE:-}" "$VD/bin/vdmemd" -w "$W" -x "$X" ${VDMEMD_MS:+-i "$VDMEMD_MS"} ) </dev/null >>$W/vdmemd.log 2>&1 &
             echo $! > "$W/vdmemd.pid"
         fi
     fi
@@ -207,17 +290,17 @@ perf_mark "start checks done"
 peer_edition_stop() {
     _pw=/dev/shm/veradroid-mini
     _pvd=/mnt/base-us/veradroid-mini
-    _psp=$(cat /tmp/veradroid-mini-stop.pid 2>/dev/null)
+    _psp=; [ -f /tmp/veradroid-mini-stop.pid ] && _psp=$(cat /tmp/veradroid-mini-stop.pid 2>/dev/null)
     _pi=0
     while [ -n "$_psp" ] && kill -0 "$_psp" 2>/dev/null && grep -q stop /proc/$_psp/cmdline 2>/dev/null; do
         [ $_pi -eq 0 ] && t "coexist: waiting for Mini stop.sh (pid $_psp)"
         _pi=$((_pi + 1)); [ $_pi -gt 60 ] && break
         sleep 1
     done
-    _pp=$(cat "$_pw/pid" 2>/dev/null)
+    _pp=; [ -f "$_pw/pid" ] && _pp=$(cat "$_pw/pid" 2>/dev/null)
     if { [ -n "$_pp" ] && kill -0 "$_pp" 2>/dev/null; } || [ -f "$_pw/frozen" ] || [ -d "$_pw/starting" ]; then
         t "coexist: VeraDroid Mini is active/frozen (pid ${_pp:-none}): stopping it before starting full VeraDroid"
-        splash "正在关闭 Mini 版 VeraDroid，切换到完整版…" 36 || eips 1 2 "Stopping VeraDroid Mini before starting full..." >/dev/null 2>&1
+        splash "$(vp_pick "正在关闭 Mini 版 VeraDroid，切换到完整版…" "Closing VeraDroid Mini and switching to the full version…" "VeraDroid Mini を終了して、通常版に切り替えています…")" 36 || eips 1 2 "Stopping VeraDroid Mini before starting full..." >/dev/null 2>&1
         if [ -f "$_pvd/boot/stop.sh" ]; then
             VD="$_pvd" VD_STOP_REASON="switch-to-full" sh "$_pvd/boot/stop.sh" >/dev/null 2>&1
         elif [ -n "$_pp" ]; then
@@ -272,7 +355,7 @@ if [ -n "$P" ] && kill -0 $P 2>/dev/null && ! { [ -d $W/starting ] && vd_lock_al
     if [ -n "$au_why" ]; then
         t "android (pid $P) is not usable ($au_why): stopping it completely and starting again (like the installer does)"
         vd_slog "android was not usable ($au_why): full stop + cold start"
-        splash "VeraDroid 上次运行出了问题，正在重新启动…" 36 || eips 1 2 "VeraDroid: restarting after a problem" >/dev/null 2>&1
+        splash "$(vp_pick "VeraDroid 上次运行出了问题，正在重新启动…" "VeraDroid had a problem last time. Restarting…" "前回 VeraDroid に問題が発生したため、再起動しています…")" 36 || eips 1 2 "VeraDroid: restarting after a problem" >/dev/null 2>&1
         exec >>/tmp/veradroid-stop.log 2>&1
         VD_STOP_REASON="start: android not usable ($au_why)" sh $VD/boot/stop.sh >/dev/null 2>&1
         # 系统盘挂不回来：这一轮的日志还在 /tmp，诊断包里看不到；把 stop 的日志尾巴留进 start.log（在 Kindle 盘上，GitHub #7）
@@ -292,8 +375,19 @@ if [ -n "$P" ] && kill -0 $P 2>/dev/null; then
         echo ${VD_SELF:-$$} > $W/thawing/pid
         trap 'rm -f $W/thawing/pid; rmdir $W/thawing 2>/dev/null' EXIT
         t "thaw requested"
+        # 冻结期间插了电脑、正在为 USB 传输完全停掉 Android（usb.sh usb_fz_start，按着 volumd）：不解冻，让它做完
+        if type usb_hold_active >/dev/null 2>&1 && usb_hold_active; then
+            t "thaw: android is being stopped for USB transfer (computer attached), not thawing"
+            vd_notice "已连接电脑：VeraDroid 正在为 USB 传输退出，拔线后再打开" "Computer attached: VeraDroid is closing for USB transfer, open it again after unplugging" 5
+            exit 0
+        fi
+        # 从这里起就是解冻：冻结期间的插电脑监听停掉（解冻后 volumd 停着，插线交给 usb_watch）
+        type usb_fz_stop >/dev/null 2>&1 && usb_fz_stop
         # 冻结期间积压的触摸丢掉；解冻后让容器整屏重画
         touch $X/ctl/sleep
+        # #403：命令监听（快速恢复走它）是冷启动时起的，继承了下面冷启动设的 FRAMEWORK_AFTER_SAVE（开机画面）；解冻时不能画开机画面：
+        # 它在后台用 FBInk 直接写 fb0、还会 touch ctl/sleep，画在解冻的整屏闪刷之后，显示桥只按差异局部刷新，开机画面就一直盖在 Android 上
+        FRAMEWORK_AFTER_SAVE=
         framework_stop
         # Kindle OS 自动旋转（如 Scribe 2024）可能把 fb0/rotate 翻到 2：解冻回 Android 前归零，防止显示与触摸 180° 倒置
         if type fb_rot_fix >/dev/null 2>&1; then fb_rot_fix "thaw"
@@ -305,7 +399,7 @@ if [ -n "$P" ] && kill -0 $P 2>/dev/null; then
         type kvocab_sync >/dev/null 2>&1 && { kvocab_sync </dev/null >/dev/null 2>&1 & }   # 在 Kindle 里刚查过的词
         # 显示桥 / 触摸前端每次开机最多自动重启 3 次（watchdog.sh）：开着几天的 Android 用完了次数，屏幕就永远停住。解冻时重新计数，
         # 显示桥没了马上拉起来（不等看门狗的下一轮）
-        rm -f $W/epd.restarts $W/input.restarts
+        rm -f $W/epd.restarts $W/input.restarts $W/bt.restarts $W/vdmemd.restarts $W/vdkaf.restarts
         [ -x "$VD/bin/veradroid-epd" ] && ! alive $W/epd.pid && { t "thaw: display bridge was gone, starting it"; display_start; }
         perf_mark "thaw: android thawed"
         type lock_reset_check >/dev/null 2>&1 && { lock_reset_check; lock_request; }
@@ -337,6 +431,7 @@ if [ -n "$P" ] && kill -0 $P 2>/dev/null; then
         ( sleep 3; tz_sync_live; time_format_apply ) </dev/null >>$LOG 2>&1 &
         type net_heal_kick >/dev/null 2>&1 && net_heal_kick thaw   # 冻着的时候 Kindle 的网络可能变了（network.sh）
         t "thawed"
+        tm_up2ms "$VD_T0"; tm_log thaw "$TM_MS" "${VD_THK:-normal} app=$(cat $W/appprof.pkg 2>/dev/null)"   # 点入口 -> 恢复完（timing.log，S9）
         # 插电空闲自动息屏（sleep_charge_idle_tick）的计时从这里重新算：以前只在屏保唤醒时写，从 Kindle 回来（在 Kindle 里看书超过
         # 空闲时长）20 秒内就被模拟电源键息屏（2026-12-07 审计）
         date +%s > "$W/wake.t" 2>/dev/null || true
@@ -346,7 +441,7 @@ if [ -n "$P" ] && kill -0 $P 2>/dev/null; then
     # 用户怎么点“启动”都没反应（kt6-517104 模拟器复现）。这种状态下整个重来：先完整停掉，再往下走冷启动。
     if [ ! -f $W/frozen ] && ! framework_paused && [ ! -d $W/starting ] && [ ! -d $W/thawing ]; then
         t "android (pid $P) is running but the kindle ui is in front: inconsistent state, restarting cleanly"
-        splash "VeraDroid 上次没有退出干净，正在重新启动…" 36 || eips 1 2 "VeraDroid: restarting cleanly" >/dev/null 2>&1
+        splash "$(vp_pick "VeraDroid 上次没有退出干净，正在重新启动…" "VeraDroid did not close properly last time. Restarting…" "前回 VeraDroid が正しく終了しなかったため、再起動しています…")" 36 || eips 1 2 "VeraDroid: restarting cleanly" >/dev/null 2>&1
         exec >>/tmp/veradroid-stop.log 2>&1          # 自己开着系统盘上的日志的话，stop.sh 卸不掉系统盘
         sh $VD/boot/stop.sh >/dev/null 2>&1
         storage_mount; log_reopen
@@ -383,14 +478,33 @@ if [ -f /mnt/base-us/veradroid/state/install.incomplete ] && [ -z "$VD_RECOVERED
 fi
 # 离线更新文件夹（localupdate.sh，docs/host-settings.md）：veradroid/update/ 里放了比现在新的安装包就先校验、安装，
 # 装好后用新版本的脚本接着启动。只看文件名的检查很快；没有包时什么都不做。装过一次（成功或失败）的包会被删掉 / 改名，不会每次重试。
-if [ -z "$VD_LOCALUPD" ] && ls "$VD"/update/veradroid-*-*.tar.gz "$VD"/update/VeraDroid-Offline*.zip >/dev/null 2>&1; then
+# 逐个看在不在：以前用 ls 甲* 乙*，两种只放了一种时 ls 返回失败，整段跳过——放进来的离线包从来没被装过（#752）
+lu_have=; for lu_f in "$VD"/update/veradroid-*-*.tar.gz "$VD"/update/VeraDroid-Offline*.zip; do [ -f "$lu_f" ] && { lu_have=1; break; }; done
+if [ -z "$VD_LOCALUPD" ] && [ -n "$lu_have" ]; then
     export VD_LOCALUPD=1
     exec >>/tmp/veradroid-stop.log 2>&1
+    rm -f "$VD/update/result.txt"      # 下面只认这一次的结果
+    # 校验要一两分钟，localupdate.sh 用的 eips 写不出中文：先用能显示的方式说一声（0 = 画完就继续，不停留）
+    VN_TAG="LOCAL UPDATE CHECK"
+    vd_notice "正在检查并安装离线更新，可能要十几分钟，装好会自动启动
+
+请不要按电源键" "Checking and installing the offline update. This can take 10 minutes or more; VeraDroid starts when it is done. Do not press the power button" 0 "オフライン更新を確認してインストールしています。10分以上かかることがあります。終わると自動で起動します。電源ボタンは押さないでください"
+    VN_TAG=
     if cp "$VD/boot/lib/localupdate.sh" $W/localupdate.sh 2>/dev/null && ( cd / && sh $W/localupdate.sh install ) </dev/null; then
         t "local update installed, restarting with the new version"
         exec sh "$VD/boot/veradroid.sh" "$@"
     fi
     storage_mount; log_reopen
+    # 没装上就在屏幕上说一声再接着启动。以前只把包改名、写进 result.txt：读者想装回旧版本，点了启动“没有更新直接进系统”，不知道为什么（#752）
+    case "$(sed -n 's/^result=//p' "$VD/update/result.txt" 2>/dev/null)" in rejected|failed)
+        lu_why=$(sed -n 's/^reason=//p' "$VD/update/result.txt" | head -n 1)
+        case "$lu_why" in *不会降级*) lu_en='it is not newer than the installed version' ;; *机型*) lu_en='it is for another Kindle model' ;; *) lu_en='the file is damaged or incomplete' ;; esac
+        VN_TAG="LOCAL UPDATE NOT INSTALLED"
+        vd_notice "离线更新没有安装：$lu_why
+
+接着启动现在的版本" "Offline update not installed: $lu_en. Starting the current version" 5 "オフライン更新はインストールされませんでした（update/result.txt）。今のバージョンで起動します"
+        VN_TAG= ;;
+    esac
 fi
 if ! mkdir $W/starting 2>/dev/null; then
     op=$(cat $W/starting/pid 2>/dev/null)
@@ -398,42 +512,92 @@ if ! mkdir $W/starting 2>/dev/null; then
     t "stale start lock (pid ${op:-?}), taking over"
 fi
 echo $$ > $W/starting/pid
-trap 'rm -f $W/starting/pid; rmdir $W/starting 2>/dev/null' EXIT
+# 重启 Android 途中（do_restart 带 VD_RESTART=1）Kindle 界面一直暂停着：下面的 --stale 这次不恢复它。从这里到重新接管它
+#（framework_stop）之前，任何一步失败退出（系统盘挂不上、找不到系统文件、镜像不匹配……）都要把它放回来，
+# 不然屏幕停在提示上、Kindle 没法用。以前靠 --stale 顺手恢复，失败时人已经在 Kindle 界面里。
+_vd_rs=; [ "${VD_RESTART:-0}" = 1 ] && _vd_rs=1
+vd_rs_bail() {
+    [ -n "$_vd_rs" ] || return 0
+    _vd_rs=
+    t "restart: the start stopped before the kindle ui was taken over again: restoring the kindle ui"
+    ( cd / && setsid sh "$VD/boot/stop.sh" </dev/null >/dev/null 2>&1 & )
+}
+trap 'rm -f $W/starting/pid; rmdir $W/starting 2>/dev/null; vd_rs_bail' EXIT
 # 上一次的 stop.sh 还没跑完：等它（最多 120 秒），否则它之后的清理会拆掉这一轮刚建好的东西
 sp=$(cat /tmp/veradroid-stop.pid 2>/dev/null); i=0
 while [ -n "$sp" ] && [ "$sp" != "$$" ] && [ "$sp" != "$PPID" ] && kill -0 "$sp" 2>/dev/null && grep -q stop /proc/$sp/cmdline 2>/dev/null; do
-    [ $i -eq 0 ] && { t "waiting for the previous stop.sh (pid $sp)"; splash "VeraDroid 正在退出上一次运行，退出完会自动启动…" 36 || eips 1 2 "VeraDroid: finishing the previous run, will start right after" >/dev/null 2>&1; }
+    [ $i -eq 0 ] && { t "waiting for the previous stop.sh (pid $sp)"; splash "$(vp_pick "VeraDroid 正在退出上一次运行，退出完会自动启动…" "VeraDroid is still closing from last time and will start right after…" "前回の VeraDroid を終了しています。終わると自動で起動します…")" 36 || eips 1 2 "VeraDroid: finishing the previous run, will start right after" >/dev/null 2>&1; }
     # 等的时候不能开着系统盘上的日志：那个 stop.sh 正要卸载系统盘，我们开着它就卸不掉（自检会报 loop-still-attached，kt6-517104 模拟器实测）
     [ $i -eq 0 ] && exec >>/tmp/veradroid-stop.log 2>&1
     i=$((i+1)); [ $i -gt 120 ] && { t "previous stop.sh still running after 120 s: killing it"; kill -9 "$sp" 2>/dev/null; rm -f /tmp/veradroid-stop.pid; break; }
     sleep 1
 done
 [ $i -gt 0 ] && { ws=$i; storage_mount; log_reopen; t "previous stop.sh finished after ${ws}s, starting"; }   # storage_mount 自己也用 i
-sh $VD/boot/stop.sh --stale >/dev/null 2>&1
+perf_mark "cold: start lock / previous stop"
+# 上一次退出得干干净净（stale_clean，container.sh）：就在这个进程里判断、用掉 stop.clean，不再起一个 sh 把 stop.sh 和它的 9 个库
+# 读一遍（PW5 / 老机型上 0.5–1 秒，每次冷启动都有）。不干净时照旧 stop.sh --stale
+if type stale_clean >/dev/null 2>&1 && stale_clean; then rm -f $W/stop.clean; t "stop --stale: nothing left from the previous run (checked in place)"
+else sh $VD/boot/stop.sh --stale >/dev/null 2>&1; fi
+unset VD_RESTART      # 只给上面这一次 --stale 用（do_restart）：之后起的看门狗 / 命令监听不能带着它（它们以后调的 stop.sh 要照常恢复 Kindle 界面）
+perf_mark "cold: stop --stale"
 rm -f $SYS/settings.app $W/appprof.pkg      # 上次运行时某个应用的显示参数：冷启动从桌面开始
-storage_mount || { vd_notice "VeraDroid：系统盘还被上次运行占用，没能启动。请长按电源键重启 Kindle 后再试" "VeraDroid: the system image is still in use by the last run. Restart the Kindle (hold power), then try again"; exit 1; }
-settings_load
+storage_mount || {
+    case "$SM_ERR" in
+    short)  if [ "${SM_NEED:-0}" -gt 0 ]; then vd_notice "VeraDroid：系统盘文件缺了一截，修复还差 $SM_NEED MB 空间。请先在 Kindle 上删掉一些文件，再打开 VeraDroid" "VeraDroid: the system disk file is incomplete and repairing it needs $SM_NEED MB more free space. Delete some files on the Kindle, then open VeraDroid again" "" "VeraDroid：システムディスクのファイルが一部欠けています。修復には空き容量があと $SM_NEED MB 必要です。Kindle のファイルを減らしてから、もう一度開いてください"
+            else vd_notice "VeraDroid：系统盘文件缺了一截，这次没修好。请重启 Kindle 后再试一次" "VeraDroid: the system disk file is incomplete and could not be repaired this time. Restart the Kindle, then try again"; fi ;;
+    resize) vd_notice "VeraDroid：正在调整存储空间，还没完成。请过几分钟再打开" "VeraDroid: the storage size is still being changed. Please open it again in a few minutes" ;;
+    mount)  vd_notice "VeraDroid：系统盘打不开，没能启动。请重启 Kindle 后再试；还是不行的话，请把日志发给我们" "VeraDroid: the system disk could not be opened. Restart the Kindle and try again; if it still fails, please send us the log" ;;
+    *)      vd_notice "VeraDroid：系统盘还被上次运行占用，没能启动。请长按电源键重启 Kindle 后再试" "VeraDroid: the system image is still in use by the last run. Restart the Kindle (hold power), then try again" ;;
+    esac
+    exit 1
+}
+perf_mark "cold: storage_mount"
+# 第一次启动（或换了内核 / 内存）：不到 20 秒测一下这台机器，定档位（lib/tier.sh）；下面的 settings_load 就按新档位补默认值
+type tier_bench_maybe >/dev/null 2>&1 && tier_bench_maybe
+perf_mark "cold: tier_bench_maybe"
+# 开头已经读过一次设置：系统盘那时就挂着、读过的文件（含测速档位 state/tier.bench）都没变就不再读一遍（settings_load 要起十几个进程）
+[ -n "$_vd_slsig" ] && [ "$(settings_sig)" = "$_vd_slsig" ] || settings_load
+perf_mark "cold: settings_load"
 [ -d $R ] && [ -e $R/init -o -f $R/.demo ] || { t "no system image at $R"; vd_notice "VeraDroid：找不到系统文件，请重新运行安装脚本" "VeraDroid: system files missing, run the installer again"; exit 1; }
 imgclass_check || { vd_notice "VeraDroid：系统镜像和这台 Kindle 的硬件不匹配，请重新安装" "VeraDroid: the system image does not match this Kindle, reinstall"; exit 1; }
+perf_mark "cold: imgclass_check"
 # Parallel cold-boot overlap: load kernel modules concurrently with Kindle framework_stop
 ( kmod_load ) &
 _kmod_pid=$!
 FRAMEWORK_AFTER_SAVE='splash_bg 正在准备 3'
 framework_stop || { wait "$_kmod_pid" 2>/dev/null || true; t "cannot pause kindle ui"; vd_notice "VeraDroid：没能暂停 Kindle 界面，没有启动" "VeraDroid: could not pause the Kindle UI, not started"; exit 1; }
+perf_mark "cold: framework_stop"
+FRAMEWORK_AFTER_SAVE=      # 只给这一次冷启动用：之后起的命令监听 / 看门狗不要继承它（#403）
+_vd_rs=                   # Kindle 界面已经重新接管：之后的失败照旧由各处自己处理
+unset VD_SCREEN_INSTALLER   # 安装器给的“屏上是安装进度页”只管上面这一次存画面
 wait "$_kmod_pid" 2>/dev/null || true
-[ -f $W/splash.pid ] || splash_update 12     # Kindle 界面本来就停着（重启 Android）：没有后台画面，这里画
+perf_mark "cold: kmod_load (waited)"
+# Kindle 界面本来就停着（重启 Android、横竖互换、更新后安装器直接启动）：framework_stop 走“已经暂停”那条路，不调 FRAMEWORK_AFTER_SAVE。
+# 以前这里只补一格进度：屏幕上还是显示桥退出后留下的画面（多半是 Kindle 主页），上面叠一格进度，直到 Android 画出第一帧，
+# 看起来像“重启途中回到了 Kindle 主页约 10 秒”。现在和正常冷启动一样整屏画开机画面（后台画，splash.pid 照常登记）。
+[ -f $W/splash.pid ] || splash_bg 正在准备 3
 [ -x "$FBINK" ] || { t "no fbink; continuing with framebuffer/eips fallback"; FBINK=; }
 display_prepare
+perf_mark "cold: display_prepare"
 touch $X/ctl/sleep       # 开机画面期间，显示桥不画 Android 的帧（开机完成后 splash_end 放开）
-rm -f $W/epd.restarts $W/input.restarts   # watchdog.sh helpers_supervise：每次开机各最多重启 3 次
+rm -f $W/epd.restarts $W/input.restarts $W/bt.restarts $W/vdmemd.restarts $W/vdkaf.restarts   # watchdog.sh：这些“最多重启 N 次”的计数按每次开机算。
+# $W 是内存盘，Kindle 不重启它就一直在：以前 bt / vdmemd / vdkaf 这三个只增不清，累计用完上限以后再也不会被拉起（#568 的 vdkaf 就是这样）
 display_start
+perf_mark "cold: display_start"
 settings_publish
+perf_mark "cold: settings_publish"
 type appprof_publish >/dev/null 2>&1 && appprof_publish   # 每个应用的显示设置：合并表给桌面看（/dev/kfb/appprof）
+perf_mark "cold: appprof_publish"
 # 上次运行留在系统设置里的强制显示密度（多看在前台时换的，appprof.sh）：容器起来之前抹掉，开机一律是默认密度
 type appprof_density_boot >/dev/null 2>&1 && appprof_density_boot
+perf_mark "cold: appprof_density_boot"
 touch_setup
+perf_mark "cold: touch_setup"
 # 找不到触摸屏就不要继续：Android 起来也操作不了，而 Kindle 界面已经停了。恢复 Kindle 界面后退出。
+INPUT_DEFER_WAIT=1   # 触摸前端先起着，等它建好虚拟设备放到容器启动前（input.sh input_touch_wait）
 input_start || { t "no usable touch screen: stopping"; exec >>/tmp/veradroid-stop.log 2>&1; sh $VD/boot/stop.sh >/dev/null 2>&1; vd_notice "VeraDroid：找不到触摸屏，没有启动" "VeraDroid: no usable touch screen, not started"; exit 1; }
+INPUT_DEFER_WAIT=
+perf_mark "cold: input_start"
 echo "androidboot.hardware=kindle androidboot.zygote=zygote32" > $W/cmdline
 # 没有 net 命名空间：系统和 Kindle 共用网络，让 netd / 以太网服务进 hostnet 模式（只读、不改 Kindle 的网络）
 hostns && echo "androidboot.hardware=kindle androidboot.zygote=zygote32 androidboot.vdhostnet=1" > $W/cmdline
@@ -507,21 +671,39 @@ weread_cache_guard() {
     return 0
 }
 tz_prepare
+perf_mark "cold: tz_prepare"
 type oomcap_prepare >/dev/null 2>&1 && oomcap_prepare
+perf_mark "cold: oomcap_prepare"
 zram_on
+perf_mark "cold: zram_on"
 slim_apply
+perf_mark "cold: slim_apply"
 su_hide
+perf_mark "cold: su_hide"
 props_apply
+perf_mark "cold: props_apply"
 readahead_on
+perf_mark "cold: readahead_on"
 loopdio_on
+perf_mark "cold: loopdio_on"
 type cpu_gov_tune >/dev/null 2>&1 && cpu_gov_tune
+perf_mark "cold: cpu_gov_tune"
 weread_cache_guard
+perf_mark "cold: weread_cache_guard"
 net_setup
+perf_mark "cold: net_setup"
 netd_hostnet_fix   # chroot：换上不会在 wlan0 断开时卡死的 netd（network.sh）
+perf_mark "cold: netd_hostnet_fix"
 boot_mark_setup
+perf_mark "cold: boot_mark_setup"
 type boot_heal_pre >/dev/null 2>&1 && boot_heal_pre   # 上一轮开机卡住：只清包管理缓存（bootwatch.sh）
+perf_mark "cold: boot_heal_pre"
 type media_prepare >/dev/null 2>&1 && media_prepare   # 用户在存储页点过“书和媒体放在 Kindle 空间”的开关：容器起来之前（Android 没在运行）搬文件，先拷贝核对、再删原件（media.sh）
+perf_mark "cold: media_prepare"
+[ -n "$INPUT_WAIT_PENDING" ] && input_touch_wait   # 容器要用 KFB_TOUCH / KFB_KEYS_VIRT
+perf_mark "cold: input_touch_wait"
 container_start || { exec >>/tmp/veradroid-stop.log 2>&1; sh $VD/boot/stop.sh >/dev/null 2>&1; vd_notice "VeraDroid：系统没能启动（容器起不来），已回到 Kindle" "VeraDroid: Android could not be started, back to Kindle"; exit 1; }
+perf_mark "cold: container_start"
 bat_baseline       # 电量统计起点（energy.sh）
 net_start
 type vd_run_user_hook >/dev/null 2>&1 && ( vd_run_user_hook on-boot.sh ) </dev/null >/dev/null 2>&1 3>&- &

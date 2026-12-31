@@ -51,18 +51,25 @@ for h in pw6 k49 legacy; do
         [ "$(cat "$KSM_SYS/run")" = "0" ] || exit 11
         [ "$(cat "$W/ksm.state")" = "1" ] || exit 12
 
-        # KSM=auto enables KSM on lowmem RAM
+        # KSM=auto 在低内存机型上也保持关（perf/ksm-eval：老机型实测省 ~4 MB，ksmd 每醒着一小时 50–120 s CPU）
         lowmem_ram() { return 0; }
-        rm -f "$W/ksm.state"
+        rm -f "$W/ksm.state"; echo 1 > "$KSM_SYS/run"
         KSM=auto ksm_on
-        [ "$(cat "$KSM_SYS/run")" = "1" ] || exit 13
+        [ "$(cat "$KSM_SYS/run")" = "0" ] || exit 13
+        [ "$(cat "$W/ksm.state")" = "1" ] || exit 41
+        # 没写 KSM（老用户 settings.conf 里没有这一行）同 auto
+        echo 1 > "$KSM_SYS/run"; ( unset KSM; ksm_on ); [ "$(cat "$KSM_SYS/run")" = "0" ] || exit 42
+        # ksm_restore 还原进来前的状态
+        ksm_restore; [ "$(cat "$KSM_SYS/run")" = "1" ] || exit 43; [ ! -f "$W/ksm.state" ] || exit 44
 
         # Explicit KSM=off overrides lowmem RAM; KSM=on overrides high RAM
+        KSM=on ksm_on; [ "$(cat "$KSM_SYS/run")" = "1" ] || exit 45
         KSM=off ksm_on
         [ "$(cat "$KSM_SYS/run")" = "0" ] || exit 14
         lowmem_ram() { return 1; }
         KSM=on ksm_on
         [ "$(cat "$KSM_SYS/run")" = "1" ] || exit 15
+        [ "$(cat "$KSM_SYS/sleep_millisecs")" = "500" ] || exit 46
 
         # settings_apply accepts KSM=on/off/auto/default
         printf "KSM=off\n" > "$X/ctl/settings.new"

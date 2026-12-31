@@ -10,7 +10,7 @@ fail=0; F() { echo "FAIL: $*"; fail=1; }
 for l in pw6 k49 legacy; do
     n=host/$l/boot/lib/network.sh; s=host/$l/boot/stop.sh
     sh -n $n && sh -n $s || { F "$l syntax"; continue; }
-    awk '/^net_heal_kick\(\)/,/^}/' $n > $T/kick.sh
+    { grep -E '^(fis|rd)\(\) \{' $n; awk '/^net_heal_kick\(\)/,/^}/' $n; } > $T/kick.sh   # 带上库文件开头读小文件的两个辅助函数
     grep -q 'mkdir $W/netheal.lock' $T/kick.sh || F "$l: net_heal_kick has no mkdir lock (#6)"
     grep -q 'kill -STOP "$p"' $s && grep -q 'p=$(cat $W/netheal.lock/pid 2>/dev/null)' $s || F "$l: stop.sh does not stop the net check tree (#5)"
     grep -q 'for c3 in $(pgrep -P "$cc"' $s || F "$l: stop.sh does not reach the net check's grandchildren (#5)"

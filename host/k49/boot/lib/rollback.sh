@@ -65,12 +65,13 @@ vd_rollback_run() {
     vrb_from=$(cat "$VD/version" 2>/dev/null); vrb_to=$(cat "$SYS/host.bak.$vrb_s/version" 2>/dev/null)
     vrb_au=$(cat "$VD/autoupdate" 2>/dev/null)
     t "rollback: $vrb_from -> $vrb_to ($vrb_s)"
+    # splash 的第二个参数是字号（像素），不是秒数：以前这里写 5，“正在回到上一版”的字只有 5 像素，屏幕看着是全白（走查 12-24）
     if [ -f /mnt/base-us/veradroid/state/rollback.auto ]; then
         rm -f /mnt/base-us/veradroid/state/rollback.auto
         echo "[$(date '+%F %T')] auto rollback: $vrb_from did not boot twice in a row" >> /mnt/base-us/veradroid/logs/install-detail.log 2>/dev/null
-        type splash >/dev/null 2>&1 && splash "新版 $vrb_from 两次都没能开机，正在自动回到上一版 $vrb_to …" 5
+        type splash >/dev/null 2>&1 && splash "$(vp_pick "新版 $vrb_from 两次都没能开机，正在自动回到上一版 $vrb_to …" "Version $vrb_from failed to start twice. Going back to $vrb_to …" "$vrb_from が 2 回続けて起動できなかったため、前のバージョン $vrb_to に戻しています…")" 36
     else
-    type splash >/dev/null 2>&1 && splash "正在回到上一版 $vrb_to …" 5
+    type splash >/dev/null 2>&1 && splash "$(vp_pick "正在回到上一版 $vrb_to …" "Going back to version $vrb_to …" "前のバージョン $vrb_to に戻しています…")" 36
     fi
     # 程序目录：新版挪成 host.failed（reclaim 会清），上一版挪回来；中途失败就把新版放回去
     if ! vd_prog_move "$VD" "$SYS/host.failed.$vrb_s"; then

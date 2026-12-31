@@ -17,6 +17,19 @@ ensure_installd_dirs() {
 trust_unlock() {
     adb_sh_t 15 'service call trust 5' >/dev/null 2>&1
 }
+# 512 MB 机型（lowmem_ram）上桌面的 speed 编译什么时候不能开始：别的应用（微信读书等）在前台，或者 HOME_AOT_IDLE_S（默认 60）秒内
+# 摸过屏。为什么（#389 imx41 0.9.141 诊断 G000WL、#391 #384）：每次升级换了桌面，开机 90 秒后就编它（imx41 上 107–142 秒，
+# dex2oat 吃掉上百 MB），正好是用户刚点开微信读书的时候；微信读书被挤进 zram、回读系统盘，主线程十几秒跑不完 ->
+# ANR -> 弹回桌面（该诊断最后一次开机的 3 次 ANR 全落在 23:47–23:49 这 117 秒编译里，12-14 / 12-15 / 12-16 升级后各一批）。
+# 等到桌面在前台、没人碰时再编（单独编 19 秒）；等 3 小时还没等到就留到下次开机。输出的是在等什么（写日志用）。
+home_aot_busy() {
+    lowmem_ram 2>/dev/null || return 1
+    hab_fg=$(compile_fg 2>/dev/null)
+    case "$hab_fg" in ''|com.veradroid.home|com.veradroid.ime|android) ;; *) echo "$hab_fg in front"; return 0 ;; esac
+    hab_i=$(compile_idle_s 2>/dev/null); case "$hab_i" in ''|*[!0-9]*) hab_i=999999 ;; esac
+    [ "$hab_i" -lt "${HOME_AOT_IDLE_S:-60}" ] && { echo "device in use"; return 0; }
+    return 1
+}
 # 桌面（VeraHome）和输入法（VeraIME）是镜像里的系统应用，开机 dexopt 只给它们 verify-profile（解释执行 + JIT）：
 # 方块主页第一次画 1.5–2.2 s（Voyage 模拟器）。编成 speed 以后同一台 0.9–1.05 s，之后两次重搭 1.3–1.8 s -> 0.8–0.9 s、0.6–0.7 -> 0.35 s。
 # 编一次约 10 秒（Voyage 模拟器 dex2oat，odex 3 MB），换了镜像（升级）以后开机 dexopt 会把它打回 verify-profile，所以每次开机看一眼
@@ -57,20 +70,35 @@ home_aot() {
         # 撞在一起、换页时，编桌面用了 1205 秒，单独编 9 秒；0.98 门禁 PW6 第一次开机两边也叠在一起）。只是排着队等前台应用的
         # 工作进程不算忙（以前等 compile.pid，会被它挡满 30 分钟）。最多等 30 分钟，冻结 / 屏保时不编。编的时候写 $W/aot.pid，
         # 预编译的工作进程看到就先不开始下一个。
-        hw=0
-        while pidof dex2oat >/dev/null 2>&1 || [ "$(sed -n 's/^state=//p' $X/ctl/compile.status 2>/dev/null)" = running ] || [ -f $W/frozen ] || [ -f $W/saver_frozen ] || [ -f $W/idlefz ]; do
-            hw=$((hw + 1)); [ $hw -gt 180 ] && { t "aot: ${ap#*:} skipped (compiler busy for 30 min)"; return 0; }
-            sleep 10
+        hy=0
+        while :; do
+            hw=0; hb=0; hbw=
+            while :; do
+                if pidof dex2oat >/dev/null 2>&1 || [ "$(sed -n 's/^state=//p' $X/ctl/compile.status 2>/dev/null)" = running ] || [ -f $W/frozen ] || [ -f $W/saver_frozen ] || [ -f $W/idlefz ] || compile_held 2>/dev/null; then
+                    hw=$((hw + 1)); [ $hw -gt 180 ] && { t "aot: ${ap#*:} skipped (compiler busy for 30 min)"; return 0; }
+                elif hbw=$(home_aot_busy); then
+                    [ $hb = 0 ] && t "aot: ${ap#*:} waits: $hbw"
+                    hb=$((hb + 1)); [ $hb -gt "${HOME_AOT_WAIT_N:-1080}" ] && { t "aot: ${ap#*:} postponed to the next start ($hbw for 3 h)"; return 0; }
+                else
+                    break
+                fi
+                sleep 10
+            done
+            read -r ah _ < /proc/self/stat; echo "$ah" > $W/aot.pid
+            rm -f $W/aot.abort; a0=$(cut -d' ' -f1 /proc/uptime)
+            adb_sh "cmd package compile -m speed -f ${ap#*:}" > $W/aot.out 2>&1 &
+            ac=$!
+            # 和应用的预编译一样：dex2oat 调成 nice 19 + IO 空闲、内存危险时停掉（compile.sh）
+            type compile_babysit >/dev/null 2>&1 && compile_babysit $ac   # 不带包名：桌面本来就在前台，带了会被当成“到了前台”停掉
+            wait $ac; rm -f $W/aot.pid
+            if [ -f $W/aot.abort ]; then      # 给安装让路停掉的（compile_preempt）：等安装完再编，最多让 5 次
+                rm -f $W/aot.abort; hy=$((hy + 1)); t "aot: ${ap#*:} stopped so an install can run ($hy)"
+                [ $hy -lt 5 ] && { sleep 5; continue; }
+            fi
+            r=$(tr -d '\r' < $W/aot.out | tail -1)
+            t "aot: ${ap#*:} ${f:-?} -> speed: $r ($(awk -v a=$a0 -v b=$(cut -d' ' -f1 /proc/uptime) 'BEGIN{printf "%.0f", b-a}') s)"
+            break
         done
-        read -r ah _ < /proc/self/stat; echo "$ah" > $W/aot.pid
-        a0=$(cut -d' ' -f1 /proc/uptime)
-        adb_sh "cmd package compile -m speed -f ${ap#*:}" > $W/aot.out 2>&1 &
-        ac=$!
-        # 和应用的预编译一样：dex2oat 调成 nice 19 + IO 空闲、内存危险时停掉（compile.sh）
-        type compile_babysit >/dev/null 2>&1 && compile_babysit $ac   # 不带包名：桌面本来就在前台，带了会被当成“到了前台”停掉
-        wait $ac; rm -f $W/aot.pid
-        r=$(tr -d '\r' < $W/aot.out | tail -1)
-        t "aot: ${ap#*:} ${f:-?} -> speed: $r ($(awk -v a=$a0 -v b=$(cut -d' ' -f1 /proc/uptime) 'BEGIN{printf "%.0f", b-a}') s)"
     done
 }
 # 允许“未知来源”（Settings.Secure.install_non_market_apps = 1）。系统里没有“设置”应用，这个开关用户打不开；关着时 Android 里
@@ -90,6 +118,29 @@ adb_sh() {
     ( vd_art_stack
       $pref /system/bin/sh -c "export PATH=/system/bin:/system/xbin ANDROID_DATA=/data ANDROID_ROOT=/system; $*" )
 }
+# 多条 settings / pm 一次做完（标准输入一行一条，写法见 tools/vdbatch/VdBatch.java）。以前每条都单独起一次 Java，慢机器上一条 2–3 秒：
+# 真机日志里第一次启动光这些就 50–70 秒，正好压在桌面刚出来的时候。settings get 的结果按顺序一行一个写到标准输出。
+# 没有这个程序 / 没跑完（看不到最后的 vdbatch: done）就按老办法逐条做一遍，结果一样只是慢。
+ab_batch() {
+    abb_in=$(cat); abb_j=$SYS/data/local/tmp/vdbatch.jar; abb_o=
+    if [ -f "$VD/bin/vdbatch.jar" ]; then
+        mkdir -p "$SYS/data/local/tmp" 2>/dev/null
+        cmp -s "$VD/bin/vdbatch.jar" "$abb_j" 2>/dev/null || cp -f "$VD/bin/vdbatch.jar" "$abb_j" 2>/dev/null
+        chmod 644 "$abb_j" 2>/dev/null
+        abb_o=$(printf '%s\n' "$abb_in" | adb_sh 'CLASSPATH=/system/framework/settings.jar:/system/framework/pm.jar:/data/local/tmp/vdbatch.jar exec app_process /system/bin VdBatch' 2>/dev/null | tr -d '\r')
+        case "$abb_o" in *"vdbatch: done "*)
+            printf '%s\n' "$abb_o" | grep -v '^vdbatch: done '
+            t "batch: $(printf '%s\n' "$abb_o" | sed -n 's/^vdbatch: done \([0-9]*\) \([0-9]*\) \([0-9]*\)$/\1 done, \2 not applicable, \3 ms/p')" >&2   # t 写标准输出，这里标准输出是 get 的结果
+            return 0 ;;
+        esac
+        t "batch: did not finish, running the commands one by one" >&2
+    fi
+    adb_sh "$(printf '%s\n' "$abb_in" | awk '
+        $1 == "settings" && $2 == "get" { print $0 " 2>/dev/null"; next }
+        $1 == "settings" || $1 == "pm"  { print $0 " >/dev/null 2>&1"; next }
+        $1 == "default" { n = split($5, o, ","); c = ""; for (i = 1; i <= n; i++) c = c "|" o[i]
+            print "v=$(settings get " $2 " " $3 " 2>/dev/null); case \"$v\" in \"\"|null" c ") settings put " $2 " " $3 " " $4 " >/dev/null 2>&1 ;; esac" }')" </dev/null
+}
 # 带时限的 adb_sh：adb_sh_t <秒> 命令（新机型 pw6 / k49 的 afterboot.sh 里有同名函数；老机型线一直没有，webadmin.sh 的无线调试
 # 全部走它，调用时是 "adb_sh_t: not found"：wa_adb_on 永远为假，无线调试开不起来）。到时限就放手，调用者的循环接着往下。
 adb_sh_t() {
@@ -104,7 +155,8 @@ adb_sh_t() {
 pkg_installed() { grep -q "^$1 " $SYS/data/system/packages.list 2>/dev/null; }
 
 # ---- apps 文件夹里装不上的 APK（用户诊断：一个下载不完整的 APK 每次开机都重试，用户一直不知道为什么）----
-apk_size() { wc -c < "$1" 2>/dev/null | tr -d ' '; }
+# 直接问文件系统要大小：Kindle 的 busybox wc -c 会把整个文件读一遍（微信读书安装包 130 MB，开机时要问好几次）
+apk_size() { stat -c %s "$1" 2>/dev/null || wc -c < "$1" 2>/dev/null | tr -d ' '; }
 # 安装前的检查：返回 0 并打印原因 = 这个文件肯定装不上
 apk_precheck() {
     sz=$(apk_size "$1")
@@ -174,6 +226,12 @@ apk_tries_inc() {
 }
 apk_tries_clear() { k=$(apk_tries_key "$1"); [ -f $SYS/apk-tries ] && { grep -v "^$k " $SYS/apk-tries > $SYS/apk-tries.tmp; mv -f $SYS/apk-tries.tmp $SYS/apk-tries; }; }
 # 装不上：改名成 <文件名>.failed（不再每次开机重试），旁边写一个说明，Android 里弹通知（VeraHome 的 HostService 读 ctl/notice.*）
+# 安装包本身完整，却报“没有签名 / 签名损坏”：刚开机、刚解冻时偶尔会这样，重启后同一个文件能装上。这种不算这个文件不行，留着下次开机再试
+apk_flaky() { # $1 = pm 输出  $2 = apk
+    case "$1" in *INSTALL_PARSE_FAILED_NO_CERTIFICATES*|*INSTALL_PARSE_FAILED_CERTIFICATE_ENCODING*) ;; *) return 1 ;; esac
+    [ -f "$2" ] || return 1
+    tail -c 65558 "$2" 2>/dev/null | od -An -tx1 -v | tr -d ' \n' 2>/dev/null | grep -q 504b0506
+}
 apk_failed() { # $1 = apk  $2 = 原因（中文）  $3 = pm 原始输出（可空）
     nm=$(basename "$1")
     apk_tries_clear "$1"
@@ -299,6 +357,7 @@ after_boot() {
         # Android was restarted while we waited: the new start has its own after_boot.
         [ -z "$P0" ] || [ "$P" = "$P0" ] || return 0
         # Do not run settings before boot_completed: every adb_sh is an nsenter+Android shell.
+        [ -f "$X/ctl/booted" ] && break     # 开机完成标记（bootwatch.sh boot_mark_setup）：看文件，不起进程
         [ "$(adb_sh 'getprop sys.boot_completed' 2>/dev/null | tr -d '\r\n')" = 1 ] && break
         # 内核没有 seccomp（3.0 / 4.1 的 Kindle 都没开）：mediacodec / mediaextractor 一进 minijail 就 abort，init 每几秒重启一次。
         # 开机期间就要停：Oasis 3 模拟器上这两个循环吃满两个核，system_server 15 分钟都没开完机。它们在这些机器上本来就用不了。
@@ -315,6 +374,7 @@ after_boot() {
         sleep $w
     done
     t "after_boot: boot completed"
+    tm_up2ms "$VD_T0"; tm_log boot "$TM_MS" "cold start -> boot_completed"   # 冷启动（timing.log，S9；查询间隔 3–10 秒，精度到秒级）
     type kvocab_sync >/dev/null 2>&1 && { kvocab_sync & }
     # 电源键进不了屏保（#343 #346 #347）：安装、编译、诊断 SSH 都没在用防休眠，preventScreenSaver 却还是 1——以前某次安装没改回来，
     # 老机型的安装器又把读到的 1 当成“原值”在结束时写回去，一代代传下来。开机完成时改回 0（不是我们在用就不该是 1）
@@ -353,6 +413,7 @@ after_boot() {
     type media_rw >/dev/null 2>&1 && media_rw       # 书 / 媒体目录（VeraDroid-Media）的可写层（media.sh；bind 风格，和 pw6 / k49 一样）
     type media_verify >/dev/null 2>&1 && media_verify   # VeraDroid-Media 各目录的文件个数没少（media.sh）
     cut -d. -f1 /proc/uptime > $W/booted     # compile.sh：开机完成一分钟后才开始后台预编译（看门狗）
+    type input_open_check >/dev/null 2>&1 && input_open_check      # 触摸屏 Android 真的打开了没有（input.sh）
     # 审计 r108 #12：这个版本开过机了。reclaim.sh 只在这之后一天才清更新留下的回退副本（rootfs.bak / host.bak）；
     # 只在 boot-ok 不比 version 新时重写，所以它的时间就是“更新以后第一次成功开机”
     if [ ! -f $VD/state/boot-ok ] || [ ! $VD/state/boot-ok -nt $SYS/version ]; then mkdir -p $VD/state 2>/dev/null; : > $VD/state/boot-ok 2>/dev/null; fi
@@ -361,6 +422,17 @@ after_boot() {
     if [ -f "$VD/state/boot-fail-count" ]; then
         printf '0\n' > "$VD/state/boot-fail-count" 2>/dev/null || true
         sync 2>/dev/null || true
+    fi
+    # 开机直启的 upstart 任务跟着包更新：只有 enable 那一刻会拷到 /etc/upstart，老用户手里一直是旧的 veradroid-boot.conf
+    # （没有 veradroid-nofw.conf：慢开机时框架在 20 秒看守之后自己起来，和 vdkaf 抢 com.lab126.kaf，lab126_gui_monitor 三次后重启 Kindle）。
+    # 装着的和包里的不一样就重装一次（enable 脚本只把系统盘 rw 挂一下，马上 ro）。开机完成以后做：这次开机已经算成功了。
+    if [ -f "$VD/state/direct-boot.on" ] && [ -f /etc/upstart/veradroid-boot.conf ] && [ -f "$VD/boot/direct-boot/enable-direct-boot.sh" ]; then
+        if ! cmp -s "$VD/boot/direct-boot/veradroid-boot.conf" /etc/upstart/veradroid-boot.conf \
+            || { [ -f "$VD/boot/direct-boot/veradroid-nofw.conf" ] && ! cmp -s "$VD/boot/direct-boot/veradroid-nofw.conf" /etc/upstart/veradroid-nofw.conf; }; then
+            _kd1=; [ -f "$VD/state/boot-kindle-once" ] && _kd1=1     # enable 会清掉它：用户已经点过“下次回 Kindle”的要留着
+            sh "$VD/boot/direct-boot/enable-direct-boot.sh" >>$LOG 2>&1 && t "direct boot: upstart jobs updated to this version" || t "direct boot: could not update the upstart jobs"
+            [ -n "$_kd1" ] && : > "$VD/state/boot-kindle-once" 2>/dev/null
+        fi
     fi
     # 有些机型/模拟器上 epd 收不到 Android 首帧，splash_end 的 FULL 也可能落在 e-ink 尚未就绪时；
     # 开机完成后再强制一次整页 GC16，避免停在原生 Kindle/黑屏。
@@ -373,23 +445,44 @@ after_boot() {
     [ -n "$ABV" ] && [ "$(cat $ABM 2>/dev/null)" = "$ABV" ] || AB_ONCE=1
     if [ -n "$AB_ONCE" ]; then
         # AOSP crash dialogs (e.g. a transient media provider restart) cover the e-ink UI.
-        adb_sh 'settings put global hide_error_dialogs 1; settings put global show_first_crash_dialog 0; settings put global show_restart_in_crash_dialog 0' >/dev/null 2>&1
+        _ab_l='settings put global hide_error_dialogs 1
+settings put global show_first_crash_dialog 0
+settings put global show_restart_in_crash_dialog 0'
         # 充电提示音（#352）：带无线充电的机型（PW5 / PW6 签名版、Colorsoft）一开始无线充电，Android 就去放“无线充电”的提示音，
         # 放不出来（没有可用的音频输出）MediaPlayer 抛异常，system_server 当场崩掉 -> 整屏黑掉、要按电源键才回来。关掉充电提示音
-        adb_sh 'settings put global charging_sounds_enabled 0' >/dev/null 2>&1
+        _ab_l="$_ab_l
+settings put global charging_sounds_enabled 0"
         # 系统里没有开机向导（Provision）：不标记“已完成设置”时 HOME 键被忽略（user setup is in progress）、快捷设置受限
-        adb_sh 'settings put global device_provisioned 1; settings put secure user_setup_complete 1' >/dev/null 2>&1
+        _ab_l="$_ab_l
+settings put global device_provisioned 1
+settings put secure user_setup_complete 1"
         # 用不到的后台服务：通知排序助手常驻约 37 MB；并关闭云备份与后台扫描省电（参考文石 Go 6 Gen 2）
-        adb_sh 'pm disable-user --user 0 android.ext.services; settings put secure backup_enabled 0; settings put global wifi_scan_always_enabled 0' >/dev/null 2>&1
+        _ab_l="$_ab_l
+pm disable-user --user 0 android.ext.services
+settings put secure backup_enabled 0
+settings put global wifi_scan_always_enabled 0"
         if lowmem; then
             set -- $(heap_values); hg=$1; hs=$2   # 和 heap_fix 一致（memory.sh）
-            adb_sh 'for p in com.android.printspooler com.android.managedprovisioning com.android.companiondevicesupport com.android.bookmarkprovider com.android.providers.calendar com.android.calendar com.android.sharedstoragebackup com.android.camera2 com.android.gallery3d; do pm disable-user --user 0 $p >/dev/null 2>&1; done; settings put global wifi_scan_always_enabled 0; setprop dalvik.vm.heapgrowthlimit '"$hg"'; setprop dalvik.vm.heapsize '"$hs" >/dev/null 2>&1 || true
-            t "low-ram: disabled extra pkgs"
+            for _ab_p in com.android.printspooler com.android.managedprovisioning com.android.companiondevicesupport com.android.bookmarkprovider com.android.providers.calendar com.android.calendar com.android.sharedstoragebackup com.android.camera2 com.android.gallery3d; do
+                pkg_installed "$_ab_p" && _ab_l="$_ab_l
+pm disable-user --user 0 $_ab_p"
+            done
+            adb_sh 'setprop dalvik.vm.heapgrowthlimit '"$hg"'; setprop dalvik.vm.heapsize '"$hs" >/dev/null 2>&1 || true
         fi
+        _ab_az=
+        if lowmem_ram && [ ! -f "$SYS/data/.vd-anim-zero" ]; then   # 说明见下面那段；第一次开机和别的一起做掉
+            _ab_l="$_ab_l
+default global window_animation_scale 0 1,1.0
+default global transition_animation_scale 0 1,1.0
+default global animator_duration_scale 0 1,1.0"
+            _ab_az=1
+        fi
+        printf '%s\n' "$_ab_l" | ab_batch >/dev/null && [ -n "$_ab_az" ] && : > "$SYS/data/.vd-anim-zero" 2>/dev/null
+        lowmem && t "low-ram: disabled extra pkgs"
     fi
     # 低内存机型（< 700MB）首次开机归零系统动画，避免 60Hz 过渡动画白烧 CPU；仅首次执行且不覆盖用户手动覆写
     if lowmem_ram && [ ! -f "$SYS/data/.vd-anim-zero" ]; then
-        adb_sh 'for k in window_animation_scale transition_animation_scale animator_duration_scale; do v=$(settings get global $k 2>/dev/null | tr -d "\r\n"); case "$v" in ""|null|1|1.0) settings put global $k 0 ;; esac; done' >/dev/null 2>&1 \
+        printf 'default global %s 0 1,1.0\n' window_animation_scale transition_animation_scale animator_duration_scale | ab_batch >/dev/null \
             && : > "$SYS/data/.vd-anim-zero" 2>/dev/null \
             && t "low-ram: zero animation scales applied (first boot)" || true
     fi
@@ -504,9 +597,14 @@ RDME
                 fi ;;
         esac
         t "after_boot: install $(basename "$f") ($(apk_size "$f") bytes)"
+        # 安装期间不要冻结 Android（屏保 / 休眠时 sleep.sh 看这个标记）：冻在 dex2oat 中间，解冻后 PackageManager
+        # 的线程还卡着，system_server 会被自己的 Watchdog 杀掉（用户诊断：屏保 4.5 小时后解冻，Android 重启）
+        # 检查、拷贝安装包之前就写：不然刚好在这几秒息屏会先被冻住
+        read -r mypid _ < /proc/self/stat; echo "$mypid" > $W/installing    # 本进程（after_boot 是后台子 shell，$$ 是早已退出的父进程）
         # 文件本身就不是安装包（空文件、网页、没下载完）：不用起 pm，直接告诉用户
         if bad=$(apk_precheck "$f"); then
             apk_failed "$f" "$bad" ""
+            rm -f $W/installing
             continue
         fi
         # /data/local/tmp 在容器内可写；pm 需要读得到文件
@@ -515,11 +613,9 @@ RDME
         if ! cp "$f" $SYS/data/local/tmp/vdinst.apk; then
             rm -f $SYS/data/local/tmp/vdinst.apk
             t "after_boot: failed to copy $(basename "$f") to /data/local/tmp (storage full?), skipping"
+            rm -f $W/installing
             continue
         fi
-        # 安装期间不要冻结 Android（屏保 / 休眠时 sleep.sh 看这个标记）：冻在 dex2oat 中间，解冻后 PackageManager
-        # 的线程还卡着，system_server 会被自己的 Watchdog 杀掉（用户诊断：屏保 4.5 小时后解冻，Android 重启）
-        read -r mypid _ < /proc/self/stat; echo "$mypid" > $W/installing    # 本进程（after_boot 是后台子 shell，$$ 是早已退出的父进程）
         type compile_hold >/dev/null 2>&1 && compile_hold      # 后台编译拿着 PackageManager 的锁：先让开（compile.sh）
         type vp_kvw >/dev/null 2>&1 && vp_kvw $X/ctl/apkinst.status state=installing "name=$(basename "$f")" "start=$(date +%s)" from=apps
         r=$(adb_sh 'pm install -d -g /data/local/tmp/vdinst.apk' 2>&1)
@@ -539,14 +635,16 @@ RDME
             else
                 t "after_boot: installed, apk removed"
             fi
-        elif printf '%s' "$r" | grep -q 'Failure \['; then
+        elif printf '%s' "$r" | grep -q 'Failure \[' && ! apk_flaky "$r" "$f"; then
             # PackageManager 明确拒绝了这个文件：每次开机重试也不会变，改名停掉重试，并告诉用户为什么
             apk_failed "$f" "$(apk_fail_reason "$r" "$f")" "$r"
         else
             # 没有拿到 PackageManager 的结论（中途停止 / 回到 Kindle / 系统重启）：留着下次开机再装，最多试 3 次
             n=$(apk_tries_inc "$f")
             if [ "$n" -ge 3 ]; then
+                if apk_flaky "$r" "$f"; then apk_failed "$f" "安装包看起来是完整的，但连续 $n 次开机系统都读不出它的签名。请换一个来源重新下载。" "$r"; else
                 apk_failed "$f" "连续 $n 次开机都没能装完（安装过程中系统停止了）。可以在传书网页里重新上传安装。" "$r"
+                fi
             else
                 t "after_boot: install interrupted ($n/3), apk kept for the next boot"
             fi
@@ -556,13 +654,14 @@ RDME
     # 输入法：VeraIME 装好后确保在已启用列表中；仅当默认输入法为空或所属包已卸载时才设为默认，保留用户第三方输入法
     if [ -n "$AB_ONCE" ] && pkg_installed com.veradroid.ime; then
         ime='com.veradroid.ime/.VeraImeService'
-        cur_en=$(adb_sh 'settings get secure enabled_input_methods' 2>/dev/null | tr -d "\r\n'\"\\\`\$")
+        _ab_im=$(printf 'settings get secure enabled_input_methods\nsettings get secure default_input_method\n' | ab_batch)
+        cur_en=$(printf '%s\n' "$_ab_im" | sed -n 1p | tr -d "\r\n'\"\\\`\$")
         case "$cur_en" in
             ''|null) adb_sh "settings put secure enabled_input_methods '$ime'" >/dev/null 2>&1 ;;
             *"$ime"*) ;;
             *) adb_sh "settings put secure enabled_input_methods '${cur_en}:${ime}'" >/dev/null 2>&1 ;;
         esac
-        cur_def=$(adb_sh 'settings get secure default_input_method' 2>/dev/null | tr -d '\r\n')
+        cur_def=$(printf '%s\n' "$_ab_im" | sed -n 2p | tr -d '\r\n')
         def_pkg=${cur_def%%/*}
         if [ -z "$cur_def" ] || [ "$cur_def" = null ] || [ -z "$def_pkg" ] || ! pkg_installed "$def_pkg"; then
             adb_sh "settings put secure default_input_method '$ime'" >/dev/null 2>&1
@@ -582,6 +681,9 @@ RDME
             t "after_boot: storage threshold tuned (2% / 32MB)"
     fi
     [ -n "$AB_ONCE" ] && [ -n "$ABV" ] && echo "$ABV" > $ABM
+    # 第一次开机没来得及建的交换文件（memory.sh swapfile_on 推迟的）：桌面出来 3 分钟后慢慢写。等的时候不拿 $LOG（在系统盘上）
+    ! ab_stopping && [ -f "$W/swapfile.defer" ] && ( sleep 180 </dev/null >/dev/null 2>&1; ab_stopping && exit 0; [ -s $W/pid ] || exit 0
+        exec >>$LOG 2>&1; swapfile_late ) </dev/null >/dev/null 2>&1 &
     ab_stopping || ( sleep 90 </dev/null >/dev/null 2>&1; ab_stopping && exit 0; [ -s $W/pid ] || exit 0
                      { [ ! -f "$SYSTEM_IMG" ] || grep -q " $SYS " /proc/mounts; } || exit 0
                      exec >>$LOG 2>&1; home_aot ) </dev/null >/dev/null 2>&1 &

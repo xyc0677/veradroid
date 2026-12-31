@@ -56,7 +56,7 @@ expect "C KFB_SCROLLDU=300;"
 expect "D global"
 expect "E com.duokan.reader KFB_MODE=2;KFB_FLASH=3"
 expect "F global"
-expect "G org.mozilla.firefox u -"
+expect "G org.mozilla.firefox ub -"   # 内置前缀行 org.mozilla.* 底下的用户行：ub
 expect "H KFB_SMOOTH=3;KFB_FLASH=6;"   # duokan profile since 1.7x: high-definition reading (KFB_SMOOTH=3), no KFB_MODE
 expect "I 0"
 expect "J 0"

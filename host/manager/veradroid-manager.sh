@@ -118,7 +118,9 @@ mgr_tr() {
             if (s in X) return X[s]
             for (i = 1; i <= np; i++) {
                 k = PK[i]; n = split(k, f, /\{[0-9]\}/)
-                if (index(s, f[1]) != 1) continue
+                # 句式以变量开头时 f[1] 是空串：BusyBox awk 的 index(s, "") 返回 0（mawk、macOS 的 awk 返回 1），不加这个判断
+                # Kindle 上所有 “{0} …” 句式都匹配不上，英文 / 日文界面里 “解压安装包 · 完成”“x / y MB · 已用 1:26” 一直是中文
+                if (f[1] != "" && index(s, f[1]) != 1) continue
                 pos = length(f[1]) + 1; ok = 1
                 for (j = 2; j <= n; j++) {
                     rest = substr(s, pos)
@@ -284,6 +286,9 @@ VeraDroid 完整版管理工具	VeraDroid Manager	VeraDroid 管理ツール
 [OK] Android 没有在运行，不用停	[OK] Android isn't running, nothing to stop	[OK] Android は実行されていないため、停止不要です
 [DRY-RUN] 将运行 {0}	[DRY-RUN] Would run {0}	[DRY-RUN] {0} を実行する予定
 [ERR] Android 还在运行：过半分钟再点一次；还不行就重启 Kindle	[ERR] Android is still running: tap again in 30 s; if that fails, restart the Kindle	[ERR] Android がまだ実行中です：30 秒後にもう一度タップし、だめなら Kindle を再起動してください
+正在停止 Android，回到 Kindle（一般 10~40 秒）...	Stopping Android and returning to Kindle (usually 10-40 s)...	Android を停止して Kindle に戻っています（通常 10〜40 秒）...
+[WARN] 停止还没做完（已等 {0} 秒），它会在后台接着做；过一两分钟点「查看当前状态」确认，一直不好就重启 Kindle	[WARN] Stopping isn't finished yet (waited {0} s); it keeps going in the background. Tap "Status" in a minute or two to check; if it never finishes, restart the Kindle	[WARN] 停止はまだ終わっていません（{0} 秒待ちました）。バックグラウンドで続けます。1〜2 分後に「Status」をタップして確認し、ずっと終わらない場合は Kindle を再起動してください
+[ERR] Android 还在运行：过半分钟再点一次；还不行就重启 Kindle（经过记在 /tmp/veradroid-stop.log）	[ERR] Android is still running: tap again in 30 s; if that fails, restart the Kindle (details in /tmp/veradroid-stop.log)	[ERR] Android がまだ実行中です：30 秒後にもう一度タップし、だめなら Kindle を再起動してください（経過は /tmp/veradroid-stop.log に記録）
 [OK] 已停止，长时间不用时这样最省电。要用时点书库里的「VeraDroid 启动」	[OK] Stopped. This saves the most power when idle. To use it, tap "VeraDroid 启动" (Launch) in the Library	[OK] 停止しました。長く使わないときは最も省電力です。使うときはライブラリの「VeraDroid 启动」（起動）をタップしてください
 没有可以回去的上一版：更新后只保留一天，KT5 / KT6 / PW5（系统盘是镜像的机型）不保留	No previous version to go back to: it's kept for one day after an update, and not at all on KT5 / KT6 / PW5 (image-based system disk)	戻れる前のバージョンがありません：更新後 1 日だけ保持され、KT5 / KT6 / PW5（イメージ方式のシステムディスク）では保持されません
 要装旧版本：在官网下载旧版离线整包，放进 documents 后用 KUAL → VeraDroid → 「离线安装」	For an older version: download its offline package from the website, put it in documents, then KUAL -> VeraDroid -> "Offline Install"	旧バージョンを入れるには：公式サイトから旧版のオフラインパッケージを documents に入れ、KUAL → VeraDroid → 「Offline Install」
@@ -344,6 +349,7 @@ ui_line() {
         _el=$1; [ "${MGR_LANG:-$(mgr_lang)}" = en ] && _el=$(mgr_tr "$1")   # eips 只能画 ASCII：英文界面先翻译
         _ascii=$(printf '%s' "$_el" | tr -cd '\040-\176' | cut -c1-48)
         if [ -n "$_ascii" ]; then
+            case "$_ascii" in -*) _ascii=" $_ascii" ;; esac   # 行首的 - 会被 eips 当成参数
             /usr/sbin/eips 1 "$EIPS_ROW" "$_ascii" >/dev/null 2>&1 || true
         fi
         EIPS_ROW=$((EIPS_ROW + 1))
@@ -491,6 +497,14 @@ detect_model() {
                 091|092|093|094|095|096) echo "kt3"; return 0 ;;
                 067|068|13G) echo "pw3"; return 0 ;;
                 078|079|07F) echo "oa1"; return 0 ;;
+            esac ;;
+        4.1.*)
+            # 4.1 内核（PW4 / KT4 / Oasis 2 / Oasis 3）：序列号表收不全新批次（#420：Oasis 2 尾号 014S 报成 unknown），
+            # 按设备树认，和安装器 bootstrap-legacy.sh 的 legacy_sub 同一套规则
+            case "${VD_DT_COMPAT:-$(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null || true)}" in   # VD_DT_COMPAT：测试用
+                *imx7d-zelda*) case "$(cut -c4-6 /proc/usid 2>/dev/null)" in 11L|0WL|0WM|0WN|0WP|0WQ) _zs=ko3 ;; 0LM|0LN|0LP|0LQ|0P1|0P2|0P6|0P7|0P8|0S1|0S2|0S3|0S4|0S7|0SA) _zs=oa2 ;;
+                *) if [ -e /sys/class/backlight/lm3697-bl0 ]; then _zs=ko3; elif [ -e /sys/class/backlight/max77796-bl ]; then _zs=oa2; elif [ -e /proc/self/ns/pid ]; then _zs=ko3; else _zs=oa2; fi ;; esac; echo "$_zs"; return 0 ;;
+                *imx6sll*) _w=${_res%%,*}; if [ -n "$_w" ] && [ "$_w" -le 768 ] 2>/dev/null; then echo "kt4"; else echo "pw4"; fi; return 0 ;;
             esac ;;
         4.9.*)
             case "${_res%%,*}" in
@@ -1049,8 +1063,14 @@ cmd_diagnose() {
     diag_log "[2. 内核 Binder 与 Mini 共存检查]"
     if [ -e /dev/binder ] || [ -e /dev/vndbinder ]; then
         diag_ok "Binder 节点就绪 ($(ls -1 /dev/*binder* 2>/dev/null | tr '\n' ' '))"
-    elif [ -d "$VD_DIR/kmod/$_ur" ]; then
-        diag_ok "已备齐离线内核模块目录 kmod/$_ur"
+    elif [ -d "$VD_DIR/kmod/$_ur" ] || [ -d "$VD_DIR/boot/kmod/$_ur" ]; then
+        diag_ok "已备齐离线内核模块目录 kmod/$_ur（开机时按 uname -v 选套件加载）"
+    elif [ ! -d "$VD_DIR/boot" ]; then
+        # 还没装上时 kmod/ 本来就不存在（随安装包下发），不能说成“缺模块”（#420：用户据此以为内核没适配）
+        case "$_ur" in
+            3.*|4.1.*) diag_log "  [INFO] 尚未安装：这台 Kindle 的内核（$_ur）没有自带 binder，binder 模块随安装包下发，安装时按 uname -v 自动选用；安装没完成的原因看下面的安装日志" ;;
+            *) diag_log "  [INFO] 尚未安装：这台 Kindle 的内核（$_ur）应自带 binder，开机后会出现 /dev/binder 或 /dev/vndbinder" ;;
+        esac
     else
         diag_warn "当前未检测到 /dev/binder 且缺少 kmod/$_ur"
     fi
@@ -1195,6 +1215,23 @@ cmd_diagnose() {
     if command -v dmesg >/dev/null 2>&1; then
         _dme=$(dmesg 2>/dev/null | grep -iE 'Out of memory|Killed process|EXT4-fs error|I/O error|binder:' | tail -n 15 || true)
         [ -n "$_dme" ] && { diag_warn "dmesg 发现内核告警:"; printf '%s\n' "$_dme" >> "$_rep"; }
+    fi
+
+    # 10. 安装日志：安装没完成时原因只在这里（#420：用户只贴了这份报告，没有 install.log，查不出停在哪一步）
+    diag_log ""
+    diag_log "[10. 安装日志（最后 40 行）]"
+    _ilf=
+    for _lf in "$VD_US/veradroid/logs/install.log" "$VD_DIR/logs/install.log"; do
+        [ -s "$_lf" ] && { _ilf=$_lf; break; }
+    done
+    if [ -n "$_ilf" ]; then
+        diag_log "  $_ilf（修改时间 $(date -r "$_ilf" '+%m-%d %H:%M' 2>/dev/null || echo ?)）"
+        tail -n 40 "$_ilf" 2>/dev/null | grep -viE 'token|password|passwd|psk|cookie|secret' | sed 's/^/    /' >> "$_rep"
+        if tail -n 40 "$_ilf" 2>/dev/null | grep -q 'waiting for the second tap' && ! tail -n 40 "$_ilf" 2>/dev/null | grep -q 'confirmed by the second tap'; then
+            diag_warn "安装只点了一次：老机型要在说明画面出现 10 秒以后、5 分钟内，在 KUAL 里再点一次同一项才会开始安装"
+        fi
+    else
+        diag_log "  (没有安装日志)"
     fi
 
     diag_log ""
@@ -1443,7 +1480,7 @@ cmd_optimize() {
 # ---- 启动 / 停止 / 回到上一版 ----
 android_running() {
     _ar_p=$(cat "$VD_WORK/pid" 2>/dev/null | tr -cd '0-9')
-    [ -n "$_ar_p" ] && [ -d "/proc/$_ar_p" ]
+    [ -n "$_ar_p" ] && { [ -d "/proc/$_ar_p" ] || kill -0 "$_ar_p" 2>/dev/null; }
 }
 cmd_start() {
     ui_banner "启动 VeraDroid"
@@ -1463,9 +1500,19 @@ cmd_stop() {
         return 0
     fi
     [ "$VD_DRY_RUN" = 1 ] && { ui_line "[DRY-RUN] 将运行 $VD_DIR/boot/stop.sh"; return 0; }
-    sh "$VD_DIR/boot/stop.sh" >/dev/null 2>&1 || true
+    # 同 KUAL → VeraDroid → 停止 / Android 里的“退出”：先 cd /（别让本进程的当前目录占着程序目录），写明停止原因，
+    # 日志进 /tmp/veradroid-stop.log（诊断包会带上）；后台跑、这里最多等 VD_STOP_WAIT 秒，stop.sh 卡住时 KUAL 界面不会一直挂着
+    ui_line "正在停止 Android，回到 Kindle（一般 10~40 秒）..."
+    ( cd / && VD_STOP_REASON='manager stop' sh "$VD_DIR/boot/stop.sh" >>/tmp/veradroid-stop.log 2>&1 ) </dev/null >/dev/null 2>&1 &
+    _st_pid=$!
+    _st_i=0
+    while [ $_st_i -lt "${VD_STOP_WAIT:-180}" ] && kill -0 "$_st_pid" 2>/dev/null; do sleep 1; _st_i=$((_st_i + 1)); done
+    if kill -0 "$_st_pid" 2>/dev/null; then
+        ui_line "[WARN] 停止还没做完（已等 ${_st_i} 秒），它会在后台接着做；过一两分钟点「查看当前状态」确认，一直不好就重启 Kindle"
+        return 1
+    fi
     if android_running; then
-        ui_line "[ERR] Android 还在运行：过半分钟再点一次；还不行就重启 Kindle"
+        ui_line "[ERR] Android 还在运行：过半分钟再点一次；还不行就重启 Kindle（经过记在 /tmp/veradroid-stop.log）"
         return 1
     fi
     ui_line "[OK] 已停止，长时间不用时这样最省电。要用时点书库里的「VeraDroid 启动」"

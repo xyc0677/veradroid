@@ -17,6 +17,7 @@ final class Tr {
     private static final String[][] EN_JA = {
         // 中文, English, 日本語
         { "退格", "Delete", "削除" },
+        { "重输", "Clear", "やり直し" },
         { "回车", "Return", "改行" },
         { "选项", "Options", "設定" },
         { "返回", "Back", "戻る" },
@@ -25,6 +26,9 @@ final class Tr {
         { "编辑", "Edit", "編集" },
         { "数字", "Numbers", "数字" },
         { "符号 / 网址", "Symbols / URLs", "記号 / URL" },
+        { "中文符号", "Chinese symbols", "中国語記号" },
+        { "中符", "CN sym", "中記号" },
+        { "英符", "EN sym", "英記号" },
         { "联想", "Suggestions", "予測" },
         { "拼音输入", "Pinyin", "ピンイン入力" },
         { "联想：上屏后给出下一个词", "Suggest the next word after each word", "予測：入力した語の次の語を候補に出す" },

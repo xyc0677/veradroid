@@ -64,6 +64,7 @@ final class InboxSync {
         String device = Update.deviceId(c);
         if (token.length() == 0) { if (cb != null) cb.done(0, "还没有绑定账号"); return false; }
         int n = 0;
+        java.util.List<String> titles = new java.util.ArrayList<String>();
         try {
             String base = BASE + "/api/inbox?device_id=" + enc(device) + "&token=" + enc(token);
             JSONObject list = get(base);
@@ -86,7 +87,8 @@ final class InboxSync {
                 String dl = f.optString("download", "");
                 String url = dl + (dl.indexOf('?') >= 0 ? "&" : "?") + "device_id=" + enc(device) + "&token=" + enc(token);
                 download(url, out, f.optString("sha256", ""), f.optLong("size", -1));
-                if (id > 0) markSeen(c, id);
+                if (id > 0) { markSeen(c, id); remember(c, id, out); }
+                titles.add(title(out));
                 n++;
                 ack(device, token, id);
             }
@@ -98,6 +100,45 @@ final class InboxSync {
             return false;
         } finally {
             if (n > 0) try { Lib.scan(c, 0); } catch (Throwable ignored) { }
+            if (n > 0 && cb == null) {   // 后台自动取件：告诉用户收到了哪本书（书名按 R24 BookMeta 读，读不出用文件名）
+                String t = titles.isEmpty() ? "" : titles.get(0);
+                VeraToast.show(c, n == 1 ? "邮件传书：收到《" + t + "》，已放进书架" : "邮件传书：收到《" + t + "》等 " + n + " 本书，已放进书架");
+            }
+        }
+    }
+
+    /** 书里写的书名（R24），读不出就用去掉扩展名的文件名 */
+    static String title(File f) {
+        String t = "";
+        try { t = BookMeta.title(BookMeta.read(f), f.getName()); } catch (Throwable ignored) { }
+        if (t == null || t.length() == 0) t = BookMeta.base(f.getName());
+        return t;
+    }
+
+    /** 收件 id -> 放到本机的哪个文件（收件记录页用它显示书名、判断文件还在不在）。只留最近 100 条。 */
+    private static void remember(Context c, int id, File out) {
+        try {
+            SharedPreferences p = Store.prefs(c, "home");
+            JSONObject m = new JSONObject(p.getString("inbox_files", "{}"));
+            m.put(String.valueOf(id), out.getAbsolutePath());
+            if (m.length() > 100) {
+                java.util.List<Integer> ids = new java.util.ArrayList<Integer>();
+                java.util.Iterator<String> it = m.keys();
+                while (it.hasNext()) try { ids.add(Integer.valueOf(it.next())); } catch (Exception ignored) { }
+                java.util.Collections.sort(ids);
+                for (int i = 0; i < ids.size() - 100; i++) m.remove(String.valueOf(ids.get(i)));
+            }
+            p.edit().putString("inbox_files", m.toString()).commit();
+        } catch (Exception ignored) { }
+    }
+
+    static File localFile(Context c, int id) {
+        if (id <= 0) return null;
+        try {
+            String path = new JSONObject(Store.prefs(c, "home").getString("inbox_files", "{}")).optString(String.valueOf(id), "");
+            return path.length() > 0 ? new File(path) : null;
+        } catch (Exception e) {
+            return null;
         }
     }
 

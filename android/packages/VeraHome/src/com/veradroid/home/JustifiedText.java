@@ -47,6 +47,72 @@ final class JustifiedText extends TextView {
     boolean isVertical() { return vertical; }
 
     @Override protected void onDraw(Canvas canvas) {
+        boolean perf = !offscreen && ReaderPerf.active();
+        long t0 = perf ? android.os.SystemClock.uptimeMillis() : 0;
+        boolean usedPre = drawPre(canvas);
+        if (!usedPre) drawPage(canvas);
+        if (perf) ReaderPerf.part(usedPre ? "pre" : "text", android.os.SystemClock.uptimeMillis() - t0);
+        Runnable r = afterDraw;
+        if (r != null && !offscreen) { afterDraw = null; post(r); }
+    }
+
+    // ------------------------------------------------------------------ 下一页预渲染（perf/reader）
+
+    /**
+     * 阅读页在读者看这一页的时候，用一个不上屏的 JustifiedText（同样的字体、字号、行距、边距、对齐、颜色）在后台线程把下一页
+     * 画进一张 ALPHA_8 位图（只有字的覆盖度，1272×1696 约 2 MB）。翻过去时这一页的状态签名（页 + 排版 + 控件的每一项设置 + 文字）
+     * 和位图的一样，就直接按字的颜色把位图贴上去，不再一个字一个字地光栅化（模拟器上画一页字 250 ms 左右）。
+     * 断行用的是同一个控件类、同样的参数，画出来的像素和直接画一样；签名有一点不同（改了字号、加了高亮、有链接 / 行内图的页
+     * 根本不预渲染）就照常画。
+     */
+    private String pageKey = "";
+    void setPageKey(String k) { pageKey = k == null ? "" : k; }
+    private android.graphics.Bitmap pre;
+    private String preSig;
+    private final android.graphics.Paint prePaint = new android.graphics.Paint();
+    void setPrerendered(android.graphics.Bitmap b, String sig) { pre = b; preSig = sig; }
+    android.graphics.Bitmap prerendered() { return pre; }
+    /** 不上屏、在后台线程画的那一个：不计时、不触发 afterDraw。 */
+    boolean offscreen;
+    /** 下一次画完以后在主线程跑一次（阅读页用它排下一页的预渲染：等这一页画完再做，不和这一页抢 CPU）。 */
+    Runnable afterDraw;
+
+    private boolean drawPre(Canvas c) {
+        android.graphics.Bitmap b = pre;
+        if (b == null || preSig == null || b.isRecycled() || vertical || pageKey.length() == 0) return false;
+        if (b.getWidth() != getWidth() || b.getHeight() != getHeight() || getScrollX() != 0 || getScrollY() != 0) return false;
+        if (!preSig.equals(stateSig())) return false;
+        prePaint.setColor(getCurrentTextColor());
+        c.drawBitmap(b, 0, 0, prePaint);
+        if (ReaderPerf.level >= 2) {   // 只在验证时：这一页照常画进同样的位图，逐字节比
+            android.graphics.Bitmap chk = android.graphics.Bitmap.createBitmap(b.getWidth(), b.getHeight(), android.graphics.Bitmap.Config.ALPHA_8);
+            chk.eraseColor(0);
+            Canvas cc = new Canvas(chk);
+            cc.clipRect(0, 0, getWidth(), getHeight());
+            drawPage(cc);
+            ReaderPerf.log("prerender verify " + (chk.sameAs(b) ? "same" : "DIFF") + " " + pageKey);
+            chk.recycle();
+        }
+        return true;
+    }
+
+    /** 决定这一页画出来什么样的全部东西（文字本身用长度 + hash，页和样式由阅读页的 pageKey 说明）。 */
+    String stateSig() {
+        TextPaint p = getPaint();
+        CharSequence t = getText();
+        StringBuilder b = new StringBuilder(200);
+        b.append(pageKey).append('|').append(getWidth()).append('x').append(getHeight())
+         .append('|').append(getPaddingLeft()).append(',').append(getPaddingTop()).append(',').append(getPaddingRight()).append(',').append(getPaddingBottom())
+         .append('|').append(p.getTextSize()).append('|').append(System.identityHashCode(p.getTypeface()))
+         .append('|').append(p.isFakeBoldText()).append(p.getStyle()).append(p.getStrokeWidth()).append(p.getFlags()).append(p.getLetterSpacing()).append(p.getTextScaleX())
+         .append('|').append(getLineSpacingMultiplier()).append(',').append(getLineSpacingExtra())
+         .append('|').append(getGravity()).append(getBreakStrategy()).append(getHyphenationFrequency()).append(getIncludeFontPadding())
+         .append('|').append(justify).append(continues).append(vertical).append(links.length).append(highlights.length).append(hlStyle)
+         .append('|').append(getCurrentTextColor()).append('|').append(t.length()).append('|').append(t.toString().hashCode());
+        return b.toString();
+    }
+
+    private void drawPage(Canvas canvas) {
         if (vertical) {
             TextPaint vp = getPaint();
             vp.setColor(getCurrentTextColor());
@@ -79,19 +145,31 @@ final class JustifiedText extends TextView {
             int s = l.getLineStart(line), e = l.getLineEnd(line);
             int ve = e;                                            // 去掉行尾的换行和空白
             while (ve > s && isTrailingSpace(text.charAt(ve - 1))) ve--;
+            boolean centered = l.getParagraphAlignment(line) == Layout.Alignment.ALIGN_CENTER;
+            boolean headLine = text instanceof android.text.Spanned && ((android.text.Spanned) text).getSpans(s, e, ReaderRich.Gap.class).length > 0;
             boolean paraEnd = e > s && text.charAt(e - 1) == '\n' || line == n - 1 && !continues;
             float left = l.getParagraphLeft(line);                 // 首行缩进（LeadingMarginSpan）已经算在里面
             float avail = l.getParagraphRight(line) - left;
             int base = l.getLineBaseline(line);
             int lt = l.getLineTop(line), lb = l.getLineBottom(line);
-            if (paraEnd || ve <= s || !drawJustified(canvas, text, s, ve, left, avail, base, p, lt, lb)) {
-                if (ve > s) drawRun(canvas, text, s, ve, Math.max(left, l.getLineLeft(line)), base, p, lt, lb);
+            if (centered || headLine || paraEnd || ve <= s || !drawJustified(canvas, text, s, ve, left, avail, base, p, lt, lb)) {
+                if (ve > s) drawRun(canvas, text, s, ve, centered ? l.getLineLeft(line) : Math.max(left, l.getLineLeft(line)), base, p, lt, lb);
+            }
+        }
+        if (text instanceof android.text.Spanned) {   // 首字下沉（ReaderRich.DropCap）：两端对齐时 Layout 不画页边，这里画
+            android.text.Spanned sp = (android.text.Spanned) text;
+            for (Decor d : sp.getSpans(0, text.length(), Decor.class)) {
+                int st = sp.getSpanStart(d), line = l.getLineForOffset(st);
+                if (l.getLineStart(line) == st && l.getLineTop(line) <= bottom) d.drawDecor(canvas, p, l, line, text, st);
             }
         }
         canvas.restore();
         if (highlights.length >= 3) drawHighlightLines(canvas, l);
         if (links.length > 0) drawLinks(canvas, l);
     }
+
+    /** 两端对齐时要自己画的段落装饰（首字下沉）：line = 段落第一行。 */
+    interface Decor { void drawDecor(Canvas c, TextPaint p, Layout l, int line, CharSequence text, int start); }
 
     /** 墨水屏浅灰底色（不遮挡黑字，在单色墨水屏上清晰可读）。 */
     private void drawHighlightTints(Canvas canvas, Layout l) {
@@ -253,6 +331,7 @@ final class JustifiedText extends TextView {
 
     /** 这一行两端对齐时每处拉开多少；这一行照常左对齐返回 -1（和 onDraw 的判断一样）。 */
     private float perOf(Layout l, CharSequence text, int line, int s, int e, int ve) {
+        if (l.getParagraphAlignment(line) == Layout.Alignment.ALIGN_CENTER) return -1;
         boolean paraEnd = e > s && text.charAt(e - 1) == '\n' || line == l.getLineCount() - 1 && !continues;
         if (paraEnd || ve <= s) return -1;
         TextPaint p = getPaint();
@@ -356,56 +435,63 @@ final class JustifiedText extends TextView {
     }
 
     /**
-     * 画 t[s, e) 的字，返回画了多宽。中间有行内图（ReplacementSpan，#288）的话图自己画、宽度按图算：
-     * canvas.drawText 不管 span，以前两端对齐的行里图的位置只会画出一个占位字。
+     * 画 t[s, e) 的字，返回画了多宽。中间有行内图（ReplacementSpan，#288）的话图自己画、宽度按图算；有字的样式
+     * （R41 粗体、斜体、放大的标题，CharacterStyle）就一段一段换画笔画：canvas.drawText 不管 span，以前两端对齐的行里图只画出占位字。
      */
     static float drawRun(Canvas c, CharSequence t, int s, int e, float x, int y, TextPaint p, int top, int bottom) {
         if (!hasRep(t, s, e)) { c.drawText(t, s, e, x, y, p); return p.measureText(t, s, e); }
+        return styledRun(c, t, s, e, x, y, p, top, bottom);
+    }
+
+    /** t[s, e) 里有没有 span 要管（行内图、字的样式）：普通 String 直接没有。 */
+    private static boolean hasRep(CharSequence t, int s, int e) {
+        if (!(t instanceof android.text.Spanned) || e <= s) return false;
+        for (int i = s; i < e; i++) if (t.charAt(i) == Epub.INL) return true;
+        return ((android.text.Spanned) t).getSpans(s, e, android.text.style.CharacterStyle.class).length > 0;
+    }
+
+    /** t[s, e) 画出来多宽（行内图按图的宽度算，字的样式按 span 量） */
+    static float runWidth(CharSequence t, int s, int e, TextPaint p) {
+        if (!hasRep(t, s, e)) return p.measureText(t, s, e);
+        return styledRun(null, t, s, e, 0, 0, p, 0, 0);
+    }
+
+    /** 后台预渲染线程也画：每条线程自己一支临时画笔。 */
+    private static final ThreadLocal<TextPaint> WORK = new ThreadLocal<TextPaint>() { @Override protected TextPaint initialValue() { return new TextPaint(); } };
+
+    /** 按 span 的边界一段一段量（c == null）或画，返回宽度。 */
+    private static float styledRun(Canvas c, CharSequence t, int s, int e, float x, int y, TextPaint p, int top, int bottom) {
         android.text.Spanned sp = (android.text.Spanned) t;
         float x0 = x;
         int i = s;
         while (i < e) {
-            int nx = sp.nextSpanTransition(i, e, android.text.style.ReplacementSpan.class);
-            android.text.style.ReplacementSpan[] r = sp.getSpans(i, Math.min(e, i + 1), android.text.style.ReplacementSpan.class);
+            int nx = Math.max(i + 1, Math.min(e, sp.nextSpanTransition(i, e, android.text.style.CharacterStyle.class)));
+            android.text.style.CharacterStyle[] cs = sp.getSpans(i, nx, android.text.style.CharacterStyle.class);
             android.text.style.ReplacementSpan rs = null;
-            for (android.text.style.ReplacementSpan k : r) if (sp.getSpanStart(k) <= i && sp.getSpanEnd(k) > i) { rs = k; break; }
+            for (android.text.style.CharacterStyle k : cs)
+                if (k instanceof android.text.style.ReplacementSpan && sp.getSpanStart(k) <= i && sp.getSpanEnd(k) > i) { rs = (android.text.style.ReplacementSpan) k; break; }
             if (rs != null) {
-                int se = Math.min(e, sp.getSpanEnd(rs));
+                int se = Math.max(i + 1, Math.min(e, sp.getSpanEnd(rs)));
                 float w = rs.getSize(p, t, i, se, null);
-                rs.draw(c, t, i, se, x, top, y, bottom, p);
+                if (c != null) rs.draw(c, t, i, se, x, top, y, bottom, p);
                 x += w; i = se;
-            } else {
-                int stop = Math.max(i + 1, Math.min(e, nx));
-                c.drawText(t, i, stop, x, y, p);
-                x += p.measureText(t, i, stop);
-                i = stop;
+                continue;
             }
+            TextPaint wp = p;
+            if (cs.length > 0) {
+                wp = WORK.get();
+                wp.set(p);
+                for (android.text.style.CharacterStyle k : cs) {
+                    if (sp.getSpanStart(k) > i || sp.getSpanEnd(k) <= i) continue;
+                    if (c != null) k.updateDrawState(wp);
+                    else if (k instanceof android.text.style.MetricAffectingSpan) ((android.text.style.MetricAffectingSpan) k).updateMeasureState(wp);
+                }
+            }
+            if (c != null) c.drawText(t, i, nx, x, y, wp);
+            x += wp.measureText(t, i, nx);
+            i = nx;
         }
         return x - x0;
-    }
-
-    /** t[s, e) 里有没有行内图：先看有没有占位字（不用每段都去查 span） */
-    private static boolean hasRep(CharSequence t, int s, int e) {
-        if (!(t instanceof android.text.Spanned)) return false;
-        for (int i = s; i < e; i++) if (t.charAt(i) == Epub.INL) return true;
-        return false;
-    }
-
-    /** t[s, e) 画出来多宽（行内图按图的宽度算） */
-    static float runWidth(CharSequence t, int s, int e, TextPaint p) {
-        if (!hasRep(t, s, e)) return p.measureText(t, s, e);
-        android.text.Spanned sp = (android.text.Spanned) t;
-        float w = 0;
-        int i = s;
-        while (i < e) {
-            int nx = sp.nextSpanTransition(i, e, android.text.style.ReplacementSpan.class);
-            android.text.style.ReplacementSpan[] r = sp.getSpans(i, Math.min(e, i + 1), android.text.style.ReplacementSpan.class);
-            android.text.style.ReplacementSpan rs = null;
-            for (android.text.style.ReplacementSpan k : r) if (sp.getSpanStart(k) <= i && sp.getSpanEnd(k) > i) { rs = k; break; }
-            if (rs != null) { int se = Math.min(e, sp.getSpanEnd(rs)); w += rs.getSize(p, t, i, se, null); i = se; }
-            else { int stop = Math.max(i + 1, Math.min(e, nx)); w += p.measureText(t, i, stop); i = stop; }
-        }
-        return w;
     }
 
     /** a 和 b 之间能不能拉开：空格后面、中日韩文字的前后（代理对中间、组合附加符号前面不行）。 */

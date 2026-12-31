@@ -48,7 +48,7 @@
 ### 三种连接方式（`src/core/device.js`，接口统一）
 
 - **U 盘**（老机型）：直接读写挂载的盘（macOS `/Volumes/*`、Windows 盘符、Linux `/media`）；认法：根目录有 `documents/` 且有 `system/` 或卷名含 Kindle。macOS 写 FAT 盘会生成 `._xxx`（AppleDouble），Kindle 书库会把 `._VeraDroid.sh` 当成一本“书”，所以每次写完都删掉。
-- **macOS + MTP**：自带一个小工具 `vdmtp`（`native/vdmtp.c`，静态链接 libmtp 1.1.23 + libusb 1.0.27，arm64 + x86_64 通用二进制，最低 macOS 11，不依赖 Homebrew）。每次调用打开设备 → 做一件事 → 输出一行 JSON → 关闭；同一时间只跑一个。设备被别的程序占着（Android File Transfer、OpenMTP、图像捕捉等）时界面会提示关掉再拔插。
+- **macOS + MTP**：自带一个小工具 `vdmtp`（`native/vdmtp.c`，静态链接 libmtp 1.1.23 + libusb 1.0.27，arm64 + x86_64 通用二进制，最低 macOS 11，不依赖 Homebrew）。每次调用打开设备 → 做一件事 → 输出一行 JSON → 关闭；同一时间只跑一个。设备被别的程序占着（Android File Transfer、OpenMTP、图像捕捉等）时界面会提示关掉再拔插。关设备时不重置 USB：libmtp 给 PW6（1949:9981）和自报 android.com 的设备都带 `FORCE_RESET_ON_CLOSE`，在 macOS 上会让 Kindle 不停断开重连（#548），`vdmtp.c` 对 1949 厂商的设备在打开前后各清一次；`native/test-vdmtp-reset.sh` 用假 libusb 验证，编译脚本会自动跑。
 - **Windows + MTP**：`src/core/mtp-win.ps1`，用系统自带的 `Shell.Application`（资源管理器同一套 WPD），不用装驱动。复制是异步的，脚本轮询到大小一致才返回；删除用“移到临时文件夹再删”避免确认框。
 
 ## 0.3 新功能

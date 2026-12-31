@@ -10,6 +10,8 @@
 #include "hwc_kindle.c"
 #include <assert.h>
 #include <math.h>
+/* plain RGBA -> Y8 row for the benchmark below (the module only has the fused diff-and-store version) */
+#define rgba_to_y8_row(d, s, w) ((void)rgba_to_y8_diff_row((d), (s), (w)))
 
 #define TW 64
 #define TH 48
@@ -52,10 +54,14 @@ static const char *run_frame(hwc_composer_device_1_t *dev, const struct vd_handl
     hwc_display_contents_1_t *list = &u.d;
     memset(&u, 0, sizeof(u));
     size_t n = 0;
-    set_layer(&list->hwLayers[n], app, 0, 0, TW, TH, HWC_BLENDING_NONE);
-    if (force_gles_layer) list->hwLayers[n].planeAlpha = 128; /* forces GLES fallback */
-    n++;
-    if (dialog) {
+    if (app) {   /* app == NULL: no opaque window under the others (a window that has not drawn yet) */
+        set_layer(&list->hwLayers[n], app, 0, 0, TW, TH, HWC_BLENDING_NONE);
+        if (force_gles_layer) list->hwLayers[n].planeAlpha = 128; /* forces GLES fallback */
+        n++;
+    }
+    if (dialog == 2) {   /* only the translucent window, no dim layer */
+        set_layer(&list->hwLayers[n++], &dlg_h, 8, 8, TW - 16, TH - 16, HWC_BLENDING_PREMULT);
+    } else if (dialog) {
         hwc_layer_1_t *d = &list->hwLayers[n++];
         memset(d, 0, sizeof(*d));
         d->compositionType = HWC_FRAMEBUFFER; d->flags = HWC_SKIP_LAYER; d->blending = HWC_BLENDING_PREMULT; d->planeAlpha = 255;
@@ -252,10 +258,18 @@ int main(int argc, char **argv)
         }
         CHECK(mismatch == 0, "RGBA->Y8 pixel mismatch: %d", mismatch);
 
-        /* 2. Partial row update -> Y y0 y1 */
+        /* 2. Partial row update -> Y y0 y1. New content always comes in another buffer (BufferQueue): here the same
+              memory under a new fd, so the module must not take it for the buffer it showed last time. */
         for (int x = 0; x < TW; x++) app4_px[12 * TW + x] = 0xffffffffu;
+        app4_h.fd++;
         s = run_frame(dev, &app4_h, 0, 0, 0, &ovl);
         CHECK(ovl && !strcmp(s, "Y 12 13"), "partial dirty row: expected 'Y 12 13', got '%s'", s);
+
+        /* 2b. SurfaceFlinger composes the very same buffers again: skipped without reading them, nothing announced */
+        unsigned long sk = c->n_skip, rd = c->n_rows_direct;
+        s = run_frame(dev, &app4_h, 0, 0, 0, &ovl);
+        CHECK(ovl && s[0] == 0 && c->n_skip == sk + 1 && c->n_rows_direct == rd,
+              "same buffers again: expected a skipped frame, said='%s' skips %lu -> %lu rows %lu -> %lu", s, sk, c->n_skip, rd, c->n_rows_direct);
 
         /* 3. RGB565 frame -> Y8 bit-exact check */
         s = run_frame(dev, &app2_h, 0, 0, 0, &ovl);
@@ -276,12 +290,40 @@ int main(int argc, char **argv)
         CHECK(c->fb2 == NULL, "fb2 must not be mapped in Y8 mode");
         CHECK(c->fby8[(TH / 2) * TW + TW / 2] == 0xe0, "dialog center pixel=%u want 224", c->fby8[(TH / 2) * TW + TW / 2]);
 
+        /* 4b. only the dialog gets a new buffer (same layers, same places): only its rows are read again */
+        for (int x = 0; x < TW - 16; x++) dlg_px[2 * (TW - 16) + x] = 0xff202020u;
+        dlg_h.fd++;
+        unsigned long saved = c->n_rows_saved;
+        s = run_frame(dev, &app4_h, 1, 0, 0, &ovl);
+        CHECK(ovl && !strcmp(s, "Y 10 11"), "dialog-only update: expected 'Y 10 11', got '%s'", s);
+        CHECK(c->n_rows_saved == saved + 16, "dialog-only update: rows saved %lu -> %lu, want +16", saved, c->n_rows_saved);
+        CHECK(c->fby8[10 * TW + TW / 2] < 0x40, "dialog-only update: pixel %u not dark", c->fby8[10 * TW + TW / 2]);
+
         /* 5. GLES fallback syncs fb.y8 -> c->fb */
         s = run_frame(dev, &app4_h, 0, 1, 0, &ovl);
         CHECK(!ovl && !strncmp(s, "P 0", 3), "GLES fallback: ovl=%d said='%s'", ovl, s);
         uint32_t synced = ((uint32_t *)c->fb)[(TH / 2) * TW + TW / 2];
         CHECK((synced & 0xff) == 0xe0 && ((synced >> 8) & 0xff) == 0xe0 && ((synced >> 16) & 0xff) == 0xe0,
               "GLES sync from fb.y8 failed: %08x", synced);
+
+        /* 6. No opaque window under a translucent one (#584): the rows nothing paints come out white, not black */
+        s = run_frame(dev, NULL, 2, 0, 0, &ovl);
+        CHECK(ovl, "translucent window alone: expected the overlay path, said='%s'", s);
+        CHECK(c->fby8[2 * TW + TW / 2] == 0xff, "row above the window with nothing under it: %u, expected white 255", c->fby8[2 * TW + TW / 2]);
+        CHECK(c->fby8[10 * TW + 2] == 0xff, "pixel left of the window with nothing under it: %u, expected white 255", c->fby8[10 * TW + 2]);
+        CHECK(c->fby8[10 * TW + TW / 2] < 0x40, "the window's own dark pixel changed: %u", c->fby8[10 * TW + TW / 2]);
+
+        /* 7. No layer at all (after the boot splash, before the first window): SurfaceFlinger clears the frame to
+              black; it must reach the panel as white */
+        memset(c->fb, 0, (size_t)TW * TH * 4);     /* what SurfaceFlinger's clear leaves in page 0 */
+        s = run_frame(dev, NULL, 0, 0, 0, &ovl);
+        CHECK(!strncmp(s, "P 0", 3), "empty frame: expected page 0, said='%s'", s);
+        uint32_t e0 = ((uint32_t *)c->fb)[0], em = ((uint32_t *)c->fb)[(TH / 2) * TW + TW / 2], el = ((uint32_t *)c->fb)[TW * TH - 1];
+        CHECK(e0 == 0xffffffffu && em == 0xffffffffu && el == 0xffffffffu, "empty frame is not white: %08x %08x %08x", e0, em, el);
+        /* a frame that has a layer and goes through GLES is left as SurfaceFlinger drew it */
+        memset(c->fb, 0, (size_t)TW * TH * 4);
+        s = run_frame(dev, &app4_h, 0, 1, 0, &ovl);
+        CHECK(!ovl && ((uint32_t *)c->fb)[TW * TH - 1] != 0xffffffffu, "a GLES frame with a layer was painted white");
 
         run_bench();
     } else {

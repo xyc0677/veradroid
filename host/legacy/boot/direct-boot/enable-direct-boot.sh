@@ -11,6 +11,15 @@ VD=${VD:-/mnt/base-us/veradroid}
 STATE="$VD/state"
 SRC="$VD/boot/direct-boot/veradroid-boot.conf"
 DST=/etc/upstart/veradroid-boot.conf
+# Optional second job (Kindle UI kept down while Android boots directly, opt-in via $STATE/direct-boot.nogui).
+# Always installed with the main job (only where the firmware has lab126_gui): switching the option on / off
+# then only touches a file on the user partition, no rootfs remount.
+NSRC="$VD/boot/direct-boot/veradroid-nogui.conf"
+NDST=/etc/upstart/veradroid-nogui.conf
+# Keeps the Java framework down for as long as Android runs after a direct boot (the 20 s guard in veradroid-boot.conf
+# was too short on slow boots: framework_setup failed next to vdkaf and lab126_gui_monitor rebooted the Kindle).
+FSRC="$VD/boot/direct-boot/veradroid-nofw.conf"
+FDST=/etc/upstart/veradroid-nofw.conf
 
 [ -f "$SRC" ] || { echo "ERROR: missing $SRC" >&2; exit 1; }
 [ -f "$VD/boot/veradroid.sh" ] || { echo "ERROR: missing $VD/boot/veradroid.sh" >&2; exit 1; }
@@ -44,6 +53,16 @@ trap 'remount_ro' EXIT
 remount_rw
 cp -f "$SRC" "$DST"
 chmod 0644 "$DST"
+if [ -f "$FSRC" ]; then
+    cp -f "$FSRC" "$FDST"
+    chmod 0644 "$FDST"
+fi
+if [ -f "$NSRC" ] && [ -f /etc/upstart/lab126_gui.conf ]; then
+    cp -f "$NSRC" "$NDST"
+    chmod 0644 "$NDST"
+else
+    rm -f "$NDST"
+fi
 remount_ro
 trap - EXIT
 

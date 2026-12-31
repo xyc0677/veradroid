@@ -3,7 +3,7 @@
 #  1. 离线安装：documents 里同一种离线包有好几个（旧版本没删）时，按文件名里的版本号挑最新的（以前按文件名排序拿第一个，
 #     可能装回旧版本），日志里写选了哪个。VeraDroid-Offline.sh 的 ver_newer / pick_bundle。
 #  2. KUAL “安装 / 更新（联网）”按内核自动选安装器：3.0 / 4.1 内核（老机型）走 static/bootstrap-legacy.sh，
-#     和 VeraDroid-Legacy.sh 一样先说明、10 秒到 2 分钟内再点一次才装（VD_EMUONLY_OK=1）；其他内核 bootstrap.sh + VD_EXPERIMENTAL=1。
+#     和 VeraDroid-Legacy.sh 一样先说明、10 秒到 5 分钟内再点一次才装（VD_EMUONLY_OK=1）；其他内核 bootstrap.sh + VD_EXPERIMENTAL=1。
 #     以前两项都下 bootstrap.sh，老机型上它说“请改用老机型安装脚本”就停了。
 cd "$(dirname "$0")/.." || exit 2
 fail=0
@@ -103,8 +103,8 @@ for kr in 3.0.35-lab126 4.1.15-lab126; do
     run $kr 1003; got " "                                                   # too soon: warning again
     run $kr 1020; got "http://test.invalid/static/bootstrap-legacy.sh exp=1 emu=1"   # 2nd tap 17 s later: legacy installer
     run $kr 1040; got " "                                                   # confirm used up
-    run $kr 1300; got " "; echo "install other-boot 1300" > "$D/bu/veradroid/state/confirm"
-    run $kr 1320; got " "                                                   # other boot id: no
+    run $kr 1400; got " "; echo "install other-boot 1400" > "$D/bu/veradroid/state/confirm"
+    run $kr 1420; got " "                                                   # other boot id: no
 done
 # offline item hands over to documents/VeraDroid-Offline.sh
 printf 'echo "offline $0" > %s/env\n' "$D" > "$D/us/documents/VeraDroid-Offline.sh"

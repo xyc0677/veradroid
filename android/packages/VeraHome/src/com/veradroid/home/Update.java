@@ -350,6 +350,8 @@ final class Update {
                     ok = j.optBoolean("ok", false);
                     if (ok) {
                         Token.put(c, j.optString("token", ""));
+                        String uname = j.optString("username", "").trim();
+                        if (uname.length() > 0) Token.setBoundUser(c, uname);
                         msg = "已绑定这台 Kindle";
                     } else {
                         msg = j.optString("error", "绑定失败");
@@ -363,6 +365,67 @@ final class Update {
                 });
             }
         }, "VeraBind").start();
+    }
+
+    interface BindStatusResult {
+        /** state: 1 = 云端已确认绑定, 0 = 云端未绑定/已解绑, -1 = 网络不可达或校验失败 */
+        void done(int state, String username);
+    }
+
+    /** 轻量后台校验云端绑定状态（#367）：仅在服务器明确返回 ok=true 且无绑定用户时才清理本地令牌，断网不误清。 */
+    static void verifyBindStatus(final Context c, final BindStatusResult cb) {
+        final Context appCtx = c.getApplicationContext();
+        final String tok = Token.get(appCtx);
+        if (tok == null || tok.length() == 0) {
+            new Handler(Looper.getMainLooper()).post(new Runnable() {
+                @Override public void run() { if (cb != null) cb.done(0, ""); }
+            });
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override public void run() {
+                int state = -1;
+                String uname = Token.boundUser(appCtx);
+                HttpURLConnection h = null;
+                InputStream in = null;
+                try {
+                    String url = BASE + "/api/store/status?device_id=" + enc(deviceId(appCtx)) + "&token=" + enc(tok);
+                    h = (HttpURLConnection) new URL(url).openConnection();
+                    h.setConnectTimeout(6000);
+                    h.setReadTimeout(8000);
+                    h.setRequestProperty("User-Agent", "VeraDroid/BindCheck");
+                    int code = h.getResponseCode();
+                    if (code == 200) {
+                        in = h.getInputStream();
+                        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                        byte[] b = new byte[4096]; int n;
+                        while (in != null && (n = in.read(b)) > 0) bo.write(b, 0, n);
+                        JSONObject j = new JSONObject(bo.toString("UTF-8"));
+                        if (j.optBoolean("ok", false)) {
+                            String srvUser = j.optString("username", "").trim();
+                            if (srvUser.length() > 0) {
+                                Token.setBoundUser(appCtx, srvUser);
+                                uname = srvUser;
+                                state = 1;
+                            } else {
+                                Token.clear(appCtx);
+                                uname = "";
+                                state = 0;
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (in != null) try { in.close(); } catch (Exception ignored) { }
+                    if (h != null) h.disconnect();
+                }
+                final int fs = state;
+                final String fu = uname;
+                new Handler(Looper.getMainLooper()).post(new Runnable() {
+                    @Override public void run() { if (cb != null) cb.done(fs, fu); }
+                });
+            }
+        }, "VeraBindCheck").start();
     }
 
     private static JSONObject postJson(String url, String body) throws Exception {

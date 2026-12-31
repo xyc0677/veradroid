@@ -17,6 +17,12 @@ for f in "$S"/*.java; do
 done
 need   "$S/Blocks.java" 'armed = false; Ui\.clickAfterDispatch\(view\)' 'Blocks.fast posts its click'
 need   "$S/Ui.java" 'armed = false; clickAfterDispatch\(view\)' 'Ui.fast posts its click'
+need   "$S/PageScrollView.java" 'if \(!canPageScroll\(\)\) return false;' 'PageScrollView does not intercept taps when content fits in one page'
+forbid "$S/Ui.java" 'if \(view\.isLongClickable\(\) \|\| !view\.isEnabled\(\)\) return false;' 'Ui.fast must handle long-clickable tiles (Wi-Fi/BT) without falling back'
+forbid "$S/Blocks.java" 'if \(view\.isLongClickable\(\) \|\| !view\.isEnabled\(\)\) return false;' 'Blocks.fast must handle long-clickable tiles (Wi-Fi/BT) without falling back'
+need   "$S/BlocksPanel.java" 'Blocks\.fast\(f, true\)' 'BlocksPanel stepBox disallows parent scroll intercept'
+need   "$S/Panel.java" 'Ui\.fast\(loBtn, true\)' 'Panel slider minus button disallows parent scroll intercept'
+need   "$S/Panel.java" 'Ui\.fast\(hiBtn, true\)' 'Panel slider plus button disallows parent scroll intercept'
 need   "$S/PagedBox.java" 'post\(new Runnable\(\) \{ @Override public void run\(\) \{ l\.onPage\(dir\); \} \}\)' 'PagedBox page turn (removeAllViews) posted'
 forbid "$S/PagedBox.java" '^ *listener\.onPage\(' 'PagedBox turns the page inside onTouchEvent'
 

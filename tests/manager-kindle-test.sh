@@ -193,10 +193,45 @@ if [ "$(id -u)" != 0 ]; then
     case "$o" in "bundled [--status] [a b'c]") ;; *) F "arguments must survive su (got $o)" ;; esac
 fi
 
+# ---- #420：没装上的 Oasis 2（4.1 内核，序列号不在表里）诊断报告 ----
+# 以前报“机型 unknown”和“未检测到 /dev/binder 且缺少 kmod/4.1.15-lab126”，用户以为内核没适配；安装停在哪一步也看不到。
+kindle 4.1.15-lab126 ""
+mkdir -p "$K/us/veradroid/logs"
+printf '%s\n' "==== KUAL install.sh online: uid=0 kernel 4.1.15-lab126 fw=Kindle 5.16.2.1.1" \
+    "emulator-only model (4.1 内核（PW4 / 入门款 2019 / Oasis 2 / Oasis 3）, fw 5.16.2.1.1): warning shown, waiting for the second tap" > "$K/us/veradroid/logs/install.log"
+VD_DT_COMPAT="fsl,imx7d-zelda fsl,imx7d " VD_REPORT=$K/us/report.txt run --diagnose
+grep -q '机型/家族 : oa2 / legacy' "$K/us/report.txt" || F "4.1 zelda without pid ns should be oa2: $(grep '机型/家族' "$K/us/report.txt")"
+grep -q '缺少 kmod' "$K/us/report.txt" && F "not installed must not say 缺少 kmod"
+grep -q '尚未安装：这台 Kindle 的内核（4.1.15-lab126）没有自带 binder' "$K/us/report.txt" || F "not installed should explain modules come with the package"
+grep -q '\[10. 安装日志' "$K/us/report.txt" || F "report should include the install log section"
+grep -q 'waiting for the second tap' "$K/us/report.txt" || F "report should carry the install log tail"
+grep -q '安装只点了一次' "$K/us/report.txt" || F "a single tap without confirmation should be called out"
+kindle 4.1.15-lab126 ""
+VD_DT_COMPAT="fsl,imx6sll-rex fsl,imx6sll " VD_REPORT=$K/us/report.txt run --diagnose
+grep -q '机型/家族 : pw4 / legacy' "$K/us/report.txt" || F "4.1 imx6sll wide screen should be pw4: $(grep '机型/家族' "$K/us/report.txt")"
+grep -q '(没有安装日志)' "$K/us/report.txt" || F "no install log should be said plainly"
+
 # ---- KUAL 菜单每项都是管理器认识的参数 ----
 for a in $(sed -n 's/.*veradroid-manager.sh \(--[a-z-]*\)".*/\1/p' host/manager/kual/veradroid-manager/menu.json); do
     grep -q -e "$a|" "$MGR" || F "menu item $a is not handled by the manager"
 done
+
+# 停止：和 KUAL 停止一样 cd /、带停止原因；stop.sh 卡住时最多等 VD_STOP_WAIT 秒（#529 退出超时保护以后，KUAL 界面不能一直挂着）
+kindle 5.15.41-lab126 2.0.170; mkdir -p "$K/work"; sleep 60 >/dev/null 2>&1 & _andr=$!; echo $_andr > "$K/work/pid"
+printf '#!/bin/sh
+pwd > "%s/out/stop-cwd"; echo "$VD_STOP_REASON" > "%s/out/stop-reason"; kill %s
+' "$K" "$K" "$_andr" > "$K/top/veradroid/boot/stop.sh"
+run --stop; rc=$?
+{ [ "$rc" = 0 ] && grep -q '已停止' "$K/out/log"; } || F "stop should succeed: $(tail -2 "$K/out/log")"
+[ "$(cat "$K/out/stop-cwd" 2>/dev/null)" = / ] || F "stop.sh should run from / (got $(cat "$K/out/stop-cwd" 2>/dev/null))"
+[ "$(cat "$K/out/stop-reason" 2>/dev/null)" = "manager stop" ] || F "stop.sh should get VD_STOP_REASON"
+sleep 60 >/dev/null 2>&1 & _andr=$!; echo $_andr > "$K/work/pid"
+printf '#!/bin/sh
+sleep 20
+' > "$K/top/veradroid/boot/stop.sh"
+_t0=$(date +%s); ( VD_STOP_WAIT=2; export VD_STOP_WAIT; run --stop ); rc=$?; _t1=$(date +%s)
+{ [ "$rc" = 1 ] && [ $((_t1 - _t0)) -lt 10 ] && grep -q '还没做完' "$K/out/log"; } || F "a hung stop.sh must not hang the manager (rc $rc, $((_t1 - _t0)) s)"
+kill $_andr 2>/dev/null; wait $_andr 2>/dev/null
 
 [ "$fail" = 0 ] && echo "PASS manager-kindle-test"
 exit "$fail"

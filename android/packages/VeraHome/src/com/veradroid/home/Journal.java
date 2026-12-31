@@ -26,9 +26,12 @@ import java.util.Locale;
  *     h.N            0..23 点各读了多少毫秒（夜读 / 早读成就）
  *     b.<key>.*      每本书：t 书名 a 作者 p 路径 ms 时长 pg 翻页 s 开始日 l 最近日 f 读完日 n 划线 / 笔记数
  *     books          书的 key 列表（逗号）
+ *     hy.YYYY.N      某一年 0..23 点各读了多少毫秒（年度报告；批 B 起才有）
+ *     goal.* / rs.* / ko.*  阅读目标、按书按天记录的迁移标记、KOReader 导入说明（见 ReadStore）
  *     a.<id>         成就解锁日（yyyyMMdd）
  *     tk.n / tk.<i>  读书票（JSON），从 1 开始编号
  * 书的 key 用书名的哈希：文件改名 / 挪目录以后档案还在（路径只是最近一次的位置）。
+ * 按书按天的明细（阅读速度、预计读完、每日曲线、KOReader 导入）在 ReadStore / ReadStats，key 和这里同一个。
  */
 final class Journal {
     private Journal() { }
@@ -43,7 +46,36 @@ final class Journal {
     static String key(String title, String author, String path) {
         String t = title == null ? "" : title.trim();
         if (t.length() == 0 && path != null) t = Lib.base(new File(path).getName());
-        return Integer.toHexString(("t|" + t).hashCode());   // 只按书名：阅读器里拿不准作者，书库和阅读器要对上同一份档案
+        return ReadStats.titleKey(t);   // 只按书名：阅读器里拿不准作者，书库和阅读器要对上同一份档案
+    }
+
+    private static String keyMemoIn, keyMemoOut;
+
+    /**
+     * 实际用哪份档案（R24）：先按书名找；按书名没有记录时，找最后路径就是这本书的那份——书库改成显示书里的书名（或关掉这个开关）、
+     * 按书名重命名以后，书名变了，档案不能断成两份。只在一边就是文件名时才这样接（同名文件删了又传进另一本书时不并到旧书上）。
+     */
+    static String keyOf(Context c, String title, String author, String path) {
+        String k = key(title, author, path);
+        if (c == null || path == null || path.length() == 0) return k;
+        try {
+            SharedPreferences sp = p(c);
+            if (sp.contains("b." + k + ".t") || sp.contains("b." + k + ".ms")) return k;
+            String memo = path + "\n" + k;
+            synchronized (Journal.class) { if (memo.equals(keyMemoIn) && sp.contains("b." + keyMemoOut + ".p")) return keyMemoOut; }   // 阅读器每翻一页都问
+            java.util.Map<String, ?> all = sp.getAll();
+            String old = BookRename.journalKeyForPath(all, path);
+            if (old == null || old.equals(k)) return k;
+            String fileBase = Lib.base(new File(path).getName());
+            String t = title == null ? "" : title.trim();
+            Object ot = all.get("b." + old + ".t");
+            // 记录上的书名就是这个（上一次已经接过、书名写成了新的）、或一边是文件名
+            if (t.length() == 0 || t.equals(ot) || t.equals(fileBase) || fileBase.equals(ot)) {
+                synchronized (Journal.class) { keyMemoIn = memo; keyMemoOut = old; }
+                return old;
+            }
+        } catch (Throwable ignored) { }
+        return k;
     }
 
     // ------------------------------------------------------------------ recording
@@ -54,15 +86,21 @@ final class Journal {
         SharedPreferences sp = p(c);
         long now = System.currentTimeMillis();
         String d = day(now);
-        int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
+        Calendar now0 = Calendar.getInstance();
+        int hour = now0.get(Calendar.HOUR_OF_DAY);
+        String hy = "hy." + now0.get(Calendar.YEAR) + "." + hour;   // 年度报告：这一年最常几点读
         long dayMs = sp.getLong("x." + d, 0) + ms;    // 毫秒累计，换算成分钟写 m.
-        sp.edit()
+        SharedPreferences.Editor ed0 = sp.edit();
+        if (!sp.contains("hy.since")) ed0.putString("hy.since", d);   // 按年时段从哪天开始记（那一年不完整时图表用全部的）
+        ed0
           .putLong("x." + d, dayMs)
           .putInt("m." + d, (int) (dayMs / 60000L))
           .putLong("h." + hour, sp.getLong("h." + hour, 0) + ms)
+          .putLong(hy, sp.getLong(hy, 0) + ms)
           .putLong("total.ms", sp.getLong("total.ms", 0) + ms)
           .apply();
         pruneMs(sp, d);
+        try { ReadStore.checkDayGoal(c, minutes(c, d) * 60000L); } catch (Throwable ignored) { }
     }
 
     // ------------------------------------------------------------------ 屏保：今日日票
@@ -152,11 +190,19 @@ final class Journal {
         e.apply();
     }
 
-    /** 内置阅读器：这本书又读了 ms 毫秒、翻了 pages 页。 */
+    /** 内置阅读器：这本书又读了 ms 毫秒、翻了 pages 页。按书按天的明细（ReadStore）也记一笔（记在今天）。 */
     static void addBook(Context c, String path, String title, String author, long ms, int pages) {
         if (path == null || (ms <= 0 && pages <= 0)) return;
+        String k = keyOf(c, title, author, path);
+        try { ReadStore.add(c, k, title == null || title.trim().length() == 0 ? Lib.base(new File(path).getName()) : title, author, ms, pages, 0); } catch (Throwable ignored) { }
+        addBookTotals(c, path, title, author, ms, pages);
+    }
+
+    /** 只加这本书的累计（ReadStore.record 自己写按天的明细）。返回书的 key。 */
+    static String addBookTotals(Context c, String path, String title, String author, long ms, int pages) {
+        if (path == null || (ms <= 0 && pages <= 0)) return null;
         SharedPreferences sp = p(c);
-        String k = key(title, author, path);
+        String k = keyOf(c, title, author, path);
         String b = "b." + k + ".";
         String d = today();
         SharedPreferences.Editor e = sp.edit()
@@ -166,11 +212,13 @@ final class Journal {
           .putLong(b + "ms", sp.getLong(b + "ms", 0) + Math.max(0, ms))
           .putInt(b + "pg", sp.getInt(b + "pg", 0) + Math.max(0, pages))
           .putString(b + "l", d)
+          .putLong(b + "lt", System.currentTimeMillis())   // R30“按书”：最后阅读的具体时刻（l 只有日期）
           .putInt("pg." + d, sp.getInt("pg." + d, 0) + Math.max(0, pages));
         if (sp.getString(b + "s", "").length() == 0) e.putString(b + "s", d);
         String books = sp.getString("books", "");
         if (!("," + books + ",").contains("," + k + ",")) e.putString("books", books.length() == 0 ? k : books + "," + k);
         e.apply();
+        return k;
     }
 
     /**
@@ -182,9 +230,10 @@ final class Journal {
     static void notePage(Context c, String path, String title, int page, int total) {
         if (path == null || page <= 0) return;
         SharedPreferences sp = p(c);
-        String k = key(title, "", path), d = today();
+        String k = keyOf(c, title, "", path), d = today();
         if (sp.getInt("dp." + d + "." + k, -1) == page && sp.getInt("b." + k + ".tot", 0) == total) return;
-        SharedPreferences.Editor e = sp.edit().putInt("dp." + d + "." + k, page).putInt("b." + k + ".at", page).putInt("b." + k + ".tot", Math.max(0, total));
+        SharedPreferences.Editor e = sp.edit().putInt("dp." + d + "." + k, page).putInt("b." + k + ".at", page).putInt("b." + k + ".tot", Math.max(0, total))
+            .putLong("b." + k + ".lt", System.currentTimeMillis());
         String dl = sp.getString("dl." + d, "");
         if (!("," + dl + ",").contains("," + k + ",")) e.putString("dl." + d, dl.length() == 0 ? k : dl + "," + k);
         if (sp.getString("b." + k + ".t", "").length() == 0) e.putString("b." + k + ".t", title == null || title.length() == 0 ? Lib.base(new File(path).getName()) : title).putString("b." + k + ".p", path);
@@ -205,8 +254,8 @@ final class Journal {
     static int dayPages(Context c, String d) { return p(c).getInt("pg." + d, 0); }
 
     /** 每本书的档案字段（日票用）。 */
-    static String bookStr(Context c, String path, String title, String field) { return p(c).getString("b." + key(title, "", path) + "." + field, ""); }
-    static int bookInt(Context c, String path, String title, String field) { return p(c).getInt("b." + key(title, "", path) + "." + field, 0); }
+    static String bookStr(Context c, String path, String title, String field) { return p(c).getString("b." + keyOf(c, title, "", path) + "." + field, ""); }
+    static int bookInt(Context c, String path, String title, String field) { return p(c).getInt("b." + keyOf(c, title, "", path) + "." + field, 0); }
 
     /** 读书票的星级（读完票详情里点评）。 */
     static void setStars(Context c, int no, int stars) {
@@ -218,7 +267,7 @@ final class Journal {
     }
 
     static void setNotes(Context c, String path, String title, String author, int n) {
-        String b = "b." + key(title, author, path) + ".";
+        String b = "b." + keyOf(c, title, author, path) + ".";
         p(c).edit().putInt(b + "n", Math.max(0, n)).apply();
     }
 
@@ -228,7 +277,7 @@ final class Journal {
      */
     static int finish(Context c, String path, String title, String author, String quote) {
         SharedPreferences sp = p(c);
-        String k = key(title, author, path);
+        String k = keyOf(c, title, author, path);
         String b = "b." + k + ".";
         if (sp.getString(b + "f", "").length() > 0) return 0;
         String d = today();
@@ -250,6 +299,7 @@ final class Journal {
             if (quote != null && quote.trim().length() > 0) t.put("quote", clip(quote.trim(), 80));
         } catch (Throwable ignored) { }
         sp.edit().putString(b + "f", d).putInt("tk.n", no).putString("tk." + no, t.toString()).apply();
+        try { ReadStore.checkYearGoal(c); } catch (Throwable ignored) { }
         return no;
     }
 
@@ -262,7 +312,7 @@ final class Journal {
 
     /** 取消“已读”：书的读完日去掉（已经发的票留着，票是纪念）。 */
     static void unfinish(Context c, String path, String title, String author) {
-        p(c).edit().remove("b." + key(title, author, path) + ".f").apply();
+        p(c).edit().remove("b." + keyOf(c, title, author, path) + ".f").apply();
     }
 
     private static String clip(String s, int n) {
@@ -276,6 +326,10 @@ final class Journal {
         int no; String title = "", author = "", path = "", start = "", end = "", quote = "";
         long ms; int pages, notes, stars;
         String device = "";   // 同一账号别的设备发的票（多设备互通）：设备名；本机的为空
+        boolean progress;     // 截至今天的阅读小票（R61 / #459）：现生成、不存，no = 0
+        String status = "读完";   // 票上“状态”：读完 / 读到 N%（progress 票用 ProgressTicket.status）
+        int pct = 100;        // 进度条（progress 票）
+        boolean weread;       // 微信读书在读那本的小票（#717）：start 可能是空的、ms 可能是 -1（接口没给），票上写“—”
         static Ticket of(String json) {
             Ticket t = new Ticket();
             try {
@@ -294,6 +348,29 @@ final class Journal {
                 return (int) Math.max(1, Math.round((b - a) / 86400000.0) + 1);
             } catch (Throwable e) { return 1; }
         }
+    }
+
+    /**
+     * 截至今天的阅读小票（R61 / #459）：书库长按 / 阅读器菜单里随时生成，没读完的书也行。用读完票的模板，
+     * 状态写“读到 N%”（读完的仍写“读完”）；时长 / 翻页 / 划线 / 天数都是到今天为止的。
+     * 这本书一点阅读记录都没有时返回 null（调用方提示，不出空票）。libPct：书库里的百分比，没有给 -1。
+     */
+    static Ticket progressTicket(Context c, String path, String title, String author, int libPct) {
+        String k = keyOf(c, title, author, path);
+        ProgressTicket.Data d = ProgressTicket.fromPrefs(p(c).getAll(), k, libPct);
+        if (!ProgressTicket.hasRecord(d)) return null;
+        String today = today();
+        Ticket t = new Ticket();
+        t.progress = true;
+        t.title = d.title.length() > 0 ? d.title : title == null || title.trim().length() == 0 ? Lib.base(new File(path).getName()) : title.trim();
+        t.author = d.author.length() > 0 ? d.author : author == null ? "" : author.trim();
+        t.path = path;
+        t.start = ProgressTicket.startDate(d, today);
+        t.end = ProgressTicket.endDate(d, today);
+        t.ms = d.ms; t.pages = d.pages; t.notes = d.notes;
+        t.pct = ProgressTicket.percent(d);
+        t.status = ProgressTicket.status(d);
+        return t;
     }
 
     /** 读书票，新的在前：本机的，加上同一账号别的设备的（按书名 + 读完日去重）。 */
@@ -330,9 +407,10 @@ final class Journal {
         return out;
     }
 
+    /** 这天读了几分钟：本机（内置 + 第三方阅读应用）+ 同账号别的设备 + 导入的 KOReader 统计。 */
     static int minutes(Context c, String d) {
         Integer o = otherDays(c).get(d);
-        return Math.min(1440, p(c).getInt("m." + d, 0) + (o == null ? 0 : o));
+        return Math.min(1440, p(c).getInt("m." + d, 0) + (o == null ? 0 : o) + ReadStore.koMinutes(c, d));
     }
 
     // 同一账号别的设备每天读了多少分钟（同步时存在 o.days），解析一次缓存住
@@ -351,7 +429,7 @@ final class Journal {
         }
         return oDays;
     }
-    /** 本机 + 别的设备，每天的分钟数。 */
+    /** 本机 + 别的设备 + 导入的 KOReader 统计，每天的分钟数。 */
     static java.util.Map<String, Integer> allDays(Context c) {
         java.util.Map<String, Integer> m = new java.util.HashMap<String, Integer>(otherDays(c));
         for (java.util.Map.Entry<String, ?> en : p(c).getAll().entrySet())
@@ -360,6 +438,13 @@ final class Journal {
                 Integer o = m.get(d);
                 m.put(d, Math.min(1440, (Integer) en.getValue() + (o == null ? 0 : o)));
             }
+        try {
+            for (java.util.Map.Entry<Integer, Long> en : ReadStore.ledger(c).koDays.entrySet()) {
+                String d = String.valueOf(en.getKey());
+                Integer o = m.get(d);
+                m.put(d, (int) Math.min(1440, en.getValue() / 60000L + (o == null ? 0 : o)));
+            }
+        } catch (Throwable ignored) { }
         return m;
     }
 
@@ -385,7 +470,7 @@ final class Journal {
         return n;
     }
 
-    static long totalMs(Context c) { return p(c).getLong("total.ms", 0) + p(c).getLong("o.total.ms", 0); }
+    static long totalMs(Context c) { return p(c).getLong("total.ms", 0) + p(c).getLong("o.total.ms", 0) + ReadStore.koTotalMs(c); }
 
     static int finishedCount(Context c) { return tickets(c).size(); }
 
@@ -418,7 +503,7 @@ final class Journal {
     }
 
     static long bookMs(Context c, String path, String title, String author) {
-        return p(c).getLong("b." + key(title, author, path) + ".ms", 0);
+        return p(c).getLong("b." + keyOf(c, title, author, path) + ".ms", 0);
     }
 
     // ------------------------------------------------------------------ achievements
@@ -597,6 +682,39 @@ final class Journal {
         }
     }
 
+    /**
+     * #587（KPW6）：清空本机的阅读档案。“重置本机阅读统计”只清 Stats 的时长（read.*），档案是另一份数据，以前没有任何清除入口。
+     * 清掉：每天的分钟数、分时段时长、按书的记录、成就、读书票、累计时长、KOReader 导入的记录、按书按天的明细。
+     * 不动：阅读目标（goal.*）、迁移标记（rs.*，清了会把旧数据再迁一遍）、别的设备同步来的那份（o.*，下次同步服务器还会给）、
+     * 书本身 / 阅读位置 / 书签 / 划线（都不在这份数据里）。返回清掉了多少项。
+     */
+    static int clearAll(Context c) {
+        SharedPreferences sp = p(c);
+        SharedPreferences.Editor e = sp.edit();
+        int n = 0;
+        for (String k : new ArrayList<String>(sp.getAll().keySet())) if (isRecordKey(k)) { e.remove(k); n++; }
+        e.commit();
+        synchronized (Journal.class) { keyMemoIn = null; keyMemoOut = null; }
+        ReadStore.clearAll();
+        try {
+            File[] fs = Store.cache("ticket").listFiles();
+            if (fs != null) for (File f : fs) if (f.isFile()) f.delete();
+        } catch (Throwable ignored) { }
+        return n;
+    }
+
+    /** 这个键是不是阅读记录（清空档案时删）。设置和同步来的别人的数据不算。 */
+    static boolean isRecordKey(String k) {
+        if (k == null) return false;
+        // x.<日期> 是当天的毫秒累计（addTime 用它加上新读的时间再写回 m.<日期>）：不清的话，清空后再读一会儿当天的时间整个回来；
+        // best.streak 是“最长连续天数”，成就检查用它。x.last 只是清理旧 x. 键的日期记号，不算记录。（走查 12-24）
+        return k.startsWith("m.") || k.startsWith("h.") || k.startsWith("b.") || k.startsWith("hy.") || k.startsWith("a.")
+            || k.startsWith("tk.") || k.startsWith("ko.") || k.equals("books") || k.equals("total.ms")
+            || (k.startsWith("x.") && !k.equals("x.last")) || k.equals("best.streak")
+            // 按天的页数 pg.<日期>、当天读过哪些书 dl.<日期>、每本书当天读到的页 dp.<日期>.<书>（走查 12-24：清空前读 3 页、清空后读 6 页，当天记成 9 页）
+            || k.startsWith("pg.") || k.startsWith("dl.") || k.startsWith("dp.");
+    }
+
     /** 关掉互通 / 解绑时：别的设备的数据不再算进来。 */
     static void clearOthers(Context c) {
         p(c).edit().remove("o.days").remove("o.tickets").remove("o.badges").remove("o.total.ms").remove("o.devices").remove("o.at").apply();
@@ -621,6 +739,8 @@ final class Journal {
 
     /** 票上的封面缩略图（后台生成，缓存在应用私有目录）。拿不到返回 null。 */
     static Bitmap ticketCover(Context c, Ticket t, int w, int h) {
+        if (t.weread) return WeRead.cover(c);
+        if (t.progress) return coverFor(c, t.path, w, h);   // 截至今天的小票没有编号，不能用按编号的缓存
         try {
             File cache = new File(Store.cache("ticket"), t.no + "-" + w + "x" + h + ".png");
             if (cache.isFile()) { Bitmap bm = android.graphics.BitmapFactory.decodeFile(cache.getPath()); if (bm != null) return bm; }
@@ -632,6 +752,61 @@ final class Journal {
             try { bm.compress(Bitmap.CompressFormat.PNG, 100, o); } finally { o.close(); }
             return bm;
         } catch (Throwable e) { return null; }
+    }
+
+    // ------------------------------------------------------------------ 按书（R30 / #407）
+
+    /** 每本本地书一条（BookLog.Entry），最近读的在前；进度和“上次打开”再拿阅读器偏好里的补上（第三方阅读器打开的也有时刻）。 */
+    static List<BookLog.Entry> bookLog(Context c) {
+        List<BookLog.Entry> out = BookLog.entries(p(c).getAll());
+        try {   // KOReader 导入的：对上本地书的加到那本上；对不上的单独一条
+            java.util.Map<String, BookLog.Entry> byKey = new java.util.HashMap<String, BookLog.Entry>();
+            for (BookLog.Entry e : out) byKey.put(e.key, e);
+            for (ReadStats.Book b : ReadStore.ledger(c).books.values()) {
+                if (b.koMs <= 0) continue;
+                BookLog.Entry e = byKey.get(b.key);
+                if (e == null) {
+                    e = new BookLog.Entry();
+                    e.key = b.key; e.title = b.title; e.author = b.author;
+                    int f = b.firstDay(), l = b.lastDay();
+                    e.start = f > 0 ? String.valueOf(f) : ""; e.last = l > 0 ? String.valueOf(l) : "";
+                    out.add(e);
+                }
+                e.ms += b.koMs;
+            }
+        } catch (Throwable ignored) { }
+        try {
+            SharedPreferences r = Store.prefs(c, "reader");
+            for (BookLog.Entry e : out) {
+                if (e.path.length() == 0) continue;
+                String q = e.path;
+                if (!r.contains("p:" + q) && !r.contains("d:" + q) && !r.contains("r:" + q)) continue;
+                BookLog.applyReader(e, r.getInt("p:" + q, 0), r.getInt("t:" + q, 0), r.getBoolean("d:" + q, false), r.getLong("r:" + q, 0));
+            }
+        } catch (Throwable ignored) { }
+        BookLog.sort(out);
+        return out;
+    }
+
+    /** 删掉这几本书的阅读记录（BookLog.forget 说明删哪些、不删哪些）。返回删了几本。 */
+    static int forgetBooks(Context c, java.util.Collection<String> keys) {
+        if (keys == null || keys.isEmpty()) return 0;
+        SharedPreferences sp = p(c);
+        try { ReadStore.forget(c, keys); } catch (Throwable ignored) { }   // 按书按天的明细、导入的 KOReader 记录
+        BookLog.Edit ed = BookLog.forget(sp.getAll(), keys);
+        if (ed.empty()) return 0;
+        SharedPreferences.Editor e = sp.edit();
+        for (String k : ed.remove) e.remove(k);
+        for (java.util.Map.Entry<String, String> en : ed.put.entrySet()) e.putString(en.getKey(), en.getValue());
+        e.commit();
+        return keys.size();
+    }
+
+    /** 删书用：这些文件 / 文件夹（paths）对应的阅读记录（按记录里的路径，再按书名 titles 算 key 补上）。 */
+    static java.util.Set<String> keysFor(Context c, java.util.Collection<String> paths, java.util.Collection<String> titles) {
+        List<String> extra = new ArrayList<String>();
+        if (titles != null) for (String t : titles) if (t != null && t.trim().length() > 0) extra.add(key(t, "", null));
+        return BookLog.keysForPaths(p(c).getAll(), paths, extra);
     }
 
     static String fmtDate(String d) {

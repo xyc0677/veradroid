@@ -33,8 +33,11 @@ E
 fi
 
 # 2 stale fast path
-eval "$(fn $B/stop.sh stale_clean)"; eval "$(grep "^STALE_KEEP=" $B/stop.sh)"; [ -n "$STALE_KEEP" ] || fail "$m: no STALE_KEEP"
+# perf/boot-path-x10: stale_clean / STALE_KEEP live in lib/container.sh (stop.sh and veradroid.sh both load it)
+eval "$(fn $B/lib/container.sh stale_clean)"; eval "$(grep "^STALE_KEEP=" $B/lib/container.sh)"; [ -n "$STALE_KEEP" ] || fail "$m: no STALE_KEEP"
+grep -q "^STALE_KEEP=" $B/stop.sh && fail "$m: STALE_KEEP still defined in stop.sh too"
 grep -q '\[ -n "\$STALE" \] && stale_clean' $B/stop.sh || fail "$m: stale_clean is not used for --stale"
+grep -q 'if type stale_clean >/dev/null 2>&1 && stale_clean; then rm -f \$W/stop.clean' $B/veradroid.sh && grep -q '^else sh \$VD/boot/stop.sh --stale' $B/veradroid.sh || fail "$m: veradroid.sh does not check stale_clean in place before stop.sh --stale"
 SYS=/mnt/base-us/system/veradroid; W=$T/w; R=$SYS/rootfs; FZ=$W/freezer/vd; VD_MOUNTS=$T/mounts; VD_ADBKEYS=$T/adb_keys
 pgrep() { [ -n "${FAKE_PG:-}" ] && echo 4242; return 0; }; chroot_pids() { echo "${FAKE_CP:-}"; }; hostns() { [ -n "${FAKE_HOSTNS:-}" ]; }
 mkdir -p $W/starting; for k in $STALE_KEEP; do : > $W/$k; done
@@ -54,6 +57,16 @@ FAKE_HOSTNS=1 FAKE_CP=777; stale_clean && fail "$m: chroot process called clean"
 sleep 30 >/dev/null 2>&1 & AP=$!; echo $AP > $T/stop.pid
 VD_STOP_PIDF=$T/stop.pid stale_clean && fail "$m: a full stop.sh is running but called clean"; kill $AP
 stale_clean || fail "$m: clean again after the checks"
+# perf/resume: what a complete stop left in $W (stop.clean) also counts as clean; anything not on it does not
+for f in cmd.tok aot-index.json hosts; do : > $W/$f; done
+stale_clean && fail "$m: unlisted leftovers called clean without stop.clean"
+printf 'cmd.tok\naot-index.json\nhosts\n' > $W/stop.clean
+stale_clean || fail "$m: leftovers recorded in stop.clean not called clean"
+: > $W/pid; stale_clean && fail "$m: \$W/pid next to stop.clean called clean"; rm -f $W/pid
+: > $W/cmd.tok.x; stale_clean && fail "$m: prefix of a stop.clean name called clean"; rm -f $W/cmd.tok.x
+grep -q 'stale_clean; then rm -f \$W/stop.clean' $B/stop.sh && grep -q '^\[ -n "\$STALE" \] && rm -f \$W/stop.clean' $B/stop.sh || fail "$m: --stale does not consume stop.clean"
+grep -q 'ls -A \$W 2>/dev/null | grep -vx -e stop.clean -e stop.clean.tmp > \$W/stop.clean.tmp' $B/stop.sh || fail "$m: complete stop does not record stop.clean"
+rm -f $W/stop.clean $W/cmd.tok $W/aot-index.json $W/hosts
 unset -f pgrep chroot_pids hostns
 
 # 3 watchdog guard

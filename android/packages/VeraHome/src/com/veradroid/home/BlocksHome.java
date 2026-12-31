@@ -158,11 +158,12 @@ final class BlocksHome {
         if (key >= 10 && key != S_LIBRARY) prefs.edit().putInt("last_blocks_set", key).apply();
         a.syncBar();   // 设置页按用户的状态栏开关显示状态栏，标签页藏掉（#151 #182）
         nav.setActive(key == S_LIBRARY ? HOME : key >= 10 ? ME : key);
+        if (key == HOME) { wereadWatch(); WeRead.maybeRefresh(a); }
         if (key == HOME) { tickClock(); BlocksCards.maybeFetchWeather(a, new BlocksCards.Changed() { @Override public void changed() { if (!a.isFinishing() && !a.isDestroyed() && cur == HOME) { dataChanged(); a.changed(); } } }); }
         if (key == ME) refreshMe();
         if (key >= 10) {   // 左上角“‹ 我的”：写上这一页实际会退回到哪里（从首页“全部”进来的是首页，从全部设置点进来的是全部设置……）
             View bl = v.findViewWithTag(Blocks.BACK_TAG);
-            if (bl instanceof TextView) { String n = backName(); if (!n.contentEquals(((TextView) bl).getText())) ((TextView) bl).setText(n); }
+            if (bl instanceof TextView) { String n = L.t(backName()); if (!n.contentEquals(((TextView) bl).getText())) ((TextView) bl).setText(n); }
         }
         if (key == catKey(HomeActivity.CAT_XFER_)) a.updateTransferInfo();
         a.syncXferTick();
@@ -186,6 +187,7 @@ final class BlocksHome {
         // 不用 isShown()：从应用回来的 onResume 里窗口还没显示，那时正要在第一帧之前把页面换好
         if (cur < 0 || root.getParent() == null || root.getVisibility() != View.VISIBLE) return;
         if (a.touching()) { a.afterTouch(dataChangedLater); return; }   // 手指还按着：抬手、点按处理完再换页（见 HomeActivity.touching）
+        if (cur == HOME) WeRead.maybeRefresh(a);   // 回到桌面：微信读书卡片该刷新就在后台刷新（最多 6 小时一次）
         String s = sig(cur);
         if (!s.equals(sigs.get(cur))) show(cur);
         else if (cur == ME) refreshMe();
@@ -226,9 +228,9 @@ final class BlocksHome {
         switch (key) {
         case HOME: {
             Calendar c = Calendar.getInstance();
-            return caps + "|" + Lib.version() + "|" + prefs.getString(BlocksCards.KEY, BlocksCards.DEFAULT) + "|pz" + prefs.getBoolean("poem_zh", false) + "|" + Stats.weekMs(a) / 60000 + "|" + Stats.bookmarkCount(a)
+            return caps + "|" + Lib.version() + "|" + prefs.getString(BlocksCards.KEY, BlocksCards.DEFAULT) + "|pz" + prefs.getBoolean("poem_zh", false) + "|tc" + prefs.getBoolean(Deco.TodayStub.CLASSIC_KEY, false) + "|hd" + prefs.getBoolean("home_show_date", true) + "|mc" + prefs.getBoolean(Deco.MastheadView.CLASSIC_KEY, false) + "|" + Stats.weekMs(a) / 60000 + "|" + Stats.bookmarkCount(a)
                 + "|" + prefs.getString("la_pkg", "") + "|" + prefs.getLong("la_time", 0) + "|" + BlocksCards.thumbVer + "|" + prefs.getString("blk_readers", "") + "|" + prefs.getLong("wx_at", 0) + prefs.getString("wx_city", "") + "|" + c.get(Calendar.DAY_OF_YEAR)
-                + "|" + a.appsVersion() + "|v" + Vocab.version + "|" + prefs.getString("blk_quick", "") + "|" + a.libOn() + "|d" + Blocks.density(a) + "|sm" + Blocks.simpleMode(a) + "|" + prefs.getInt(Blocks.WALLCARD_KEY, 0) + "|" + prefs.getString("name", "VeraDroid");
+                + "|" + a.appsVersion() + "|v" + Vocab.version + "|" + prefs.getString("blk_quick", "") + "|" + a.libOn() + "|d" + Blocks.density(a) + "|sm" + Blocks.simpleMode(a) + "|" + prefs.getInt(Blocks.WALLCARD_KEY, 0) + "|" + prefs.getString("name", "VeraDroid") + "|wr" + WeRead.version + "|oh" + OneHand.on(a);
         }
         case FILES: return caps + "|" + files.sig();
         case APPS: return appsSig(caps, a.appsVersion());
@@ -239,7 +241,7 @@ final class BlocksHome {
     }
 
     private String appsSig(String caps, long appsVer) {
-        return caps + "|" + appsVer + "|" + prefs.getInt("cols", 3) + "|" + prefs.getInt("iconstyle", 0) + "|" + prefs.getString("blk_pins", "") + prefs.getString("blk_hidden", "") + showHidden + prefs.getInt("sort", 0);
+        return caps + "|" + appsVer + "|" + prefs.getInt("cols", 3) + "|" + prefs.getInt("iconstyle", 0) + "|" + prefs.getString("blk_pins", "") + prefs.getString("blk_hidden", "") + showHidden + prefs.getInt("sort", 0) + "|t" + IconPick.tileVer;
     }
 
     private View build(int key) {
@@ -276,6 +278,7 @@ final class BlocksHome {
     }
 
     boolean back() {
+        if (inSeries()) { closeSeries(); return true; }   // R39：系列页按返回回到全部书
         if (cur >= 10) {
             Blocks.swipe(a, Blocks.DIR_RIGHT, Blocks.KIND_PAGE);
             int next = trail.isEmpty() ? backTo : trail.remove(trail.size() - 1);
@@ -346,17 +349,21 @@ final class BlocksHome {
             }
             // Wi-Fi：圆心在底部的扇形三道弧
             if (wifi >= 0) {
-                float R = d * 9, cx = x - R, by = cy + R * 0.62f, sw = Math.max(1.5f, d * 1.5f);
+                // #393：以前 R = 9dp、圆心 by = cy + 0.62R，三道弧半径 R/3、2R/3、R：整个图形落在 cy-3.4dp ~ cy+6.9dp，
+                // 比旁边的电池（cy±6dp）整体偏下近 2dp、又矮又扁，最里面一道弧贴着圆点，看起来挤成一团。
+                // 改成 R = 10.5dp，内弧从 0.38R 起（圆点和内弧之间留出空隙），图形上下以 cy 居中（外弧顶 = by - R，圆点底 = by + 点半径）
+                float sw = Math.max(1.5f, d * 1.5f), dotR = sw * 1.05f;
+                float R = d * 10.5f, cx = x - R, by = cy + (R - dotR) / 2f;
                 p.setColor(Color.BLACK); p.setStrokeCap(Paint.Cap.ROUND);
                 boolean on = wifi == MiniLogic.WIFI_LINK;
                 p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(sw);
                 for (int i = 1; i <= 3; i++) {
-                    float rr = R * i / 3f;
+                    float rr = R * (0.38f + 0.31f * (i - 1));
                     android.graphics.RectF o = new android.graphics.RectF(cx - rr, by - rr, cx + rr, by + rr);
                     if (on || i == 3) c.drawArc(o, 225, 90, false, p);   // 没连上只剩最外一道弧
                 }
                 p.setStyle(Paint.Style.FILL);
-                if (wifi != MiniLogic.WIFI_OFF) c.drawCircle(cx, by - sw * 0.2f, sw * (on ? 1.1f : 0.8f), p);
+                if (wifi != MiniLogic.WIFI_OFF) c.drawCircle(cx, by, on ? dotR : sw * 0.8f, p);
                 if (wifi == MiniLogic.WIFI_OFF) {   // 关：斜杠
                     p.setStyle(Paint.Style.STROKE);
                     c.drawLine(cx - R * 0.85f, by - R * 1.05f, cx + R * 0.85f, by + R * 0.1f, p);
@@ -387,10 +394,12 @@ final class BlocksHome {
     // ------------------------------------------------------------------ minute tick: only the clock card's text changes
 
     private final List<TextView> clocks = new ArrayList<TextView>();
+    private final List<BatteryCard> batts = new ArrayList<BatteryCard>();   // R65：电量卡片，跟时钟一样每分钟看一眼
     private int tickDay = -1;
     void tickClock() {
         String t = Ui.clock(a);
         for (TextView v : clocks) if (v.isAttachedToWindow() && !t.contentEquals(v.getText())) v.setText(t);
+        for (BatteryCard b : batts) if (b.isAttachedToWindow()) b.refresh(false);   // 电量变 ≥1% / 皮套 / 充电变了 / 满 10 分钟才改字
         int day = Calendar.getInstance().get(Calendar.DAY_OF_YEAR);
         if (tickDay >= 0 && day != tickDay && cur == HOME) dataChanged();   // 过了零点：日期、日历、诗词都换（一天一次）
         tickDay = day;
@@ -408,7 +417,9 @@ final class BlocksHome {
         boolean wide = a.getResources().getDisplayMetrics().widthPixels > a.getResources().getDisplayMetrics().heightPixels;
         return Blocks.caps(a) + "/" + Fonts.weight(a) + "|" + prefs.getString(BlocksCards.KEY, BlocksCards.DEFAULT) + "|" + a.libOn()
             + "|d" + Blocks.density(a) + "|sm" + Blocks.simpleMode(a)
-            + "|" + prefs.getInt(Blocks.WALLCARD_KEY, 0) + "|" + prefs.getString("name", "VeraDroid") + "|" + wide + "|" + (a.libOn() ? Lib.all().size() : 0) + "|g" + greetBucket();
+            + "|" + prefs.getInt(Blocks.WALLCARD_KEY, 0) + "|" + prefs.getString("name", "VeraDroid") + "|" + wide + "|" + (a.libOn() ? Lib.all().size() : 0) + "|g" + greetBucket()
+            + "|mc" + prefs.getBoolean(Deco.MastheadView.CLASSIC_KEY, false)   // 经典刊头（#760）：上面的日期行跟着有无，整页重搭
+            + "|oh" + OneHand.on(a);   // #412 单手模式：首页上面空出一块，整页重搭（不是只换卡片）
     }
     /** 问候语换档（早上 / 中午 / 下午 / 晚上、换日）时首页重搭。 */
     private static int greetBucket() {
@@ -417,20 +428,23 @@ final class BlocksHome {
         return cal.get(java.util.Calendar.DAY_OF_YEAR) * 100 + (hr < 5 ? 0 : hr < 11 ? 1 : hr < 13 ? 2 : hr < 18 ? 3 : 4);
     }
 
-    /** 一张卡片用到的数据（和 sig(HOME) 里的各项对应：每一项都至少落在一张卡片上）。 */
-    private String cardSig(String id) {
+    /** 一张卡片用到的数据（和 sig(HOME) 里的各项对应：每一项都至少落在一张卡片上）+ 这张卡片的大小（长按改大小后只换这一张，#431 模拟器上发现以前不换）。 */
+    private String cardSig(String id) { return cardData(id) + "|cs" + cardSize(id); }
+    private String cardData(String id) {
         int day = Calendar.getInstance().get(Calendar.DAY_OF_YEAR);
         if ("continue".equals(id)) return Lib.version() + "|" + prefs.getString("la_pkg", "") + "|" + prefs.getLong("la_time", 0) + "|" + BlocksCards.thumbVer + "|" + prefs.getString("blk_readers", "") + "|" + a.appsVersion();
         if ("stats".equals(id)) return Stats.weekMs(a) / 60000 + "|" + Stats.bookmarkCount(a);
         // 今日小票：今天读的分钟数 / 页数、连续天数、在读的书进度变了就重画；刊头：每天 + 连续天数
-        if ("today".equals(id)) return Journal.minutes(a, Journal.today()) + "|" + Journal.dayPages(a, Journal.today()) + "|" + Journal.streak(a) + "|" + Lib.version() + "|" + day;
-        if ("masthead".equals(id)) return day + "|" + Journal.streak(a);
+        if ("today".equals(id)) return Journal.minutes(a, Journal.today()) + "|" + Journal.dayPages(a, Journal.today()) + "|" + Journal.streak(a) + "|" + Lib.version() + "|" + day + "|tc" + prefs.getBoolean(Deco.TodayStub.CLASSIC_KEY, false);   // 经典小票开关（#431）
+        if ("masthead".equals(id)) return day + "|" + Journal.streak(a) + "|mc" + prefs.getBoolean(Deco.MastheadView.CLASSIC_KEY, false);
         if ("recent".equals(id)) return String.valueOf(Lib.version());
         if ("weather".equals(id)) return prefs.getLong("wx_at", 0) + prefs.getString("wx_city", "") + "|" + day;
         if ("apps".equals(id)) return prefs.getString("blk_quick", "") + "|" + a.appsVersion();
         if (BlocksCards.isWidget(id)) return String.valueOf(prefs.getInt("wsz_" + BlocksCards.widgetId(id), 1));
         if ("poem".equals(id)) return day + "|" + prefs.getBoolean("poem_zh", false);
         if ("vocab".equals(id)) return day + "|" + Vocab.version + "|" + Vocab.dueCount(a);
+        if (WeRead.CARD_ID.equals(id)) return WeRead.configured(a) + "|" + WeRead.version + "|" + day + WeRead.quoteSig(a);
+        if (BatteryCard.ID.equals(id)) return "bat";   // 电量卡片自己按分钟 tick 改字（tickClock），不因电量变化整卡重搭
         return String.valueOf(day);   // 时钟（日期）、日历
     }
 
@@ -477,14 +491,24 @@ final class BlocksHome {
             while (v != null && v != old) v = v.getParent() instanceof View ? (View) v.getParent() : null;
             if (v == old) clocks.remove(i);
         }
+        for (int i = batts.size() - 1; i >= 0; i--) {
+            View v = batts.get(i);
+            while (v != null && v != old) v = v.getParent() instanceof View ? (View) v.getParent() : null;
+            if (v == old) batts.remove(i);
+        }
     }
 
     private View buildHome() {
         clocks.clear();
+        batts.clear();
         homeSlots.clear();
         homeLayoutSig = homeLayoutSig();
         LinearLayout pg = new LinearLayout(a);
         pg.setOrientation(LinearLayout.VERTICAL);
+        // #412：单手模式以前只有经典风格主页认。方块首页也一样：最上面空出 40% 放大的“下拉面板”按钮，
+        // 问候语（右边的菜单按钮）和卡片挪到下半屏，卡片放不下就照旧翻页
+        View oneHand = OneHand.topSpacer(a);
+        if (oneHand != null) pg.addView(oneHand);
         int n = a.libOn() ? Lib.all().size() : 0;
         String customName = prefs.getString("name", "VeraDroid");
         // #361：设置里“桌面标题”留空 = 不显示问候语（对话框一直这么写，新版首页以前没照做），只留日期一行
@@ -495,7 +519,9 @@ final class BlocksHome {
             @Override public void onClick(View v) { a.mainMenu(); }
         }));
         head.setBackground(new Blocks.Veil());   // 有壁纸时标题行也垫一层白（按“卡片遮盖”的浓淡）
-        pg.addView(head);
+        // #792：标题留空、日期也不显示时，这一行只剩右边的菜单按钮，白占一大块；菜单里的每一项“我的”里都有，整行不要，只留一点边距
+        if (headTitle.length() == 0 && !showHomeDate()) pg.addView(new View(a), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6)));
+        else pg.addView(head);
         pg.addView(tipBox("home_cards", "长按首页上的任意一块，可以移动或隐藏它"));
         LinearLayout cards = new LinearLayout(a);
         cards.setOrientation(LinearLayout.VERTICAL);
@@ -723,10 +749,13 @@ final class BlocksHome {
         final List<String> l0 = BlocksCards.order(a);
         final int i0 = l0.indexOf(id);
         final List<String> labels = new ArrayList<String>();
-        final List<Integer> acts = new ArrayList<Integer>();   // 0 移到最上 1 上移 2 下移 3 移到最下 4 移除 5 管理
+        final List<Integer> acts = new ArrayList<Integer>();   // 0 移到最上 1 上移 2 下移 3 移到最下 4 移除 5 管理 6 大小 7 微信读书卡片的那句话
         if (i0 > 0) { if (i0 > 1) { labels.add("移到最上"); acts.add(0); } labels.add("上移一格"); acts.add(1); }
         if (i0 >= 0 && i0 < l0.size() - 1) { labels.add("下移一格"); acts.add(2); if (i0 < l0.size() - 2) { labels.add("移到最下"); acts.add(3); } }
-        if (!BlocksCards.isWidget(id)) { labels.add("卡片大小：" + CARD_SIZE_L[cardSize(id)] + "…"); acts.add(6); }
+        // 微信读书卡片：那句话显示什么（#671）。卡片上的长按都归这个菜单（attachLong 会盖掉卡片自己接的长按），所以入口放在这里
+        if (WeRead.CARD_ID.equals(id) && WeRead.configured(a)) { labels.add(0, "卡片上的那句话…"); acts.add(0, 7); }
+        if (WeRead.CARD_ID.equals(id) && WeRead.ticket(a) != null) { labels.add(1, "在读这本的阅读小票"); acts.add(1, 8); }
+        if (!BlocksCards.isWidget(id)) { labels.add("卡片和文字大小：" + CARD_SIZE_L[cardSize(id)] + "…"); acts.add(6); }
         labels.add("从首页移除"); acts.add(4);
         labels.add("管理首页卡片…"); acts.add(5);
         new VeraDialog.Builder(a).title(BlocksCards.name(a, id)).items(labels.toArray(new String[0]), new VeraDialog.OnPick() {
@@ -735,11 +764,15 @@ final class BlocksHome {
                 List<String> l = BlocksCards.order(a);
                 int i = l.indexOf(id);
                 if (act == 5) { backTo = HOME; go(S_CARDS); return; }
+                if (act == 8) { JournalActivity.openWeRead(a); return; }
+                if (act == 7) { WeReadViews.quoteDialog(a); return; }
                 if (act == 6) {
                     new VeraDialog.Builder(a).title("「" + BlocksCards.name(a, id) + "」的大小").items(CARD_SIZE_L, new VeraDialog.OnPick() {
                         @Override public void onPick(int k) {
                             Store.prefs(a, "home").edit().putInt("cardsize_" + id, k).commit();
                             flashCard = id;
+                            // 卡片大小不在首页签名里：不作废的话 show(HOME) 认为没变，要等下次重搭才变大小（#431 模拟器上发现）
+                            invalidate(HOME);
                             show(HOME); a.changed();
                         }
                     }).negative("取消", null).show();
@@ -748,7 +781,7 @@ final class BlocksHome {
                 if (i < 0) return;
                 if (act == 4) {
                     if (BlocksCards.isWidget(id)) BlocksCards.removeWidget(a, BlocksCards.widgetId(id)); else { l.remove(i); BlocksCards.save(a, l); }
-                    UiMode.guide(a, "已从首页移除「" + BlocksCards.name(a, id) + "」。要找回：首页右上角 ⋮ ›“添加 / 管理卡片”");
+                    UiMode.guide(a, "已从首页移除「" + BlocksCards.name(a, id) + "」。要找回：我的 › 首页卡片与外观");
                 } else {
                     l.remove(i);
                     int j = act == 0 ? 0 : act == 1 ? i - 1 : act == 2 ? i + 1 : l.size();
@@ -775,6 +808,8 @@ final class BlocksHome {
             if ("poem".equals(id)) return poemCard();
             if ("apps".equals(id)) return quickAppsCard();
             if ("vocab".equals(id)) return vocabCard();
+            if (WeRead.CARD_ID.equals(id)) return wereadCard();
+            if (BatteryCard.ID.equals(id)) return batteryCard();
             if (BlocksCards.isWidget(id)) return widgetCard(BlocksCards.widgetId(id));
         } catch (Throwable t) { android.util.Log.w("VeraHome", "card " + id + ": " + t); }
         return null;
@@ -862,7 +897,7 @@ final class BlocksHome {
         card.setOrientation(LinearLayout.VERTICAL);
         // 2026-12 重建：不再是双线框里的一行。栏目头“继续阅读”（右边写多久以前）+ 大封面和大书名，像书店首页的主推位
         card.setBackground(new Blocks.Open(0, 0));
-        card.setPadding(0, 0, 0, dp(4));
+        card.setPadding(0, 0, 0, dp(Math.max(2, Density.continuePadDp(Blocks.density(a)) - 6)));   // 标准档 4，跟着桌面密度
         card.addView(homeHead(next != null ? "下一本" : book == null && app == null ? "开始阅读" : "继续阅读", null, null));
         if (next != null) card.addView(bookRow(next));
         else if (book == null && app == null) card.addView(emptyRow());
@@ -879,6 +914,12 @@ final class BlocksHome {
      * 首页栏目头：小号粗体标题（字距略开）+ 下面一道 2 像素粗线；右边可以有一行小字或一个“全部 ›”链接（more 不为 null 时可点）。
      * 首页每一块（继续阅读、最近阅读……）都用它开头，整页一个节奏。
      */
+    /** 页头要不要写日期。经典刊头（#760）自己有大号日期和农历：首页放着它时上面不再写一遍 */
+    private boolean showHomeDate() {
+        return prefs.getBoolean("home_show_date", true)
+            && !(Deco.MastheadView.classic(a) && !LaunchGuard.safe && BlocksCards.order(a).contains("masthead"));
+    }
+
     /** 首页页头：大号问候语（自定义了名字就是“下午好，名字”），下面一行日期 · 星期 · 农历。 */
     private LinearLayout greetHead(String custom, View right) {
         java.util.Calendar cal = java.util.Calendar.getInstance();
@@ -899,15 +940,19 @@ final class BlocksHome {
         t.setEllipsize(TextUtils.TruncateAt.END);
         t.setTag(Blocks.TITLE_TAG);
         if (!noGreet) l.addView(t);
-        String date = "zh".equals(L.lang()) ? (cal.get(java.util.Calendar.MONTH) + 1) + "月" + cal.get(java.util.Calendar.DAY_OF_MONTH) + "日  星期" + BlocksCards.weekday(cal)
-            : L.dateFormat("M月d日 EEE").format(cal.getTime());
-        try {
-            String[] lu = Lunar.lunar(cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH) + 1, cal.get(java.util.Calendar.DAY_OF_MONTH));
-            if (lu != null) date += "  ·  " + Lunar.label(lu);
-        } catch (Throwable ignored) { }
-        TextView dt = Ui.text(a, date, 15, false);
-        dt.setPadding(0, noGreet ? dp(4) : dp(6), 0, 0);
-        l.addView(dt);
+        boolean showDate = showHomeDate();
+        if (showDate) {
+            String date = "zh".equals(L.lang()) ? (cal.get(java.util.Calendar.MONTH) + 1) + "月" + cal.get(java.util.Calendar.DAY_OF_MONTH) + "日  星期" + BlocksCards.weekday(cal)
+                : L.dateFormat("M月d日 EEE").format(cal.getTime());
+            try {
+                String[] lu = Lunar.lunar(cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH) + 1, cal.get(java.util.Calendar.DAY_OF_MONTH));
+                if (lu != null) date += "  ·  " + Lunar.label(lu);
+            } catch (Throwable ignored) { }
+            TextView dt = Ui.text(a, date, 15, false);
+            dt.setPadding(0, noGreet ? dp(4) : dp(6), 0, 0);
+            l.addView(dt);
+        }
+        if (noGreet && !showDate && right == null) h.setPadding(dp(20), dp(4), dp(16), 0);
         h.addView(l, Blocks.weight(1));
         if (right != null) h.addView(right);
         greetDay = cal.get(java.util.Calendar.DAY_OF_YEAR) * 100 + (hr < 5 ? 0 : hr < 11 ? 1 : hr < 13 ? 2 : hr < 18 ? 3 : 4);
@@ -921,6 +966,7 @@ final class BlocksHome {
         LinearLayout.LayoutParams lp = Blocks.match();
         lp.leftMargin = dp(20); lp.rightMargin = dp(18); lp.topMargin = dp(4); lp.bottomMargin = dp(8);
         t.setLayoutParams(lp);
+        UiMode.showAfterOobe(a, t);
         return t;
     }
 
@@ -1144,6 +1190,225 @@ final class BlocksHome {
         r.addView(Blocks.vrule(a), vp);
         r.addView(t2, Blocks.weight(1));
         return r;
+    }
+
+    /** 微信读书卡片的数据在后台取到 / 管理网页里连上或断开了：在首页就只重搭这一张（patchHome），不在首页等回来再说。 */
+    private void wereadWatch() {
+        WeRead.setListener(new Runnable() { @Override public void run() {
+            if (!a.isFinishing() && !a.isDestroyed() && cur == HOME) { dataChanged(); a.changed(); }
+        } });
+    }
+
+    /**
+     * 微信读书（R28，官方开放接口，见 WeReadApi）。R58（#457）照用户的 iOS 小组件重画：
+     *   上面左边今日阅读大字（数字大、单位小），右边本周 7 根柱子（今天实心黑、标签加粗）；
+     *   中间在读的书：封面缩略图 + 书名 + 作者 · 已读 N% + 进度条；
+     *   再下面最新一条划线（只在本机显示，最多两行）；
+     *   底部一行“本月 X 小时 · 本周 Y 小时 · 比上周日均 +4%”，按实际宽度挑放得下的写法（FitText），不截断。
+     * 缺数据的块整块不画（WeReadApi.view：没有按天的数据就没有柱子，大字改成本周总时长；缓存是上一周的就标“上次取到的一周”）。
+     * 没在管理网页连接（没有 Key）时不显示。点一下打开微信读书 App（装了的话）。没有动画，数据变了只重搭这一张（刷新频率不变：最多 6 小时一次）。
+     */
+    private View wereadCard() {
+        if (!WeRead.configured(a)) return null;
+        LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        ResolveInfo app = null;
+        for (String p : WeRead.APP_PKGS) if ((app = a.findApp(p)) != null) break;
+        final ResolveInfo wr = app;
+        View.OnClickListener open = wr == null ? null : new View.OnClickListener() { @Override public void onClick(View v) { openApp(wr); } };
+        LinearLayout head = homeHead("微信读书", wr == null ? "来自微信读书" : "打开 ›", open);
+        FrameLayout refBtn = new FrameLayout(a);
+        refBtn.setPadding(dp(12), dp(8), dp(6), dp(2));
+        refBtn.setContentDescription(L.t("刷新微信读书"));
+        refBtn.addView(new Icons.IconView(a, Icons.Kind.REFRESH), new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER));
+        refBtn.setClickable(true);
+        refBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { WeRead.manualRefresh(a); } });
+        Blocks.fast(refBtn, true);
+        head.addView(refBtn, Math.max(1, head.getChildCount() - 1));
+        // 统计（#717）：近 12 个月的时长、热力格、今年读得最久的书；点卡片上面的时长也进去
+        final View.OnClickListener stats0 = new View.OnClickListener() { @Override public void onClick(View v) {
+            a.startActivity(new Intent(a, ReadStatsActivity.class).putExtra("tab", ReadStatsActivity.T_WEREAD));
+        } };
+        TextView stBtn = Ui.text(a, "统计 ›", 13, false);
+        stBtn.setPadding(dp(12), dp(8), dp(6), dp(2));
+        stBtn.setClickable(true);
+        stBtn.setOnClickListener(stats0);
+        Blocks.fast(stBtn, true);
+        head.addView(stBtn, Math.max(1, head.getChildCount() - 2));
+        box.addView(head);
+        org.json.JSONObject d = WeRead.card(a);
+        if (d == null || !d.has("at")) {
+            String why = d != null && d.has("err") ? d.optString("err") : "Wi-Fi 开着、回到首页时去取";
+            box.addView(Blocks.empty(a, Icons.Kind.BOOK, d != null && d.has("err") ? "还没取到微信读书的数据" : "正在从微信读书取数据", why, d == null || !d.has("err")), Blocks.match());
+            return box;
+        }
+        WeReadApi.Card v = WeRead.cardView(a, d);
+        // ---- 上：今日大字 + 一周柱子
+        long bigSec; String bigLabel, bigCap;
+        if (v.todaySec >= 0) { bigSec = v.todaySec; bigLabel = "今日阅读"; bigCap = "Today"; }
+        else if (v.weekSec >= 0) { bigSec = v.weekSec; bigLabel = "本周阅读"; bigCap = "This week"; }
+        else if (v.staleWeekSec >= 0) { bigSec = v.staleWeekSec; bigLabel = "上次取到的一周"; bigCap = "Last fetched week"; }
+        else { bigSec = -1; bigLabel = null; bigCap = null; }
+        if (bigSec >= 0 || v.hasBars()) {
+            LinearLayout top = new LinearLayout(a);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(Gravity.BOTTOM);
+            top.setPadding(0, dp(12), 0, dp(12));
+            if (bigSec >= 0) {
+                LinearLayout l = new LinearLayout(a);
+                l.setOrientation(LinearLayout.VERTICAL);
+                TextView big = new TextView(a);
+                big.setTextColor(Color.BLACK);
+                Fonts.title(big);
+                big.setText(bigDuration(bigSec));   // 不设单行：极窄时“1 小时 / 23 分钟”换行，也不截断
+                big.setIncludeFontPadding(false);
+                l.addView(big);
+                LinearLayout cl = new LinearLayout(a);
+                cl.setOrientation(LinearLayout.HORIZONTAL);
+                cl.setGravity(Gravity.CENTER_VERTICAL);
+                cl.setPadding(0, dp(6), 0, 0);
+                TextView cap = Blocks.cap(a, bigCap);
+                cap.setPadding(0, 0, dp(8), 0);
+                cl.addView(cap);
+                TextView lb = Ui.text(a, bigLabel, 13, false);
+                lb.setMaxLines(2);
+                cl.addView(lb);
+                l.addView(cl);
+                top.addView(l, Blocks.weight(1));
+            }
+            if (v.hasBars()) {
+                WeReadViews.WeekBars bars = new WeReadViews.WeekBars(a);
+                bars.setData(v.daily, v.today, WeReadApi.weekdayLabels(L.lang()));
+                LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, dp(76), 1);
+                bp.leftMargin = dp(12);
+                top.addView(bars, bp);
+            }
+            top.setBackground(new Blocks.Open(0, Blocks.hairline(a)));
+            top.setClickable(true);
+            top.setOnClickListener(stats0);
+            Blocks.fast(top);
+            box.addView(top, Blocks.match());
+        }
+        // ---- 中：在读的书
+        if (v.hasBook()) {
+            LinearLayout row = new LinearLayout(a);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(12), 0, dp(4));
+            Bitmap cv = WeRead.cover(a);
+            if (cv != null) {
+                FrameLayout cf = new Blocks.RoundBox(a);
+                ImageView iv = new ImageView(a);
+                iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                iv.setImageBitmap(cv);
+                cf.addView(iv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(dp(44), dp(62));
+                cp.rightMargin = dp(14);
+                cf.setClickable(true);   // 点封面 = 这本书的阅读小票（#717）
+                cf.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View x) { JournalActivity.openWeRead(a); } });
+                Blocks.fast(cf, true);
+                row.addView(cf, cp);
+            }
+            LinearLayout col = new LinearLayout(a);
+            col.setOrientation(LinearLayout.VERTICAL);
+            TextView now = Ui.text(a, "现在在读", 12, false);
+            col.addView(now);
+            TextView tt = Ui.text(a, v.title, 17, true);
+            tt.setSingleLine(true);
+            tt.setEllipsize(TextUtils.TruncateAt.END);   // 书名太长在词尾省略（不影响数字）
+            col.addView(tt);
+            String sub = v.author == null ? "" : v.author;
+            if (v.progress >= 0) sub = (sub.length() > 0 ? sub + " · " : "") + L.f("已读 {0}%", v.progress);
+            if (sub.length() > 0) {
+                TextView st = new TextView(a);
+                st.setTextSize(Ui.textSp(13) * Ui.uiScale(a));
+                st.setTextColor(Color.BLACK);
+                Fonts.apply(st, false);
+                st.setText(sub);   // 已经翻译过（作者名不查表）
+                st.setSingleLine(true);
+                st.setEllipsize(TextUtils.TruncateAt.START);   // 放不下先省掉作者名前面，“已读 N%”总在
+                col.addView(st);
+            }
+            if (v.progress >= 0) {
+                LevelBar pb = new LevelBar(a);
+                pb.setMax(100);
+                pb.setValue(v.progress);
+                pb.setEnabled(false);
+                pb.setClickable(false);
+                LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(10));
+                pp.topMargin = dp(6);
+                col.addView(pb, pp);
+            }
+            row.addView(col, Blocks.weight(1));
+            box.addView(row, Blocks.match());
+        }
+        // ---- 最新一条划线
+        if (v.markText != null) {
+            TextView q = Ui.text(a, "“" + v.markText + "”", 15, false);
+            q.setMaxLines(2);
+            q.setEllipsize(TextUtils.TruncateAt.END);
+            q.setLineSpacing(0, 1.15f);
+            q.setPadding(0, dp(10), 0, 0);
+            box.addView(q, Blocks.match());
+            if (v.markTitle != null && v.markTitle.length() > 0) {
+                TextView src = Ui.text(a, v.quoteMode == WeReadApi.Q_RANDOM ? L.f("—— 划线 ·《{0}》", v.markTitle) : "—— 最新划线 ·《" + v.markTitle + "》", 12, false);
+                src.setGravity(Gravity.RIGHT);
+                src.setSingleLine(true);
+                src.setEllipsize(TextUtils.TruncateAt.END);
+                box.addView(src, Blocks.match());
+            }
+        }
+        // ---- 底部：本月 · 本周 · 对比（按宽度挑写法，不截断）
+        List<String> stats = WeReadApi.statsVariants(v, new WeReadApi.Tr() {
+            @Override public String f(String zh, Object... args) { return L.f(zh, args); }
+        });
+        if (!stats.isEmpty()) {
+            WeReadViews.FitText ft = new WeReadViews.FitText(a, 13);
+            ft.setVariants(stats);
+            ft.setPadding(0, dp(10), 0, 0);
+            box.addView(ft, Blocks.match());
+        }
+        String when = L.dateFormat("M月d日 HH:mm").format(new java.util.Date(d.optLong("at", 0)));
+        String foot;
+        if (d.optInt("errKind", 0) == WeReadApi.E_AUTH) foot = WeReadApi.MSG_INVALID + "（在管理网页的“微信读书”里粘贴新的 Key）";
+        else if (d.has("err") && d.optLong("tryAt", 0) > d.optLong("at", 0)) foot = "离线 · 上次更新 " + when;
+        else foot = "更新于 " + when + " · 数据来自微信读书";
+        TextView ft = Ui.text(a, foot, 12, false);   // 美术走查：卡片最小字号统一 12（原 11）
+        ft.setPadding(0, dp(4), 0, 0);
+        ft.setMaxLines(2);
+        box.addView(ft);
+        if (open != null) { box.setClickable(true); box.setOnClickListener(open); Blocks.fast(box); }
+        // 长按卡片出来的是首页卡片的通用菜单（cardMenu），“卡片上的那句话…”在那个菜单的第一项（#671）
+        return box;
+    }
+
+    /** 大字时长：数字大（40sp，书页数字的字体）、单位小（16sp）：“1 小时 23 分钟”“42 分钟”。单位按界面语言。 */
+    private CharSequence bigDuration(long sec) {
+        long[] hm = WeReadApi.hm(sec);
+        float sc = Ui.uiScale(a);
+        android.text.SpannableStringBuilder b = new android.text.SpannableStringBuilder();
+        String[] u = WeReadApi.units(L.lang());
+        if (hm[0] > 0) { bigPart(b, String.valueOf(hm[0]), 40 * sc); bigPart(b, " " + u[0] + " ", 16 * sc); }
+        if (hm[0] == 0 || hm[1] > 0) { bigPart(b, String.valueOf(hm[1]), 40 * sc); bigPart(b, " " + u[1], 16 * sc); }
+        return b;
+    }
+
+    private void bigPart(android.text.SpannableStringBuilder b, String s, float sp) {
+        int st = b.length();
+        b.append(s);
+        b.setSpan(new android.text.style.AbsoluteSizeSpan(Math.round(sp), true), st, b.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
+    /** 电量（R65 / #468）：Oasis 1 带皮套时“主机 / 皮套”两根电量条，别的机型一根电量条 + 估的续航。点开电量统计。 */
+    private View batteryCard() {
+        View.OnClickListener open = new View.OnClickListener() { @Override public void onClick(View v) {
+            a.startActivity(new Intent(a, StatsActivity.class).addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)); a.overridePendingTransition(0, 0); } };
+        BatteryCard c = new BatteryCard(a, homeHead("电量", "耗电统计", open));
+        c.setClickable(true);
+        c.setOnClickListener(open);
+        Blocks.fast(c);
+        batts.add(c);
+        return c;
     }
 
     /** 生词复习（R2）：今天要复习几个、第一个是什么词；点开生词本。没有生词时一行说明怎么加。 */
@@ -1415,15 +1680,56 @@ final class BlocksHome {
 
     // ------------------------------------------------------------------ 全部书（首页“最近阅读”的“全部”）
 
-    private int libSort, libPage, libPer;
+    private int libSort, libPage, libPer, libView = -1;
+    /** R39 系列页：点开一摞后只列这一系列的各卷；null = 全部书。libShelfPage = 进去前在第几页。 */
+    private String libSeries, libSeriesTitle = "";
+    private int libShelfPage;
+    private TextView libSeriesBar;
     private LinearLayout libGrid;
+    private Icons.IconView libViewIcon;
     private Blocks.Pager libPager;
+    private TextView libFmtBtn;
+
+    private static String libFmtLabel() { return L.t(Lib.formatFiltered() ? "格式（已筛选）" : "格式"); }
 
     private View buildLibrary() {
         LinearLayout pg = new LinearLayout(a);
         pg.setOrientation(LinearLayout.VERTICAL);
+        // 右上角：封面网格 / 封面列表 / 纯文字列表（各视图各记各的）
+        if (libView < 0) libView = ShelfRows.get(a, "blocks_lib", ShelfRows.GRID);
+        View vb = Icons.bar(a, ShelfRows.icon(libView), 24, new View.OnClickListener() { @Override public void onClick(View v) {
+            ShelfRows.pick(a, "blocks_lib", libView, false, new ShelfRows.Picked() { @Override public void picked(int m) {
+                if (m == libView) return;
+                libView = m; libPage = 0;
+                if (libViewIcon != null) libViewIcon.setKind(ShelfRows.icon(m));
+                renderLibrary(); a.changed();
+            } });
+        } });
+        libViewIcon = (Icons.IconView) ((ViewGroup) vb).getChildAt(0);
+        // 套一层 FrameLayout：Blocks.headLinks 会把 LinearLayout 里不是文字的孩子当成按钮间的空隙压成 0 宽（图标就看不见了）
+        FrameLayout vbox = new FrameLayout(a);
+        vbox.addView(vb);
+        // #425：右上角视图图标左边一个“格式”文字入口（多选，只显示勾上的格式；筛过时写“格式（已筛选）”）
+        LinearLayout right = new LinearLayout(a);
+        right.setOrientation(LinearLayout.HORIZONTAL);
+        right.setGravity(Gravity.CENTER_VERTICAL);
+        libFmtBtn = Ui.text(a, libFmtLabel(), 16, false);
+        libFmtBtn.setGravity(Gravity.CENTER);
+        libFmtBtn.setMinHeight(dp(48));
+        libFmtBtn.setPadding(dp(8), 0, dp(14), 0);
+        libFmtBtn.setClickable(true);
+        libFmtBtn.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+            a.formatFilterDialog(new Runnable() { @Override public void run() {
+                libPage = 0;
+                if (libFmtBtn != null) libFmtBtn.setText(libFmtLabel());
+                renderLibrary(); a.changed();
+            } });
+        } });
+        Blocks.fast(libFmtBtn);
+        right.addView(libFmtBtn);
+        right.addView(vbox);
         pg.addView(Blocks.subHead(a, "首页", new View.OnClickListener() {
-            @Override public void onClick(View v) { back(); } }, "全部书 · " + Lib.all().size(), null));
+            @Override public void onClick(View v) { back(); } }, "全部书 · " + Lib.all().size(), right));
         LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), 0, dp(18), dp(6));
@@ -1443,6 +1749,16 @@ final class BlocksHome {
             box.addView(new Blocks.SegBar(a, labels, cur.length() > 0 ? 1 + show.indexOf(cur) : 0, new Blocks.SegBar.Listener() {
                 @Override public void onPick(int i) { Lib.setActiveShelf(a, i == 0 ? "" : show.get(i - 1)); libPage = 0; renderLibrary(); a.changed(); } }), sp);
         }
+        // R39：系列页时多一行“‹ 系列名 · 已读 3/12”，点它回到全部书（平时不占地方）
+        libSeriesBar = Ui.text(a, "", 16, true);
+        libSeriesBar.setPadding(0, dp(10), 0, dp(4));
+        libSeriesBar.setSingleLine(true);
+        libSeriesBar.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        libSeriesBar.setClickable(true);
+        libSeriesBar.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { closeSeries(); } });
+        Blocks.fast(libSeriesBar);
+        libSeriesBar.setVisibility(libSeries != null ? View.VISIBLE : View.GONE);
+        box.addView(libSeriesBar, Blocks.match());
         PagedBox grid = new PagedBox(a);
         grid.setOrientation(LinearLayout.VERTICAL);
         grid.setListener(new PagedBox.Listener() { @Override public void onPage(int dir) { turnLibrary(dir); } });
@@ -1476,6 +1792,7 @@ final class BlocksHome {
     }
 
     private void turnLibrary(int dir) {
+        Perf.measure(a.perfRoot(), "blocks library page");
         int before = libPage;
         if (libPage + dir >= 0) Blocks.swipe(a, dir > 0 ? Blocks.DIR_UP : Blocks.DIR_DOWN, Blocks.KIND_LIST);
         libPage = Math.max(0, libPage + dir);
@@ -1483,16 +1800,50 @@ final class BlocksHome {
         if (before != libPage) a.changed();
     }
 
+    private int libRowH() { return libView == ShelfRows.TEXT ? dp(62) : dp(96); }
+
+    /** 封面列表 / 纯文字列表：一行一本，下面一道细线。 */
+    private void renderLibraryRows(List<Lib.Book> all, int from, int to, List<Lib.Book> missing) {
+        for (int i = from; i < to; i++) {
+            if (i > from) libGrid.addView(Blocks.hair(a));
+            Lib.Book b = all.get(i);
+            LinearLayout r = libView == ShelfRows.COVERS ? ShelfRows.coverRow(a, b, libRowH(), missing) : ShelfRows.textRow(a, b);
+            r.setPadding(dp(2), 0, dp(4), 0);
+            libGrid.addView(r, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, libRowH() - 1));
+        }
+    }
+
     private void renderLibrary() {
         if (libGrid == null || libPer <= 0) return;
         libGrid.removeAllViews();
         String shelf = Lib.activeShelf(a);
-        List<Lib.Book> all = Lib.sorted(libSort, Lib.FILTER_ALL, null, shelf.length() > 0 ? Lib.shelfBooks(a, shelf) : null);
-        int pages = Math.max(1, (all.size() + libPer - 1) / libPer);
+        List<Lib.Book> all = null;
+        if (libSeries != null && Lib.groupSeries) {
+            all = Lib.volumes(libSeries);
+            if (all.size() < 2) all = null;   // 这一摞散了：回到全部书
+        }
+        if (all == null) {
+            if (libSeries != null) { libSeries = null; libPage = libShelfPage; }
+            // R39：同一系列叠成一摞（设置里可以关）
+            all = Lib.shelf(a, libSort, Lib.FILTER_ALL, shelf.length() > 0 ? Lib.shelfBooks(a, shelf) : null);
+        }
+        if (libSeriesBar != null) {
+            int vis = libSeries != null ? View.VISIBLE : View.GONE;
+            if (libSeries != null) {
+                int done = 0;
+                for (Lib.Book b : all) if (b.percent >= 100) done++;
+                libSeriesBar.setText("‹ " + libSeriesTitle + " · " + L.f("已读 {0}", done + "/" + all.size()));
+            }
+            if (libSeriesBar.getVisibility() != vis) libSeriesBar.setVisibility(vis);   // 高度变了：书格的布局回调会按新高度重排一次
+        }
+        boolean grid = libView == ShelfRows.GRID || libView < 0;
+        int per = grid ? libPer : Math.max(1, (libGridH > 0 ? libGridH : a.getResources().getDisplayMetrics().heightPixels - dp(300)) / libRowH());
+        int pages = Math.max(1, (all.size() + per - 1) / per);
         if (libPage >= pages) libPage = pages - 1;
         List<Lib.Book> missing = new ArrayList<Lib.Book>();
         LinearLayout row = null;
-        int from = libPage * libPer, to = Math.min(all.size(), from + libPer);
+        int from = libPage * per, to = Math.min(all.size(), from + per);
+        if (!grid) { renderLibraryRows(all, from, to, missing); from = to; }
         for (int i = from; i < to; i++) {
             if ((i - from) % 3 == 0) { row = new LinearLayout(a); libGrid.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, libCellH())); }
             final Lib.Book b = all.get(i);
@@ -1508,7 +1859,8 @@ final class BlocksHome {
             TextView t = BlocksCards.line(a, b.title, 14, true);
             t.setPadding(0, dp(4), 0, 0);
             col.addView(t);
-            col.addView(BlocksCards.line(a, (b.author == null || b.author.length() == 0 ? " " : b.author), 12, false));   // 第二十五轮：没作者时不再写“TXT”（封面角上已有格式角标），留空行保持一排封面一样高
+            col.addView(BlocksCards.line(a, b.isStack() ? L.f("系列 · {0} 本", String.valueOf(b.vols.size()))
+                : (b.author == null || b.author.length() == 0 ? " " : b.author), 12, false));   // 第二十五轮：没作者时不再写“TXT”（封面角上已有格式角标），留空行保持一排封面一样高
             col.setClickable(true);
             col.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { Lib.open(a, b); } });
             col.setOnLongClickListener(new View.OnLongClickListener() { @Override public boolean onLongClick(View v) { a.bookMenu(b); return true; } });
@@ -1519,7 +1871,36 @@ final class BlocksHome {
         if (row != null) for (int k = (to - from) % 3; k != 0 && k < 3; k++) row.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1));
         if (all.isEmpty()) libGrid.addView(Blocks.empty(a, Icons.Kind.BOOK, "书库里还没有书", "用传书网页传进来，或者放进 Books 文件夹", false), Blocks.match());
         if (!missing.isEmpty()) Lib.generate(a, missing);
+        if (libView != ShelfRows.TEXT) {   // 下一页（放得下再加上一页）的封面先在后台解好，翻过去时不在主线程逐张解 PNG；文字列表不要封面
+            int first = libPage * per;
+            List<Lib.Book> want = new ArrayList<Lib.Book>();
+            for (int i = to; i < Math.min(all.size(), to + per); i++) want.add(all.get(i));
+            for (int i = Math.max(0, first - per); i < first; i++) want.add(all.get(i));
+            Lib.prefetch(a, want, to - first);
+        }
         libPager.set(libPage + 1, pages);
+    }
+
+    /** R39：点开一摞（Lib.open → HomeActivity.openSeries）。 */
+    void openSeries(Lib.Book stack) {
+        if (stack == null || !stack.isStack()) return;
+        if (libSeries == null) libShelfPage = libPage;
+        libSeries = stack.seriesKey;
+        libSeriesTitle = stack.title;
+        libPage = 0;
+        if (cur != S_LIBRARY) { backTo = HOME; go(S_LIBRARY); }
+        renderLibrary();
+        a.changed();
+    }
+
+    boolean inSeries() { return cur == S_LIBRARY && libSeries != null; }
+
+    void closeSeries() {
+        if (libSeries == null) return;
+        libSeries = null;
+        libPage = libShelfPage;
+        renderLibrary();
+        a.changed();
     }
 
     // ------------------------------------------------------------------ 应用
@@ -1577,12 +1958,13 @@ final class BlocksHome {
             tools.addView(hb);
         }
         tools.addView(sortBtn);
-        pg.addView(tipBox("apps_long", "长按一个应用，可以隐藏它或看更多操作"));
+        boolean noApps = a.otherApps().isEmpty() && nh == 0;
+        if (!noApps) pg.addView(tipBox("apps_long", "长按一个应用，可以隐藏它或看更多操作"));   // 第三十七轮：一个应用都没有时不提示“长按应用”
         tools.setBackground(new Blocks.Open(0, Blocks.hairline(a)));
         tools.setPadding(0, 0, 0, dp(4));
         LinearLayout.LayoutParams tlp = Blocks.match();
         tlp.leftMargin = dp(20); tlp.rightMargin = dp(18);
-        if (a.appList().isEmpty() && nh == 0) {   // 第二十二轮：一个应用都没有时，“全部应用 0 / 排序”没有意义——不显示，换成一句宋体标题 + 一行小字引导
+        if (noApps) {   // 第二十二轮：一个应用都没有时，“全部应用 0 / 排序”没有意义——不显示，换成一句宋体标题 + 一行小字引导
             boolean kid = Kids.on(a) && !Kids.passing(a);   // 儿童模式：家长还没选应用（主线的提示，换成同样的两行排法）
             TextView t0 = Ui.text(a, kid ? "家长还没选能用的应用" : "还没有应用", 26, false);
             Fonts.title(t0);
@@ -1675,10 +2057,8 @@ final class BlocksHome {
         if (prefs.getBoolean(APP_FRAME_KEY, false)) c.setBackground(Blocks.frame(a));   // 应用格子的黑框可以关（#260 KV）
         c.setPadding(dp(4), dp(8), dp(4) + Blocks.shade(a), dp(6) + Blocks.shade(a));
         if (ri == null) {   // 第九轮：软件商店做成一个“应用图标”——细线圆角方块里放图标，和别的应用图标一样大
-            FrameLayout box = new FrameLayout(a);
-            box.setBackground(new Blocks.Frame(a, Blocks.hairline(a), false));
-            box.addView(new Icons.IconView(a, Icons.Kind.STORE), new FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER));
-            c.addView(box, Blocks.lp(dp(60), dp(60)));
+            // 长按可以换图标（和经典桌面同一个文件 vd.tile.store，IconPick）
+            c.addView(IconPick.tileIcon(a, IconPick.TILE_STORE, Icons.Kind.STORE, dp(30)), Blocks.lp(dp(60), dp(60)));
         }
         else {
             ImageView iv = new ImageView(a);
@@ -1697,6 +2077,7 @@ final class BlocksHome {
             else a.launch(ri);
         } });
         if (ri != null) c.setOnLongClickListener(new View.OnLongClickListener() { @Override public boolean onLongClick(View v) { appMenu(ri); return true; } });
+        else c.setOnLongClickListener(new View.OnLongClickListener() { @Override public boolean onLongClick(View v) { a.tileMenu(IconPick.TILE_STORE, "软件商店"); return true; } });
         if (ri != null && (pins().contains(ri.activityInfo.packageName) || hidden().contains(ri.activityInfo.packageName))) {
             TextView tag = Ui.text(a, hidden().contains(ri.activityInfo.packageName) ? "已隐藏" : "置顶", 12, true);   // 第二十二轮：10→12
             tag.setTextColor(Color.WHITE);
@@ -1731,7 +2112,7 @@ final class BlocksHome {
 
     private void appMenu(final ResolveInfo ri) {
         final String pkg = ri.activityInfo.packageName;
-        new VeraDialog.Builder(a).title(a.labelFor(ri)).items(new String[] { "打开", pins().contains(pkg) ? "取消置顶" : "置顶", hidden().contains(pkg) ? "取消隐藏" : "隐藏", "更多（图标、名字、应用优化、保持后台、卸载…）" },
+        new VeraDialog.Builder(a).title(a.menuTitle(ri)).items(new String[] { "打开", pins().contains(pkg) ? "取消置顶" : "置顶", hidden().contains(pkg) ? "取消隐藏" : "隐藏", "更多（图标、名字、应用优化、保持后台、卸载…）" },
             new VeraDialog.OnPick() { @Override public void onPick(int w) {
                 switch (w) {
                 case 0: a.launch(ri); break;
@@ -1759,6 +2140,16 @@ final class BlocksHome {
             }
         }
         dataChanged();
+    }
+    /**
+     * 固定格子（软件商店）的图标换了：马上重搭当前页。不走 appsChanged 的“手指还按着就等抬手”——
+     * 长按弹出的菜单是另一个窗口，桌面这边收不到那次按压的抬起，会一直以为手指按着，要等下一次点桌面才换上。
+     */
+    void tilesChanged() {
+        if (cur < 0 || root.getParent() == null) return;
+        String s = sig(cur);
+        if (!s.equals(sigs.get(cur))) show(cur);
+        else if (cur == APPS) renderApps();
     }
     private int appsHeadN = -1;
     private long appsVerBuilt = -1;
@@ -1810,7 +2201,7 @@ final class BlocksHome {
         devCol.setPadding(dp(16), 0, 0, 0);
         meBattery = BlocksCards.line(a, devLine(st), 16, false);
         devCol.addView(meBattery);
-        TextView ver = BlocksCards.line(a, model() + " · Android " + Build.VERSION.RELEASE + (sysV != null ? " · 系统 " + sysV + " · 桌面 " : " · VeraHome ") + version(), 13, false);
+        TextView ver = BlocksCards.line(a, model() + " · Android " + Build.VERSION.RELEASE + (sysV != null ? L.t(" · 系统 ") + sysV + L.t(" · 桌面 ") : " · VeraHome ") + version(), 13, false);
         ver.setPadding(0, dp(4), 0, 0);
         devCol.addView(ver);
         devRow.addView(devCol, Blocks.weight(1));
@@ -1840,7 +2231,11 @@ final class BlocksHome {
         // 阅读：三个大数字
         int done = 0;
         if (a.libOn()) for (Lib.Book b : Lib.all()) if (b.percent >= 100) done++;
-        content.addView(homeHead("阅读", null, null), Blocks.match());
+        // 和下面“常用”“全部设置”同一种组头（以前这一个是首页那种细字栏目头，同一页两种样子，还高出 13 像素，
+        // 把“常用”整组挤到第 2 页、第 1 页底下空了四分之一屏）
+        View readHead = Blocks.sectionHead(a, null, "阅读");
+        readHead.setTag("grouphead");
+        content.addView(readHead, Blocks.match());
         LinearLayout r2 = new LinearLayout(a);
         r2.setBackground(new Blocks.Open(0, Blocks.hairline(a)));
         r2.setPadding(0, dp(8), 0, dp(8));
@@ -1909,23 +2304,8 @@ final class BlocksHome {
         });
         Blocks.addRow(modes, Blocks.row(a, "简洁模式", simple ? "已开 · 紧凑卡片，进阶设置收起" : "关 · 显示完整菜单和全部设置项", simpleSw));
         // 语言（docs/i18n.md）：跟随系统 / 简体中文 / English / 日本語。行标题三种语言都写上，选错了也找得回来
-        final String langPref = L.pref(a);
-        int langIdx = 0;
-        for (int i = 0; i < L.CODES.length; i++) if (L.CODES[i].equals(langPref)) langIdx = i;
-        final int langSel = langIdx;
-        Blocks.addRow(modes, Blocks.navRow(a, null, "语言 · Language · 言語", L.NAMES[langSel], new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                new VeraDialog.Builder(a).title("语言 · Language · 言語").items(L.NAMES, new VeraDialog.OnPick() {
-                    @Override public void onPick(int i) {
-                        if (i == langSel) return;
-                        L.set(a, L.CODES[i]);
-                        // 改了 Android 系统语言时界面会随配置变化重建；跟随系统（不改系统语言）或系统语言本来就是这个时自己重建
-                        a.getWindow().getDecorView().postDelayed(new Runnable() {
-                            @Override public void run() { if (!a.isFinishing() && !a.isDestroyed()) a.recreate(); }
-                        }, 1200);
-                    }
-                }).selected(langSel).show();
-            }
+        Blocks.addRow(modes, Blocks.navRow(a, null, LANG_TITLE, L.NAMES[langIndex(a)], new View.OnClickListener() {
+            @Override public void onClick(View v) { langDialog(a); }
         }));
 
         // 全部设置：和经典风格同一套 7 类（HomeActivity.CATS / CAT_ICON / CAT_HINT）
@@ -1942,12 +2322,50 @@ final class BlocksHome {
         return pg;
     }
 
-    /** 我的页的快捷设置：Wi-Fi 开关、亮度（下拉面板）、整屏刷新、动画档位。每格点一下只改它自己那一格的字。 */
+    /** 语言那一行的名字：三种语言都写上，选错了也找得回来。 */
+    static final String LANG_TITLE = "语言 · Language · 言語";
+
+    static int langIndex(HomeActivity a) {
+        String p = L.pref(a);
+        for (int i = 0; i < L.CODES.length; i++) if (L.CODES[i].equals(p)) return i;
+        return 0;
+    }
+
+    /** 选界面语言（方块“我的 › 模式”、经典“系统”里的那一行、设置搜索的结果共用）。 */
+    static void langDialog(final HomeActivity a) {
+        final int langSel = langIndex(a);
+        new VeraDialog.Builder(a).title(LANG_TITLE).items(L.NAMES, new VeraDialog.OnPick() {
+            @Override public void onPick(int i) {
+                if (i == langSel) return;
+                final String code = L.CODES[i];
+                // 只重建这一页不够：下拉面板、状态栏和几个常驻服务里已经建好的文字不会跟着变（实测 12-22：切到英文后
+                // 面板一半中文一半英文，要重启桌面进程才全变）。所以存好设置后把桌面进程整个重启一次，系统会马上把它拉起来；
+                // 这时桌面早已稳定运行，LaunchGuard 不会把这次当成崩溃。重启期间由单独进程里的“正在切换语言…”页
+                // （LangSwitchActivity）接住：它先画出来，再结束这个进程，等桌面重新起来后打开桌面。
+                final Runnable go = new Runnable() {
+                    @Override public void run() {
+                        L.set(a, code);   // 设置在这里同步写盘，下面的新进程读得到
+                        try { Panel.close(); } catch (Throwable ignored) { }
+                        LangSwitchActivity.start(a);
+                    }
+                };
+                // 先用新语言盖上提示，画出来以后才存设置、改系统语言（改系统语言要等所有应用跟着换，老机型上几秒）。
+                // 12-25：盖提示之前也不读词条，那两句话直接写在 RestartCover.langWords 里（以前先读，老机型上英文等 1.5 秒、日文 3 秒多才出提示）。
+                // 盖不上才退回小提示。
+                if (!RestartCover.showLang(a, L.langOf(a, code), go)) {
+                    VeraToast.show(a, "正在切换语言…");
+                    a.getWindow().getDecorView().postDelayed(go, 600);
+                }
+            }
+        }).selected(langSel).show();
+    }
+
+    /** 我的页的快捷设置（#495）：Wi-Fi 开关、整屏刷新、检查更新、问题反馈 / 上传日志。 */
     private View quickRow(Map<String, String> st) {
         LinearLayout r = new LinearLayout(a);
         boolean wifiOn = !"0".equals(st.get("wifi"));
-        final String[][] t = { { "Wi-Fi", wifiOn ? "开" : "关" }, { "亮度", "面板" }, { "整屏刷新", "清残影" }, { "动画", Blocks.ANIM_L[Blocks.anim(a)] } };
-        final Icons.Kind[] k = { Icons.Kind.WIFI, Icons.Kind.SUN_L, Icons.Kind.REFRESH, Icons.Kind.SWIPE };
+        final String[][] t = { { "Wi-Fi", wifiOn ? "开" : "关" }, { "整屏刷新", "清残影" }, { "检查更新", "系统更新" }, { "问题反馈", "上传日志" } };
+        final Icons.Kind[] k = { Icons.Kind.WIFI, Icons.Kind.REFRESH, Icons.Kind.DOWNLOAD, Icons.Kind.UPLOAD };
         for (int i = 0; i < 4; i++) {
             final int idx = i;
             LinearLayout c = new LinearLayout(a);
@@ -1984,9 +2402,9 @@ final class BlocksHome {
                     UiMode.guide(a, next ? "已开启 Wi-Fi" : "已关闭 Wi-Fi（更省电）");
                     break;
                 }
-                case 1: Panel.open(a); break;
-                case 2: HostLink.cmd("clear"); UiMode.guide(a, "已执行整屏刷新，残影已清除"); break;
-                default: int n = (Blocks.anim(a) + 1) % 3; prefs.edit().putInt(Blocks.ANIM_KEY, n).apply(); val.setText(Blocks.ANIM_L[n]); UiMode.guide(a, "桌面翻页动画已切到「" + Blocks.ANIM_L[n] + "」"); break;
+                case 1: HostLink.cmd("clear"); UiMode.guide(a, "已执行整屏刷新，残影已清除"); break;
+                case 2: a.fullUpdateDialog(); break;
+                default: a.feedbackAndLogDialog(); break;
                 }
             } });
             Blocks.fast(c);
@@ -2022,13 +2440,13 @@ final class BlocksHome {
         if (meBattery == null && meWifi == null) return;
         Map<String, String> st = HostLink.status(a);
         if (meBattery != null) {
-            String s = devLine(st);
+            String s = L.t(devLine(st));   // 走查 12-23：这里以前直接写原文，英文界面每次进“我的”都把译好的这一行写回中文
             if (!s.contentEquals(meBattery.getText())) meBattery.setText(s);
         }
         if (meWifi != null) {
-            String w = !"0".equals(st.get("wifi")) ? "开" : "关";
+            boolean on = !"0".equals(st.get("wifi"));
+            String w = L.t(on ? "开" : "关");
             if (!w.contentEquals(meWifi.getText())) meWifi.setText(w);
-            boolean on = "开".equals(w);
             if (meWifiRing != null && meWifiRing.on != on) { meWifiRing.on = on; meWifiRing.invalidateSelf(); meWifiIcon.setInverted(on); }
         }
     }

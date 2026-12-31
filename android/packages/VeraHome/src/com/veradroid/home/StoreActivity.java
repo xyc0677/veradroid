@@ -156,7 +156,7 @@ public class StoreActivity extends Activity {
                 int sel = -1;
                 for (int c = 0; c < rr.length; c++) {
                     int idx = rr[c];
-                    ls[c] = TAG_L[idx] + (idx == 0 ? (counts[0] > 0 ? " " + counts[0] : "") : (tagCounts[idx] > 0 ? " " + tagCounts[idx] : ""));
+                    ls[c] = L.t(TAG_L[idx]) + (idx == 0 ? (counts[0] > 0 ? " " + counts[0] : "") : (tagCounts[idx] > 0 ? " " + tagCounts[idx] : ""));
                     if (idx == tagIdx) sel = c;
                 }
                 Blocks.SegBar sb = new Blocks.SegBar(this, ls, sel, new Blocks.SegBar.Listener() {
@@ -179,7 +179,7 @@ public class StoreActivity extends Activity {
             if (r > 0) row.setPadding(0, dp(4), 0, 0);
             for (int c = 0; c < rows[r].length; c++) {
                 final int idx = rows[r][c];
-                String lbl = TAG_L[idx] + (idx == 0 ? (counts[0] > 0 ? " " + counts[0] : "") : (tagCounts[idx] > 0 ? " " + tagCounts[idx] : ""));
+                String lbl = L.t(TAG_L[idx]) + (idx == 0 ? (counts[0] > 0 ? " " + counts[0] : "") : (tagCounts[idx] > 0 ? " " + tagCounts[idx] : ""));
                 android.widget.Button b = Ui.button(this, lbl, 13, idx == tagIdx, new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         if (tagIdx == idx) return;
@@ -268,7 +268,7 @@ public class StoreActivity extends Activity {
         tabs.removeAllViews();
         if (Blocks.on(this)) {   // 第十五轮：来源用和文件页一样的文字标签（当前的粗体 + 下划线），不再是三颗大胶囊
             String[] ls = new String[CATS.length + 1];
-            for (int i = 0; i < CATS.length; i++) ls[i] = CAT_L[i] + (counts[i] >= 0 ? " " + counts[i] : "");
+            for (int i = 0; i < CATS.length; i++) ls[i] = L.t(CAT_L[i]) + (counts[i] >= 0 ? " " + counts[i] : "");
             ls[CATS.length] = "字体商店";
             final Blocks.SegBar[] holder = new Blocks.SegBar[1];
             holder[0] = new Blocks.SegBar(this, ls, cat, new Blocks.SegBar.Listener() {
@@ -282,7 +282,7 @@ public class StoreActivity extends Activity {
         }
         for (int i = 0; i <= CATS.length; i++) {
             final int idx = i;
-            String label = i == CATS.length ? "字体商店" : CAT_L[i] + (counts[i] >= 0 ? " " + counts[i] : "");
+            String label = i == CATS.length ? "字体商店" : L.t(CAT_L[i]) + (counts[i] >= 0 ? " " + counts[i] : "");
             android.widget.Button b = Ui.button(this, label, 15, i == cat, new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     if (idx == CATS.length) { FontStoreActivity.open(StoreActivity.this); return; }
@@ -407,7 +407,7 @@ public class StoreActivity extends Activity {
                             x.recFor = v.optString("recommend_for", ""); x.recNote = v.optString("recommend_note", "");
                             a.versions.add(x);
                         }
-                        try { a.icon = getPackageManager().getApplicationIcon(a.pkg); } catch (Throwable ignored) { }
+                        try { a.icon = IconShape.tile(StoreActivity.this, getPackageManager().getApplicationIcon(a.pkg), dp(ICON_DP), Blocks.stroke(StoreActivity.this)); } catch (Throwable ignored) { }
                         got.add(a);
                     }
                     // 兼容旧后端（未返回 tag_counts）：在官方全量无搜索时按本地分组汇总
@@ -452,6 +452,9 @@ public class StoreActivity extends Activity {
     }
 
     /** 没装的应用：图标从商店取（缓存在本机），原地替换图标槽，不再重建整页视图；先刷完当前首屏 6 个图标再补其余，首屏图标秒出。 */
+    /** 列表里图标格子的边长（dp）。 */
+    private static final int ICON_DP = 56;
+
     private void icons(final List<App> shown, final int myGen) {
         new Thread(new Runnable() { @Override public void run() {
             final List<App> batch = new ArrayList<App>();
@@ -461,7 +464,7 @@ public class StoreActivity extends Activity {
                 checked++;
                 if (a.icon == null && a.iconUrl.length() > 0) {
                     android.graphics.Bitmap bm = StoreNet.image(a.iconUrl, "icon-" + (a.sha.length() >= 16 ? a.sha.substring(0, 16) : String.valueOf(a.id)), 192);
-                    if (bm != null) { a.icon = new android.graphics.drawable.BitmapDrawable(getResources(), bm); batch.add(a); }
+                    if (bm != null) { a.icon = IconShape.tile(StoreActivity.this, new android.graphics.drawable.BitmapDrawable(getResources(), bm), dp(ICON_DP), Blocks.stroke(StoreActivity.this)); batch.add(a); }
                 }
                 if (checked == 6 && !batch.isEmpty()) {
                     applyIcons(new ArrayList<App>(batch), myGen);
@@ -480,6 +483,7 @@ public class StoreActivity extends Activity {
                 android.widget.FrameLayout ib = iconBoxes.get(a.id);
                 if (ib == null || a.icon == null) continue;
                 ib.removeAllViews();
+                ib.setBackground(null);   // 有图标了：首字用的框撤掉，图标自己带外形
                 android.widget.ImageView iv = new android.widget.ImageView(StoreActivity.this);
                 iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
                 iv.setImageDrawable(a.icon);
@@ -503,22 +507,25 @@ public class StoreActivity extends Activity {
 
     /** 应用的完整说明、上传者、校验值；用户上传的还写明怎么举报。 */
     private void detail(final App a) {
+        // 正文里夹着应用介绍（服务器给的，查不到译文），整段去查会整段落空：各句自己翻好再拼（走查 2.0.204）
         StringBuilder sb = new StringBuilder();
-        sb.append(a.pkg).append("\n版本 ").append(a.versionName).append(" · ").append(StoreNet.mb(a.size));
-        if (a.user) sb.append("\n用户上传 · ").append(a.uploader).append(" · 已审核");
-        else sb.append("\n官方推荐").append(a.tag.length() > 0 ? " · " + a.tag : "");
-        if (a.source.length() > 0) sb.append("\n来源：").append(a.source);
+        sb.append(L.f("版本 {0}", a.versionName)).append(" · ").append(StoreNet.mb(a.size));
+        if (a.user) sb.append('\n').append(L.f("用户上传 · {0} · 已审核", a.uploader));
+        else sb.append(L.t("\n官方推荐")).append(a.tag.length() > 0 ? " · " + L.t(a.tag) : "");
+        if (a.source.length() > 0) sb.append(L.f("\n来源：{0}", a.source));
         if (a.description.length() > 0) sb.append("\n\n").append(a.description);
-        if (a.sha.length() >= 16) sb.append("\n\nSHA-256 ").append(a.sha.substring(0, 16)).append("…");
-        if (a.user) sb.append("\n\n用户上传的应用由上传者提供。有问题（侵权、不安全、打不开）请到 veradroid.wenjin.jp/store/apps 点它旁边的“举报 / 下架”。");
+        // 第四十轮：包名和 SHA 这类技术信息不再顶在第一行，放到最后一行一起写（普通用户先看到版本和说明）
+        sb.append("\n\n").append(a.pkg);
+        if (a.sha.length() >= 16) sb.append(" · SHA-256 ").append(a.sha.substring(0, 16)).append("…");
+        if (a.user) sb.append(L.t("\n\n用户上传的应用由上传者提供。有问题（侵权、不安全、打不开）请到 veradroid.wenjin.jp/store/apps 点它旁边的“举报 / 下架”。"));
         int inst = installed(a.pkg);
         final App rec = recommended(a);
         if (rec != null && a.versions.size() > 1) {
-            sb.append("\n\n这台机器推荐装 ").append(rec.versionName).append(rec.recNote.length() > 0 ? "：" + rec.recNote : "。");
+            sb.append("\n\n").append(rec.recNote.length() > 0 ? L.f("这台机器推荐装 {0}：{1}", rec.versionName, rec.recNote) : L.f("这台机器推荐装 {0}。", rec.versionName));
             String iv = inst > 0 ? versionNameOf(a, inst) : null;
-            if (inst > 0 && inst != rec.versionCode) sb.append("\n你现在装的是 ").append(iv != null ? iv : "别的版本").append("，可以点“换成推荐版本”（数据保留）。");
+            if (inst > 0 && inst != rec.versionCode) sb.append('\n').append(L.f("你现在装的是 {0}，可以点“换成推荐版本”（数据保留）。", iv != null ? iv : L.t("别的版本")));
         }
-        if (a.versions.size() > 1) sb.append("\n\n有 ").append(a.versions.size()).append(" 个版本可以选，点“其他版本”。");
+        if (a.versions.size() > 1) sb.append("\n\n").append(L.f("有 {0} 个版本可以选，点“其他版本”。", a.versions.size()));
         VeraDialog.Builder bd = new VeraDialog.Builder(this).title(a.name).message(sb.toString());
         if (a.versions.size() > 1) bd.negative("其他版本", new Runnable() { @Override public void run() { versionPicker(a); } });
         else bd.negative("关闭", null);
@@ -534,16 +541,16 @@ public class StoreActivity extends Activity {
         String[] items = new String[a.versions.size()];
         for (int i = 0; i < items.length; i++) {
             App v = a.versions.get(i);
-            items[i] = v.versionName + (i == 0 ? "（最新）" : "") + (v == recommended(a) ? "（推荐给你的机器）" : "") + " · " + StoreNet.mb(v.size) + (inst > 0 && inst == v.versionCode ? " · 已安装" : "");
+            items[i] = v.versionName + (i == 0 ? L.t("（最新）") : "") + (v == recommended(a) ? L.t("（推荐给你的机器）") : "") + " · " + StoreNet.mb(v.size) + (inst > 0 && inst == v.versionCode ? L.t(" · 已安装") : "");
         }
         new VeraDialog.Builder(this).title(a.name + " · 选择版本").items(items, new VeraDialog.OnPick() {
             @Override public void onPick(int which) {
                 final App v = a.versions.get(which);
                 StringBuilder sb = new StringBuilder();
-                sb.append("版本 ").append(v.versionName).append(" · ").append(StoreNet.mb(v.size));
-                if (v == recommended(a) && v.recNote.length() > 0) sb.append("\n\n推荐给你的机器：").append(v.recNote);
+                sb.append(L.f("版本 {0}", v.versionName)).append(" · ").append(StoreNet.mb(v.size));
+                if (v == recommended(a) && v.recNote.length() > 0) sb.append(L.t("\n\n推荐给你的机器：")).append(v.recNote);
                 if (v.description.length() > 0) sb.append("\n\n").append(v.description);
-                if (inst > v.versionCode) sb.append("\n\n现在装的是更新的版本，装这个会退回旧版本，已有的数据保留。退回后打开闪退的话，卸载以后再装这个版本。");
+                if (inst > v.versionCode) sb.append(L.t("\n\n现在装的是更新的版本，装这个会退回旧版本，已有的数据保留。退回后打开闪退的话，卸载以后再装这个版本。"));
                 new VeraDialog.Builder(StoreActivity.this).title(v.name + " " + v.versionName).message(sb.toString())
                     .negative("返回", new Runnable() { @Override public void run() { versionPicker(a); } })
                     .positive(inst <= 0 ? "安装这个版本" : inst > v.versionCode ? "退回这个版本" : inst < v.versionCode ? "更新到这个版本" : "重新安装", new Runnable() {
@@ -576,14 +583,14 @@ public class StoreActivity extends Activity {
         }
         String what = query.length() > 0 ? "“" + query + "”" : (activeTag.length() > 0 ? activeTag : CAT_L[cat]);
         status.setText(L.t(shown.isEmpty() ? (query.length() > 0 ? "没有找到" + what + "。" : cat == 1 ? "还没有用户上传的应用。在 veradroid.wenjin.jp 登录后可以上传。" : "当前分类下还没有应用。")
-            : what + " " + shown.size() + " 个" + (batches > 1 ? "（第 " + batch + " / " + batches + " 批）" : "")
-              + (cat == 1 ? " · 都经过人工审核" : " · 阅读类已置顶")));
-        if (jobMsg != null) status.setText(jobMsg);   // 保留进行中进度或尚未清除的后台安装结果
+            : L.t("{0} {1} 个", "商店").replace("{0}", query.length() > 0 ? what : L.t(what)).replace("{1}", String.valueOf(shown.size())) + (batches > 1 ? L.f("（第 {0} / {1} 批）", batch, batches) : "")
+              + L.t(cat == 1 ? " · 都经过人工审核" : " · 阅读类已置顶")));
+        if (jobMsg != null) status.setText(L.t(jobMsg));   // 保留进行中进度或尚未清除的后台安装结果
         list.removeAllViews();
         iconBoxes.clear();
         // 每一行同一个样子：左边固定大小的图标框（装了的用应用图标，没装的写首字），中间名字 / 版本 / 说明各自一行或两行、
         // 放不下就省略号，右边按钮固定宽度。以前名字、说明多长就折几行，按钮跟着名字那一行上下跑（多看那一条名字长、说明长，看起来是歪的）。
-        int box = dp(56), btnW = dp(104);
+        int box = dp(ICON_DP), btnW = Ui.btnCol(this, 104, "安装", "更新", "打开", "下载中", "安装中");
         boolean showGroupHeaders = (cat == 0 && activeTag.length() == 0);
         String lastGroup = null;
         for (final App a : shown) {
@@ -604,9 +611,8 @@ public class StoreActivity extends Activity {
             card.setPadding(dp(4), dp(12), dp(4), dp(12));
             card.setBackgroundColor(Color.WHITE);
             android.widget.FrameLayout ib = new android.widget.FrameLayout(this);
-            ib.setBackground(Blocks.plain(this));
-            int st = Blocks.stroke(this);
-            ib.setPadding(st + dp(4), st + dp(4), st + dp(4), st + dp(4));
+            // #621 #622：以前这里是按钮用的胶囊框，56dp 的方框被画成整圆，方图标四角压线；现在圆角矩形（IconShape）
+            if (a.icon == null) ib.setBackground(IconShape.letterBox(box, Blocks.stroke(this)));
             if (a.icon != null) {
                 android.widget.ImageView iv = new android.widget.ImageView(this);
                 iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
@@ -635,9 +641,9 @@ public class StoreActivity extends Activity {
             final boolean isOpen = !isActive && installed > 0 && (installed >= a.versionCode || (recV != null && installed == recV.versionCode));
             String label = isActive ? (jobInstalling ? "安装中" : "下载中")
                 : (installed <= 0 ? "安装" : (!isOpen ? "更新" : "打开"));
-            String tagPrefix = (!a.user && a.tag.length() > 0) ? "[" + a.tag + "] · " : "";
-            TextView meta = Ui.text(this, tagPrefix + a.versionName + (a.versions.size() > 1 ? "（" + a.versions.size() + " 个版本" + (recV != null && recV.versionCode != a.versionCode ? "，推荐 " + recV.versionName : "") + "）" : "") + " · " + StoreNet.mb(a.size) + (installed > 0 ? " · 已装" : "")
-                + (a.user ? " · 用户上传 · " + a.uploader + " · 已审核" : " · " + a.pkg), 12, false);
+            String tagPrefix = (!a.user && a.tag.length() > 0) ? "[" + L.t(a.tag) + "] · " : "";
+            TextView meta = Ui.text(this, tagPrefix + a.versionName + (a.versions.size() > 1 ? (recV != null && recV.versionCode != a.versionCode ? L.f("（{0} 个版本，推荐 {1}）", a.versions.size(), recV.versionName) : L.f("（{0} 个版本）", a.versions.size())) : "") + " · " + StoreNet.mb(a.size) + (installed > 0 ? L.t(" · 已装") : "")
+                + (a.user ? L.f(" · 用户上传 · {0} · 已审核", a.uploader) : " · " + a.pkg), 12, false);
             meta.setTextColor(Color.BLACK);
             meta.setSingleLine(true);
             meta.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -743,7 +749,7 @@ public class StoreActivity extends Activity {
         if (!BindGate.ensureBound(this, a.name, new Runnable() { @Override public void run() { install(a); } })) return;
         if (!JOB_ID.compareAndSet(-1, a.id)) {
             String m = "正在处理另一个应用，等它下载 / 安装完再点" + (jobMsg != null ? "：" + jobMsg : "");
-            status.setText(m); VeraToast.show(this, "上一个还没装完");
+            status.setText(L.t(m)); VeraToast.show(this, "上一个还没装完");
             return;
         }
         jobInstalling = false;
@@ -795,7 +801,7 @@ public class StoreActivity extends Activity {
             if (s == null || s.isFinishing()) return;
             if (ok && inst != null) s.installedVersions = inst;
             s.render();      // 无论成功或失败都刷新按钮状态（下载中 / 安装中 → 安装 / 重新安装），并保留当前页位置
-            s.status.setText(msg);
+            s.status.setText(L.t(msg));
             VeraToast.show(s, msg.length() > 60 ? msg.substring(0, 60) + "…" : msg);
         }});
     }
@@ -984,7 +990,7 @@ public class StoreActivity extends Activity {
         jobMsg = s;
         MAIN.post(new Runnable() { @Override public void run() {
             StoreActivity a = live;
-            if (a != null && !a.isFinishing()) a.status.setText(s);
+            if (a != null && !a.isFinishing()) a.status.setText(L.t(s));
         }});
     }
 
@@ -996,7 +1002,7 @@ public class StoreActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         live = this;
-        if (jobMsg != null && status != null) status.setText(jobMsg);
+        if (jobMsg != null && status != null) status.setText(L.t(jobMsg));
         if (!apps.isEmpty()) refreshInstalled(true);
         StatusBarService.suppress(this, StatusBarService.hideOnSubPage(this));
         StatusBarService.refresh(this);

@@ -104,7 +104,10 @@ public class SwitcherActivity extends Activity {
                 ComponentName cn = t.baseIntent.getComponent();
                 if (cn == null) continue;
                 String pkg = cn.getPackageName();
-                if (pkg.equals(getPackageName())) continue;
+                if (pkg.equals(getPackageName())) {
+                    if (cn.getClassName().equals(ReaderActivity.class.getName()) && reader(am, t)) n++;
+                    continue;
+                }
                 String label = LABELS.get(pkg);
                 android.graphics.drawable.Drawable icon = null;
                 android.graphics.drawable.Drawable.ConstantState cs = ICONS.get(pkg);
@@ -138,7 +141,7 @@ public class SwitcherActivity extends Activity {
                             try { startActivity(open); }
                             catch (Throwable t2) { VeraToast.show(SwitcherActivity.this, "无法打开此应用"); }
                         }
-                        finish();
+                        leave();
                     }
                 }));
                 n++;
@@ -152,7 +155,7 @@ public class SwitcherActivity extends Activity {
         list.addView(item("桌面", Icons.Kind.HOME, null, null, -1, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 startActivity(HomeActivity.homeIntent(SwitcherActivity.this));
-                finish();
+                leave();
             }
         }));
         appCount = n;
@@ -187,24 +190,55 @@ public class SwitcherActivity extends Activity {
 
     private android.widget.TextView mem;
 
-    static String memLine() {
-        long total = 0, avail = -1, free = 0, buffers = 0, cached = 0;
-        try {
-            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/meminfo"));
-            try {
-                String l;
-                while ((l = r.readLine()) != null) {
-                    if (l.startsWith("MemTotal:")) total = Long.parseLong(l.replaceAll("[^0-9]", "")) / 1024;
-                    else if (l.startsWith("MemAvailable:")) avail = Long.parseLong(l.replaceAll("[^0-9]", "")) / 1024;
-                    else if (l.startsWith("MemFree:")) free = Long.parseLong(l.replaceAll("[^0-9]", ""));
-                    else if (l.startsWith("Buffers:")) buffers = Long.parseLong(l.replaceAll("[^0-9]", ""));
-                    else if (l.startsWith("Cached:")) cached = Long.parseLong(l.replaceAll("[^0-9]", ""));
-                }
-            } finally { r.close(); }
-        } catch (Throwable ignored) { }
-        if (avail < 0) avail = (free + buffers + cached) / 1024;
-        return total <= 0 ? "" : "可用内存 " + avail + " MB / 共 " + total + " MB";
+    /** 和面板同一行（Cleaner.memLine / BgRule.memLine）。 */
+    static String memLine() { return Cleaner.memLine(); }
+
+    /** 自带阅读器（#732）：和别的应用一样列出来，名字用正在看的书。 */
+    private boolean reader(final ActivityManager am, final ActivityManager.RecentTaskInfo t) {
+        String title = ReaderActivity.liveTitle();
+        if (title == null) {
+            // 页面已经不在了（桌面进程重启过）：那本书还在就能点回去；书没了就是一条点不开的空记录，拿掉
+            String p = BootResume.lastBook(this);
+            if (p == null || !new java.io.File(p).exists()) { removeTask(t.persistentId); return false; }
+            title = ReaderActivity.titleOf(this, p);
+        }
+        final int id = t.id;
+        list.addView(item(title != null ? title : "本地阅读器", Icons.Kind.BOOK, null, getPackageName(), t.persistentId, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try {
+                    if (id >= 0) am.moveTaskToFront(id, 0);
+                    else startActivity(new Intent(SwitcherActivity.this, ReaderActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION));
+                } catch (Throwable e) { VeraToast.show(SwitcherActivity.this, "无法打开此应用"); }
+                leave();
+            }
+        }));
+        return true;
     }
+
+    /** 切换器正底下就是阅读器（在书里打开的切换器）：点叉那一刻看最近任务里除切换器外的第一条。getRunningTasks 的先后靠不住（实测排在别的应用后面）。 */
+    private boolean overReader() {
+        StringBuilder sb = new StringBuilder();
+        boolean r = false, first = true;
+        try {
+            @SuppressWarnings("deprecation")
+            List<ActivityManager.RecentTaskInfo> l = ((ActivityManager) getSystemService(ACTIVITY_SERVICE)).getRecentTasks(4, 0);
+            for (ActivityManager.RecentTaskInfo t : l) {
+                ComponentName cn = t.baseIntent == null ? null : t.baseIntent.getComponent();
+                sb.append(cn == null ? "?" : cn.getShortClassName()).append(' ');
+                if (cn == null || cn.getClassName().equals(SwitcherActivity.class.getName())) continue;
+                if (first) r = cn.getClassName().equals(ReaderActivity.class.getName());
+                first = false;
+            }
+        } catch (Throwable t) { sb.append(t); }
+        android.util.Log.i("VeraHome", "switcher: close reader, tasks " + sb + "over=" + r);
+        return r;
+    }
+
+    /** 正底下的那本书被叉掉了：点空白 / 按返回时没有东西可以露出来，回桌面（以前卡在白底弹窗上，或者露出一个不相干的旧页面）。 */
+    private boolean underGone;
+
+    /** 已经去别处了（点了某个应用 / 桌面）：关掉切换器，不再自己回桌面。 */
+    private void leave() { underGone = false; finish(); }
 
     /** 这个应用能不能在切换器里关：VeraHome、输入法、系统应用不关（关了也会马上被拉起来）。 */
     private boolean closable(String pkg) {
@@ -213,7 +247,9 @@ public class SwitcherActivity extends Activity {
 
     /** 关掉一个应用：把它的任务从最近任务里拿掉，再在后台结束它的进程（和“清后台”同一套：有前台服务的不杀）。 */
     private void close(final String pkg, int taskId, View row) {
-        removeTask(taskId);
+        final boolean own = pkg.equals(getPackageName());   // 自带阅读器：只关那一页，桌面自己的进程不动
+        if (own && overReader()) underGone = true;
+        if (!own || !ReaderActivity.closeLive()) removeTask(taskId);   // 阅读器自己关掉时，最近任务里的那条跟着没了（autoRemoveFromRecents）
         if (row != null && row.getParent() == list) {
             list.removeView(row);
             appCount = Math.max(0, appCount - 1);
@@ -228,8 +264,8 @@ public class SwitcherActivity extends Activity {
         }
         final Handler h = new Handler(Looper.getMainLooper());
         new Thread(new Runnable() { @Override public void run() {
-            Cleaner.closeSync(SwitcherActivity.this, pkg);
-            h.post(new Runnable() { @Override public void run() { if (mem != null) mem.setText(memLine()); } });
+            if (!own) Cleaner.closeSync(SwitcherActivity.this, pkg);
+            h.post(new Runnable() { @Override public void run() { if (mem != null) mem.setText(L.t(memLine())); } });
         } }, "VeraSwitchClose").start();
     }
 
@@ -237,6 +273,8 @@ public class SwitcherActivity extends Activity {
     private void closeAll() {
         final ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
         final java.util.List<String> pkgs = new java.util.ArrayList<String>();
+        final java.util.Map<String, java.util.Set<Integer>> pidsBefore = new java.util.HashMap<String, java.util.Set<Integer>>();
+        final long before = Cleaner.memAvailableMb();   // 拿掉任务之前量：拿掉任务时系统已经会放掉一部分
         final java.util.Set<String> fgSvcs = Cleaner.foregroundServicePackages(this);
         final java.util.Set<String> fgPkgs = new java.util.HashSet<String>();
         try {
@@ -245,24 +283,30 @@ public class SwitcherActivity extends Activity {
             for (ActivityManager.RecentTaskInfo t : tasks) {
                 if (t.baseIntent == null || t.baseIntent.getComponent() == null) continue;
                 String pkg = t.baseIntent.getComponent().getPackageName();
-                if (!closable(pkg) || Cleaner.keepAlive(this, pkg)) continue;
-                if (fgSvcs.contains(pkg)) { fgPkgs.add(pkg); continue; }
+                if (pkg.equals(getPackageName()) && t.baseIntent.getComponent().getClassName().equals(ReaderActivity.class.getName())) {
+                    if (!ReaderActivity.closeLive()) removeTask(t.persistentId);
+                    continue;
+                }
+                // 和“清后台”同一套判断（BgRule，R57 / #449）：保持后台、非用户应用、前台服务的留下
+                int why = pkg.equals(getPackageName()) ? BgRule.NOT_USER : Cleaner.judge(this, pkg, null, fgSvcs);
+                if (why == BgRule.FG_SERVICE) { fgPkgs.add(pkg); continue; }
+                if (why != BgRule.CLEAN) continue;
+                // 先记下进程号再拿掉任务：拿掉任务时系统会顺手结束没有服务的进程，之后再看“在不在跑”就数不到（R57）
+                if (!pkgs.contains(pkg)) { pkgs.add(pkg); pidsBefore.put(pkg, Cleaner.pids(this, pkg)); }
                 removeTask(t.persistentId);   // 恢复出来的任务 t.id 是 -1
-                if (!pkgs.contains(pkg)) pkgs.add(pkg);
             }
         } catch (Throwable ignored) { }
         final int fgKept = fgPkgs.size();
         final android.content.Context app = getApplicationContext();
         startActivity(HomeActivity.homeIntent(this));   // MAIN / HOME: the existing home task (perf/general a357cf1)
-        finish();
+        leave();
         final Handler h = new Handler(Looper.getMainLooper());
         new Thread(new Runnable() { @Override public void run() {
-            long before = Cleaner.memAvailableMb();
-            java.util.Set<String> running = Cleaner.runningPackages(app);
             int n = 0, stillKept = 0;
             for (String p : pkgs) {
-                if (!running.contains(p)) continue;
-                if (Cleaner.closeSync(app, p)) n++;
+                java.util.Set<Integer> b = pidsBefore.get(p);
+                if (b == null || b.isEmpty()) continue;   // 本来就没有进程：只是一条最近任务记录
+                if (Cleaner.closeSync(app, p, b)) n++;
                 else stillKept++;
             }
             final int closed = n;
@@ -291,11 +335,13 @@ public class SwitcherActivity extends Activity {
 
     /** 切换器常驻（singleInstance）：关掉时把它的任务放到后面，下次打开回到这个实例，只重新填列表。 */
     @Override public void finish() {
+        if (underGone) { underGone = false; startActivity(HomeActivity.homeIntent(this)); }
         if (!moveTaskToBack(true)) super.finish();
     }
 
     @Override protected void onNewIntent(Intent i) {
         super.onNewIntent(i);
+        underGone = false;
         if (blk != Blocks.on(this)) { recreate(); return; }
         Perf.measure(root, "switcher (reused)");
         fill();
@@ -323,7 +369,8 @@ public class SwitcherActivity extends Activity {
         r.setOnClickListener(l);
         final LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        if (closable(pkg)) {
+        final boolean reader = getPackageName().equals(pkg);   // 自带阅读器：能关，没有“保持后台”这回事
+        if (reader || closable(pkg)) {
             // 锁 = 保持后台（和应用长按菜单里的是同一个开关）：点一下就换，不问；锁着的不会被“全部关闭”和自动清理关掉
             final View lock = Icons.bar(this, Cleaner.keepAlive(this, pkg) ? Icons.Kind.LOCK : Icons.Kind.UNLOCK, 26, null);
             lock.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
@@ -332,7 +379,7 @@ public class SwitcherActivity extends Activity {
                 ((Icons.IconView) ((ViewGroup) lock).getChildAt(0)).setKind(on ? Icons.Kind.LOCK : Icons.Kind.UNLOCK);
             } });
             lock.setContentDescription("锁定");
-            r.addView(lock);
+            if (!reader) r.addView(lock);
             View x = Icons.bar(this, Icons.Kind.CLOSE, 26, new View.OnClickListener() {
                 @Override public void onClick(View v) { close(pkg, taskId, box); }
             });

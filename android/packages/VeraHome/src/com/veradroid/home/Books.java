@@ -47,7 +47,19 @@ final class Books {
         int dot = n.lastIndexOf('.');
         i.title = dot > 0 ? n.substring(0, dot) : n;
         String ext = dot > 0 ? n.substring(dot + 1).toLowerCase(Locale.US) : "";
-        if (Mobi.isMobi(n)) { String t = Mobi.title(f); if (t != null && t.trim().length() > 0) i.title = t.trim(); return i; }
+        if (Mobi.isMobi(n) || "pdf".equals(ext) || BookMeta.supported(n) && !"epub".equals(ext)) {   // R24：书名 / 作者统一按 BookMeta 读（D1：DOCX / ODT / FB2 / UMD / RTF / MHT 也是）
+            BookMeta.Meta m = BookMeta.read(f);
+            String t = BookMeta.title(m, n);
+            if (t.length() > 0) i.title = t;
+            i.author = BookMeta.author(m, n);
+            return i;
+        }
+        if (ComicBook.isComic(ext)) {   // D2：漫画包的 ComicInfo.xml（没有就用文件名）
+            String[] ta = ComicBook.titleAuthor(f);
+            if (ta[0].length() > 0) i.title = ta[0];
+            i.author = ta[1];
+            return i;
+        }
         if ("fb2".equals(ext)) {   // FB2：书名 / 作者在开头的 <description> 里
             try {
                 byte[] b = new byte[(int) Math.min(65536, f.length())];
@@ -65,6 +77,10 @@ final class Books {
         try {
             z = new ZipFile(f);
             fillEpubInfo(z, i);
+            BookMeta.Meta m = BookMeta.epub(z);   // 书名按 BookMeta 的规则（编码、乱码、和文件名一样）
+            String t = BookMeta.title(m, n);
+            i.title = t.length() > 0 ? t : (dot > 0 ? n.substring(0, dot) : n);
+            i.author = BookMeta.author(m, n);
         } catch (Throwable ignored) {
         } finally {
             try { if (z != null) z.close(); } catch (Throwable ignored) { }
@@ -136,59 +152,43 @@ final class Books {
         }
     }
 
-    /** A 2:3 cover thumbnail; null for TXT / failures. Call off the UI thread. */
+    /**
+     * A 2:3 cover thumbnail; null for TXT / failures. Call off the UI thread.
+     * 书里自带的封面从哪里取见 CoverPick（EPUB / MOBI·AZW3 / FB2 / DOCX）；PDF 渲染第一页。
+     */
     static Bitmap cover(File f, int tw, int th) {
+        Bitmap b = cover0(f, tw, th);
+        if (b != null) return b;
+        // A2：calibre 发来的书文件里没有封面时，用 calibre 给的缩略图
+        Bitmap t = Import.app() == null ? null : CalibreLinkActivity.thumb(Import.app(), f);
+        return t == null ? null : fit(t, tw, th);
+    }
+
+    private static Bitmap cover0(File f, int tw, int th) {
         String n = f.getName().toLowerCase(Locale.US);
         try {
             if (n.endsWith(".pdf")) return pdfCover(f, tw, th);
-            if (Mobi.isMobi(n)) {
-                byte[] data = Mobi.cover(f, 8 * 1024 * 1024);
-                if (data == null) return null;
-                BitmapFactory.Options bounds = new BitmapFactory.Options();
-                bounds.inJustDecodeBounds = true;
-                BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
-                int sample = 1;
-                while (bounds.outWidth / sample > tw * 2 || bounds.outHeight / sample > th * 2) sample *= 2;
-                BitmapFactory.Options opts = new BitmapFactory.Options();
-                opts.inSampleSize = sample;
-                Bitmap src = BitmapFactory.decodeByteArray(data, 0, data.length, opts);
-                return src == null ? null : fit(src, tw, th);
-            }
-            if (!n.endsWith(".epub")) return null;
-            ZipFile z = new ZipFile(f);
-            try {
-                Info info = new Info();
-                fillEpubInfo(z, info);
-                if (info.coverEntry == null || info.coverEntry.length() == 0) return null;
-                ZipEntry e = z.getEntry(info.coverEntry);
-                if (e == null) return null;
-                InputStream in = z.getInputStream(e);
-                ByteArrayOutputStream bo = new ByteArrayOutputStream();
-                try {
-                    byte[] b = new byte[32768];
-                    int r;
-                    while ((r = in.read(b)) > 0) { bo.write(b, 0, r); if (bo.size() > 8 * 1024 * 1024) break; }
-                } finally {
-                    try { in.close(); } catch (Throwable ignored) { }
-                }
-                byte[] data = bo.toByteArray();
-                // Do not decode a 4000px cover at full size just to shrink it to 180px:
-                // on a 512 MB Kindle that alone can be tens of MB and OOM.
-                BitmapFactory.Options bounds = new BitmapFactory.Options();
-                bounds.inJustDecodeBounds = true;
-                BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
-                int sample = 1;
-                while (bounds.outWidth / sample > tw * 2 || bounds.outHeight / sample > th * 2) sample *= 2;
-                BitmapFactory.Options opts = new BitmapFactory.Options();
-                opts.inSampleSize = sample;
-                Bitmap src = BitmapFactory.decodeByteArray(data, 0, data.length, opts);
-                return fit(src, tw, th);
-            } finally {
-                try { z.close(); } catch (Throwable ignored) { }
-            }
+            byte[] emb = CoverPick.embedded(f);
+            if (emb == null && Docs.hasCover(n)) emb = Docs.cover(f, 8 * 1024 * 1024);   // D1：UMD 的封面
+            if (emb == null && ComicBook.isComic(n)) emb = ComicBook.coverBytes(f, CoverPick.MAX_BYTES);   // D2：CBZ / CBR 取 cover 图或第一页
+            return fromBytes(emb, tw, th);
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    /** 图片字节 → 居中裁切到 tw×th。不按原大小解（4000 像素的封面在 512 MB 机型上光解码就几十 MB）。 */
+    static Bitmap fromBytes(byte[] data, int tw, int th) {
+        if (data == null || data.length == 0) return null;
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+        int sample = CoverPick.sampleSize(bounds.outWidth, bounds.outHeight, tw, th);
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        Bitmap src = BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+        return fit(src, tw, th);
     }
 
     private static Bitmap pdfCover(File f, int tw, int th) {
@@ -224,7 +224,7 @@ final class Books {
         }
     }
 
-    private static Bitmap fit(Bitmap src, int tw, int th) {
+    static Bitmap fit(Bitmap src, int tw, int th) {
         if (src == null) return null;
         try {
             Bitmap out = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);

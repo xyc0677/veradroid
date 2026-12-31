@@ -210,7 +210,8 @@ au_channel() {
     fi
     case "$_ac" in beta) echo beta ;; *) echo stable ;; esac
 }
-sleep 120
+# VD_AU_RESCUE=1：veradroid.sh 加载库失败（启动不了）时拉起的救援：不等 2 分钟，马上看有没有新版本（照常只往新版本装）
+if [ "${VD_AU_RESCUE:-}" = 1 ]; then vlog "rescue: started because veradroid.sh could not load its libraries"; sleep 5; else sleep 120; fi
 while :; do
     au_mine
     vdm_start

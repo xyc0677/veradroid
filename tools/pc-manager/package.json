@@ -1,7 +1,7 @@
 {
   "name": "veradroid-pc-manager",
   "productName": "VeraDroid 电脑助手",
-  "version": "0.3.5",
+  "version": "0.3.7",
   "description": "VeraDroid 电脑管理工具：插线识别 Kindle、一键安装、传书、体检、备份恢复、屏保、字体、词典、书库整理、笔记导出、网页管理、收集日志",
   "main": "src/main.js",
   "author": "ajie",

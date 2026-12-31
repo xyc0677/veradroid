@@ -37,9 +37,9 @@ final class BlocksCards {
 
     static final String KEY = "blk_cards";
     static final String DEFAULT = "masthead,continue,recent,today";
-    static final String[] IDS = { "masthead", "continue", "today", "stats", "recent", "clock", "calendar", "weather", "poem", "apps", "vocab" };
-    static final String[] NAMES = { "刊头（日期 / 农历 / 每日一句）", "继续阅读", "今日小票", "阅读统计", "最近阅读", "时钟与日期", "日历", "天气", "每日诗词", "快捷应用", "生词复习（Kindle 和阅读器里查过的词）" };
-    static final String[] EN = { "Masthead", "Continue", "Today", "Reading stats", "Recent", "Clock", "Calendar", "Weather", "Daily poem", "Quick apps", "Words" };
+    static final String[] IDS = { "masthead", "continue", "today", "stats", "recent", "clock", "calendar", "weather", "poem", "apps", "vocab", "battery", "weread" };
+    static final String[] NAMES = { "刊头（日期 / 农历 / 每日一句）", "继续阅读", "今日小票", "阅读统计", "最近阅读", "时钟与日期", "日历", "天气", "每日诗词", "快捷应用", "生词复习（Kindle 和阅读器里查过的词）", "电量（Oasis 1 带皮套时也显示皮套电量）", "微信读书（在管理网页里连接后才显示）" };
+    static final String[] EN = { "Masthead", "Continue", "Today", "Reading stats", "Recent", "Clock", "Calendar", "Weather", "Daily poem", "Quick apps", "Words", "Battery", "WeRead" };
 
     static List<String> order(Context c) {
         android.content.SharedPreferences sp = Store.prefs(c, "home");
@@ -190,15 +190,17 @@ final class BlocksCards {
 
     /** 回到主页的那一刻（onResume，主页还没画）：前一个应用是第三方应用就存它的缩略图和时间。 */
     /** 算作“阅读应用”的包（继续阅读卡片只记这些）：默认一份常见的阅读器，用户可以在“首页卡片”里增减（键 blk_readers）。 */
-    static final String READERS_DEFAULT = "com.tencent.weread.eink,com.tencent.weread,org.koreader.launcher,org.koreader.launcher.fdroid,com.flyersoft.moonreader,com.flyersoft.moonreaderp,"
-        + "com.duokan.reader,com.duokan.einkreader,com.chaozh.iReaderFree,com.chaozh.iReader,com.zhangyue.read.iReader.eink,com.zhangyue.iReader.Eink,com.amazon.kindle,"
-        + "com.dragon.read,com.jjwxc.reader,com.qidian.QDReader,com.kmxs.reader,com.jd.app.reader,com.jingdong.app.reader.campus,net.cpwxw.cpfiction,"
-        + "com.douban.book.reader,com.shuqi.controller,com.qq.reader,com.ss.android.lark.read,com.tadu.android,org.geometerplus.zlibrary.ui.android,com.ireadercity,"
-        + "io.legado.app.release,io.legado.ink,com.gedoor.monkeybook";
+    static final String READERS_DEFAULT = ReaderList.DEFAULT;
     static List<String> readers(Context c) {
-        List<String> l = new ArrayList<String>();
-        for (String x : Store.prefs(c, "home").getString("blk_readers", READERS_DEFAULT).split(",")) if (x.trim().length() > 0) l.add(x.trim());
-        return l;
+        SharedPreferences hp = Store.prefs(c, "home");
+        String saved = hp.getString(ReaderList.KEY, null);
+        String seen = hp.getString(ReaderList.SEEN_KEY, null);
+        if (ReaderList.needsMigrate(saved, seen, READERS_DEFAULT)) {
+            // 改过名单的老用户：只补新加的默认项（R64 / #463 的 Reeden 等），自己删掉的不加回
+            saved = ReaderList.migrate(saved, seen, READERS_DEFAULT);
+            hp.edit().putString(ReaderList.KEY, saved).putString(ReaderList.SEEN_KEY, READERS_DEFAULT).apply();
+        }
+        return ReaderList.split(saved == null ? READERS_DEFAULT : saved);
     }
 
     /** 首页上没有“继续阅读”卡片时连最近任务都不查（那是一次跨进程调用，单核机型上回到主页时要等它）。 */

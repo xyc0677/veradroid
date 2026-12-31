@@ -15,13 +15,45 @@ VD=${VD:-/mnt/base-us/veradroid}
 W=/dev/shm/veradroid
 X=$W/kfb
 SYS=/mnt/base-us/system/veradroid
+# poke 推后再做（翻页卡顿 #614，12-25）：触摸程序在“离上次续期满 20 秒后的第一次点按”抬手时起这个脚本——正常阅读（几十秒
+# 翻一页）时就是每次翻页的那一下，连着快翻时 20 秒内不会再起。以前脚本当场读配置、touch、lipc-set-prop，没关 Wi-Fi 省电时还要
+# 读一遍 network.sh：四五个进程正好和应用出下一页、显示桥刷屏抢 CPU（单核机型最明显：“停一会儿再翻页会卡、连着翻不卡”）。
+# 现在只当场记下“刚摸过”（改 $W/lastinput 的时间，不起进程；看门狗的 touch_quiet 靠它让路），其余等 POKE_DELAY_MS（默认 1500）
+# 毫秒、这一页出完再做：给 powerd 续期、关 Wi-Fi 省电都不差这一秒半。POKE_DELAY_MS=0 = 和以前一样当场做；最多 5000。
+if [ "$1" = poke ]; then
+    [ -f "$X/ctl/sleep" ] || [ -f "$W/saver_frozen" ] && exit 0
+    true 2>/dev/null > "$W/lastinput" || :   # 最近一次触摸（后台预编译、Wi-Fi 省电、看门狗让路都只看它的修改时间）。不用 “:”：它重定向失败会让整个脚本退出
+    [ -f "$SYS/settings.conf" ] && . "$SYS/settings.conf"
+    case "${POKE_DELAY_MS:-1500}" in
+        0|*[!0-9]*) ;;
+        *) _pd=${POKE_DELAY_MS:-1500}; [ "$_pd" -gt 5000 ] && _pd=5000
+           usleep "${_pd}000" 2>/dev/null || sleep $(( (_pd + 999) / 1000 )) ;;
+    esac
+fi
+# #511 快速通道：顶部下拉面板等高频交互手势先于日志/配置读取立刻原子写入 ctl/act.*，让 HostService inotify 立刻唤醒
+_act_sent=
+case "$1" in
+    panel)
+        if [ -d "$X/ctl" ] && : > "$X/ctl/.act.panel.$$" 2>/dev/null && mv -f "$X/ctl/.act.panel.$$" "$X/ctl/act.panel" 2>/dev/null; then
+            _act_sent=panel
+        fi ;;
+    eb)
+        case "$2" in
+            panel|home|switch|appopt|stats|clean)
+                if [ -d "$X/ctl" ] && : > "$X/ctl/.act.$2.$$" 2>/dev/null && mv -f "$X/ctl/.act.$2.$$" "$X/ctl/act.$2" 2>/dev/null; then
+                    _act_sent=$2
+                fi ;;
+        esac ;;
+esac
 # 日志在内存盘里：不记 poke（每次触摸一条），超过 64 KB 就截掉前一半
 AL=/dev/shm/veradroid-actions.log
 if [ "$1" != poke ]; then
     [ -f "$AL" ] && [ "$(wc -c < $AL 2>/dev/null || echo 0)" -gt 65536 ] && { tail -c 32768 $AL > $AL.tmp 2>/dev/null && mv -f $AL.tmp $AL; }
     echo "[$(date +%T)] action $1 $2" >> $AL
 fi
-_m=$(cat "$SYS/model" "$X/model" 2>/dev/null | head -n 1)
+_m=
+if [ -r "$SYS/model" ]; then read -r _m < "$SYS/model" 2>/dev/null || true
+elif [ -r "$X/model" ]; then read -r _m < "$X/model" 2>/dev/null || true; fi
 [ -n "$_m" ] && [ -f "$VD/models/$_m.conf" ] && . "$VD/models/$_m.conf"
 [ -f $SYS/settings.conf ] && . $SYS/settings.conf
 # 给宿主的命令（FIFO，宿主没在听也不会卡住这个脚本）
@@ -49,7 +81,7 @@ escape_text() {
 }
 # 交给桌面（VeraHome 的 HostService）处理的手势：它收到就写 $X/home/act.ack 并把文件删掉。3 秒后文件还在且无 ack = Android 没接，换成“没有响应”，留 3 秒
 watch_ctl() {   # watch_ctl <ctl 里的文件名>
-    ( sleep 2
+    ( sleep 1
       [ -e "$X/ctl/$1" ] || exit 0
       if [ -f "$X/home/act.ack" ] && [ ! -L "$X/home/act.ack" ] && [ ! "$X/ctl/$1" -nt "$X/home/act.ack" ]; then
           _ack=$(head -n 1 "$X/home/act.ack" 2>/dev/null)
@@ -57,9 +89,9 @@ watch_ctl() {   # watch_ctl <ctl 里的文件名>
       fi
       # 休眠/LMK 杀掉 VeraHome HostService 时自动拉起并重投递一次，避免锁屏醒来后下拉面板无响应
       case "$1" in
-          act.panel|act.home|act.switch|act.appopt|act.back|act.stats)
+          act.panel|act.home|act.switch|act.appopt|act.back|act.stats|act.clean)
               if [ ! -f "$W/saver_frozen" ] && [ ! -f "$W/frozen" ]; then
-                  echo "[$(date +%T)] watch_ctl: $1 unacked after 2s, kicking HostService" >> $AL
+                  echo "[$(date +%T)] watch_ctl: $1 unacked after 1s, kicking HostService" >> $AL
                   send "hostsvc_kick $1"
                   sleep 2
                   [ -e "$X/ctl/$1" ] || exit 0
@@ -72,12 +104,24 @@ watch_ctl() {   # watch_ctl <ctl 里的文件名>
       echo "[$(date +%T)] no response: $1" >> $AL
       [ "${GESTURE_HINT:-all}" = off ] || badge 3000 "$POS" stuck "NO RESPONSE|没有响应|$(escape_text)" ) </dev/null >/dev/null 2>&1 &
 }
+# 还在开机时（开机画面），手势回 Kindle 要 20 秒内做两次：第一次只在开机画面上写“再做一次”。手压着、保护壳压着、屏上有水时
+# 左下角长按会误触发，安卓刚起来几秒就被停掉，看着像“怎么都启动不了”（PW2 用户日志：启动后 4 秒收到回 Kindle）
+boot_exit_ok() {
+    [ -f $W/booted ] || [ -f $X/ctl/booted ] || [ ! -f $W/splash.on ] && return 0
+    _bn=; read -r _bn _ < /proc/uptime 2>/dev/null; _bn=${_bn%%.*}; _bl=; [ -f $W/exit.ask ] && read -r _bl < $W/exit.ask 2>/dev/null
+    [ -n "$_bn" ] || return 0      # 读不到时间：不拦，一定要能退出
+    case "$_bn$_bl" in *[!0-9]*) return 0 ;; esac
+    if [ -n "$_bl" ] && [ $((_bn - _bl)) -ge 0 ] && [ $((_bn - _bl)) -le 20 ]; then rm -f $W/exit.ask; echo "[$(date +%T)] back to Kindle confirmed during boot" >> $AL; return 0; fi
+    echo "$_bn" > $W/exit.ask; echo "[$(date +%T)] back-to-Kindle gesture during boot: waiting for a second one" >> $AL
+    return 1
+}
 # 回到 Kindle 必须总能做到。命令监听一次只做一条：Android 换页卡死时它可能还卡在上一条命令里，exit 排在后面一直轮不到
 # （2026-11-21 用户：番茄卡住后“回到 Kindle”没反应，只能强制重启；同一天 PW5 512 MB 的诊断里番茄编译把交换区占满）。
 # 发出去 8 秒内没被接走（do_exit 一开始就写 $W/exit.ack）、Android 还开着又没冻结：自己起一个进程直接做（veradroid.sh --exit），
 # 不经过命令监听。两边都做到了也没关系：do_exit 有锁，后到的那个什么都不做。
 exit_send() {
     rm -f $W/exit.ack
+    [ -f "$SYS/veradroid.log" ] && echo "[$(date +%T)] exit: asked by a gesture (${GEST:-?})" 2>/dev/null >> "$SYS/veradroid.log"
     send exit
     ( i=0
       while [ $i -lt 16 ]; do usleep 500000; [ -e $W/exit.ack ] || [ -f $W/frozen ] && exit 0; i=$((i + 1)); done
@@ -89,24 +133,25 @@ exit_send() {
 run_action() {
     case "$1" in
         ''|none) ;;
-        back|home|panel|switch|appopt|stats)
-            # appopt：桌面马上打开一个页面，本身就是反馈；牌子的字库里没有“显示优化”这几个字，只在没有响应时提示
-            case "$1" in back) hint back "BACK|返回" ;; home) hint home "HOME|桌面" ;; panel) hint panel "PANEL|面板" ;; switch) hint switch "SWITCH APPS|切换" ;; esac
+        back|home|panel|switch|appopt|stats|clean)   # clean = 清理后台（#638）：桌面收到后和面板的“清后台”走同一条路，结果它自己提示
+            # appopt / panel：桌面马上打开页面或面板，本身就是反馈（#511 避免顶部角标与面板抢 EPDC 刷新）；只在没有响应时提示
+            case "$1" in back) hint back "BACK|返回" ;; home) hint home "HOME|桌面" ;; switch) hint switch "SWITCH APPS|切换" ;; esac
             # 每次都写一个新文件再改名（inotify 的 MOVED_TO，桌面每次都收得到）。以前是 touch：文件已经在的话（开机时桌面还没开始听、
             # 桌面进程被杀重启的那几秒里做了手势）touch 只改时间、桌面收不到事件，文件就一直留着，之后每次下划都是“没有响应”，
             # 直到重启 VeraDroid（用户诊断-20261120：开机时下划了一次，之后一整天应用里拉不出面板）。
             # 临时文件名以点开头：HostService 只认 act.*，不会把临时文件当手势吃掉；带 $$：连着两次手势不抢同一个临时文件
-            : > $X/ctl/.act.$1.$$ && mv -f $X/ctl/.act.$1.$$ $X/ctl/act.$1; watch_ctl act.$1 ;;
-        kindle|return) hint kindle "KINDLE|回 Kindle"; exit_send ;;
-        clear|refresh) hint clear "REFRESH|清残影"; _p=$(cat $W/epd.pid 2>/dev/null); [ -p $X/epd.fifo ] && [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null && fifo_put FULL ;;
+            [ "$_act_sent" = "$1" ] || { : > $X/ctl/.act.$1.$$ && mv -f $X/ctl/.act.$1.$$ $X/ctl/act.$1; }
+            watch_ctl act.$1 ;;
+        kindle|return) boot_exit_ok || return 0; hint kindle "KINDLE|回 Kindle"; exit_send ;;
+        clear|refresh) hint clear "REFRESH|清残影"; _p=$(cat $W/epd.pid 2>/dev/null); [ -p $X/epd.fifo ] && [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null && fifo_put "FULL ${UF:-U}" ;;   # T = 双指轻点，U = 别的手势：显示桥先把之前 3 秒的现场写进日志（S23）
         invert) hint invert "INVERT|反色"; send invert ;;
         stop) hint power "STOP|关闭 Android"; send stop ;;
         restart) hint restart "RESTART|重启 Android"; send restart ;;
-        screenshot) hint camera "SCREENSHOT|截图"; send screenshot ;;
+        screenshot) send screenshot ;;       # 不先弹提示：会被拍进图里；存好后有“已截图”
         frontlight|lighton|lightoff)
-            frontlight "$1"
-            [ "$(lipc-get-prop com.lab126.powerd flIntensity 2>/dev/null)" = 0 ] && hint light "LIGHT|前光 关" || hint light "LIGHT|前光 开" ;;
-        sleep)
+            want=; frontlight "$1"
+            case "$want" in off) hint light "LIGHT|前光 关" ;; on) hint light "LIGHT|前光 开" ;; esac ;;
+        sleep|lock)
             # 立即休眠：和按一下电源键一样交给 powerd（它进屏保时 sleep_watch 冻结 Android、画屏保）。
             # powerButton 是 powerd 自己的“模拟电源键”属性；没有它的老固件退回 powerd_test -p
             lipc-set-prop -i com.lab126.powerd powerButton 1 2>/dev/null || powerd_test -p >/dev/null 2>&1 ;;
@@ -124,42 +169,49 @@ run_action() {
 }
 # 前光：frontlight = 开关（关之前记下亮度，开时恢复；记不到就开到一半），lighton / lightoff
 frontlight() {
-    p=com.lab126.powerd
+    p=com.lab126.powerd; want=
     cur=$(lipc-get-prop $p flIntensity 2>/dev/null); case "$cur" in ''|*[!0-9]*) return 0 ;; esac
+    wrm=0; [ "${HAS_WARMTH:-1}" = 0 ] || wrm=$(lipc-get-prop $p currentAmberLevel 2>/dev/null); case "$wrm" in ''|*[!0-9]*) wrm=0 ;; esac
     case "$1" in
         lightoff) want=off ;;
         lighton) want=on ;;
-        *) [ "$cur" -gt 0 ] && want=off || want=on ;;
+        *) [ "$((cur + wrm))" -gt 0 ] && want=off || want=on ;;
     esac
+    [ $want = on ] && [ "$cur" -gt 0 ] && return 0
+    [ "$(lipc-get-prop $p flAuto 2>/dev/null)" = 1 ] && lipc-set-prop -i $p flAuto 0 2>/dev/null
     if [ $want = off ]; then
-        [ "$(lipc-get-prop $p flAuto 2>/dev/null)" = 1 ] && lipc-set-prop -i $p flAuto 0 2>/dev/null
         [ "$cur" -gt 0 ] && echo "$cur" > $W/fl.saved
+        [ "$((cur + wrm))" -gt 0 ] && echo "$wrm" > $W/fl.saved_w
+        [ "$wrm" -gt 0 ] && lipc-set-prop -i $p currentAmberLevel 0
         lipc-set-prop -i $p flIntensity 0
+        send "light 0"      # KPW2 / KPW3 / Voyage 的 0 档还亮着：宿主命令那边会把背光也写 0（cmd.sh fl_off_sysfs），面板的亮度条也跟着变
     else
-        [ "$cur" -gt 0 ] && return 0
-        [ "$(lipc-get-prop $p flAuto 2>/dev/null)" = 1 ] && lipc-set-prop -i $p flAuto 0 2>/dev/null
         n=$(cat $W/fl.saved 2>/dev/null)
         case "$n" in ''|*[!0-9]*|0) max=$(lipc-get-prop $p flMaxIntensity 2>/dev/null); n=$(( ${max:-24} / 2 )) ;; esac
         lipc-set-prop -i $p flIntensity "$n"
+        w=$(cat $W/fl.saved_w 2>/dev/null); case "$w" in ''|*[!0-9]*|0) ;; *) [ "$wrm" -gt 0 ] || lipc-set-prop -i $p currentAmberLevel "$w" ;; esac
+        send "light $n"
     fi
 }
-step() {   # $1 = 属性 $2 = + / -  按 2 档调，范围 0..最大
+step() {   # $1 = 属性 $2 = + / -  按 1 档调，范围 0..最大
     p=com.lab126.powerd
     cur=$(lipc-get-prop $p $1 2>/dev/null); max=$(lipc-get-prop $p flMaxIntensity 2>/dev/null)
     [ -n "$cur" ] && [ -n "$max" ] || return
-    [ "$2" = "+" ] && n=$((cur + 2)) || n=$((cur - 2))
+    [ "$2" = "+" ] && n=$((cur + 1)) || n=$((cur - 1))
     # 手动调亮度：自动亮度开着时 powerd 会按传感器改回去，先关掉（cmd.sh light_set 同理）
     [ $1 = flIntensity ] && [ "$(lipc-get-prop $p flAuto 2>/dev/null)" = 1 ] && lipc-set-prop -i $p flAuto 0 2>/dev/null
     [ $n -lt 0 ] && n=0; [ $n -gt $max ] && n=$max
     lipc-set-prop -i $p $1 $n
     [ "$max" -gt 0 ] 2>/dev/null || return 0
-    if [ $1 = flIntensity ]; then hint light "LIGHT|亮度 $n"; else hint warm "WARMTH|暖光 $n"; fi
+    if [ $1 = flIntensity ]; then hint light "LIGHT|亮度 $n/$max"; else hint warm "WARMTH|暖光 $n/$max"; fi
 }
+GEST="$1${2:+ $2}"      # 记进日志：是哪个手势
 case "$1" in
-    clear)  POS=t; run_action "${G_TWO_TAP_ACT:-clear}" ;;      # 双指轻点（veradroid-input 固定发 clear）
+    clear)  POS=t; UF=T; run_action "${G_TWO_TAP_ACT:-clear}" ;;      # 双指轻点（veradroid-input 固定发 clear）
+    shot)   POS=t; run_action screenshot ;;                     # 两根手指同时点两个对角，和 Kindle 自己的截图一样（#753）
     invert) POS=t; run_action "${G_TWO_LONG_ACT:-invert}" ;;    # 双指长按 2 秒（固定发 invert）
     light)  POS=l; step flIntensity "$2" ;;                     # 左半屏上下滑
-    warmth) [ "${HAS_WARMTH:-1}" = 0 ] && exit 0; POS=r; step currentAmberLevel "$2" ;;   # 右半屏上下滑（单冷光机型禁用）
+    warmth) if [ "${HAS_WARMTH:-1}" = 0 ]; then [ "${G_TWO_SLIDE:-1}" = 1 ] && { POS=l; step flIntensity "$2"; }; exit 0; fi; POS=r; step currentAmberLevel "$2" ;;   # 右半屏上下滑（单冷光机型左亮右暖模式下自动回落调亮度）
     panel)  POS=t; run_action panel ;;
     tl) POS=tl; run_action "${G_TL:-none}" ;;
     tr) POS=tr; run_action "${G_TR:-none}" ;;
@@ -170,8 +222,18 @@ case "$1" in
     auto-rotate-0|auto-rotate-90|auto-rotate-180|auto-rotate-270)
             send "rotate ${1#auto-rotate-}" ;;
     # 触摸锁着时碰了屏幕（veradroid-input 最多 8 秒发一次）：让桌面弹一行字说怎么解开（牌子的字库里没有“锁”这些字）
-    touchlock) : > $X/ctl/.act.touchlock.$$ && mv -f $X/ctl/.act.touchlock.$$ $X/ctl/act.touchlock ;;
+    # 开机后正在悄悄打开常用应用（memkeep.sh appwarm，触摸锁是它临时加的）：不弹提示，让它马上回桌面、放开触摸
+    touchlock) [ -f $W/appwarm.active ] && { : > $W/appwarm.abort; exit 0; }
+               : > $X/ctl/.act.touchlock.$$ && mv -f $X/ctl/.act.touchlock.$$ $X/ctl/act.touchlock ;;
     poke)   [ -f "$X/ctl/sleep" ] || [ -f "$W/saver_frozen" ] && exit 0
-            touch $W/lastinput 2>/dev/null   # 最近一次触摸（后台预编译据此判断“有人在用”，compile.sh）
+            # 最近一次触摸（$W/lastinput）已经在脚本开头记过了
+            # Wi-Fi 智能省电（WIFI_PS=auto，network.sh）：摸屏这一下就关省电，不等看门狗下一轮（最多 20 秒）；
+            # 已经关着（wifi.ps）、驱动切不了（wifi.psna）、正在静读（wifi.quiet：翻页不联网，看门狗见到流量再关）、冻结 / 回到 Kindle 时什么都不做
+            case "${WIFI_PS:-auto}" in on|off) ;; *)
+                [ "${WIFI_ACTIVE_S:-60}" = 0 ] || [ -f $W/wifi.ps ] || [ -f $W/wifi.psna ] || [ -f $W/wifi.quiet ] || [ -f $W/frozen ] || [ -f $W/idlefz ] || [ ! -f $VD/boot/lib/network.sh ] || (
+                    t() { echo "[$(date +%H:%M:%S) up=$(cut -d' ' -f1 /proc/uptime)] $*" >> $SYS/veradroid.log; }
+                    . $VD/boot/lib/network.sh && wifi_ps_off touch
+                ) </dev/null >/dev/null 2>&1 ;;
+            esac
             lipc-set-prop -i com.lab126.powerd touchScreenSaverTimeout 1 2>/dev/null ;;
 esac

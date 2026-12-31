@@ -47,17 +47,18 @@ screen() {
         fi
     fi
     [ -n "$en" ] || en=$(printf '%s' "$zh" | tr -cd '\n -~')
-    r=2; printf '%s' "$en" | while IFS= read -r l; do eips 1 $r "$l" >/dev/null 2>&1 || true; r=$((r + 2)); done
+    r=2; printf '%s' "$en" | tr '!' '.' | sed 's|%|/100|g; s|#|>|g' | while IFS= read -r l; do case "$l" in -*) l=" $l" ;; esac; eips 1 $r "$l" >/dev/null 2>&1 || true; r=$((r + 2)); done   # 行首的 - 会被 eips 当成参数（行号印到左上角），! 没有字形、后面的字也不画
 }
 # 安装器画了整屏进度画面（/tmp/vd-progress.on）时不再往上写字：出错原因和代码已经在画面上
 msg() { echo "$*"; }
 # fail 中文原因 [英文原因]：在屏幕上停够时间（书库界面会盖住，30 秒里重画几次）再退出
+NOCHG="什么都没有改动。"; NOCHG_EN="Nothing was changed."      # 安装器跑过、留下了东西时会清空（见最后）
 fail() {
     echo "$1"
     if [ ! -f /tmp/vd-progress.on ]; then
         i=0; while [ $i -lt 3 ]; do
-            screen "VeraDroid 安装（离线）：没有安装" "" "$1" "" "什么都没有改动。日志：veradroid/logs/install.log" \
-                -- "VeraDroid offline install: NOT installed" "" "${2:-Error, see veradroid/logs/install.log}" "" "Nothing was changed."
+            screen "VeraDroid 安装（离线）：没有安装" "" "$1" "" "${NOCHG}日志：veradroid/logs/install.log" \
+                -- "VeraDroid offline install: NOT installed" "" "${2:-Error, see veradroid/logs/install.log}" "" "$NOCHG_EN"
             sleep 10; i=$((i + 1))
         done
     fi
@@ -129,7 +130,7 @@ if [ -z "$VER" ]; then
 fi
 case "$B" in *veradroid-k49-*|*veradroid-legacy-*) export VD_EXPERIMENTAL=1 ;; esac   # 实验机型 / 老机型离线包
 # ---- 只在模拟器上验证过的机型（3.0 内核 PW2 / PW3 / Voyage，4.1 内核 PW4 / 入门款 2019 / Oasis 2 / Oasis 3）----
-# 先在屏幕上把风险说清楚，要用户在 10 秒到 2 分钟之内再点一次本脚本才继续（Kindle 上没有键盘，这是最简单的“确认”）。
+# 先在屏幕上把风险说清楚，要用户在 10 秒到 5 分钟之内再点一次本脚本才继续（Kindle 上没有键盘，这是最简单的“确认”）。
 # 真机验证过的实验机型（PW5 / KT5 / KT6 / Scribe，4.9 / 5.x 内核）不经过这里，流程和以前一样。
 EMU=; EMU_EN=
 case "$(uname -r)" in 3.*) EMU="3.0 内核（PW2 / PW3 / Voyage 一代）"; EMU_EN="kernel 3.0 (PW2/PW3/Voyage)" ;; 4.1.*) EMU="4.1 内核（PW4 / 入门款 2019 / Oasis 2 / Oasis 3）"; EMU_EN="kernel 4.1 (PW4/KT4/Oasis 2/Oasis 3)" ;; esac
@@ -138,31 +139,56 @@ if [ -n "$EMU" ]; then
     mkdir -p /mnt/base-us/veradroid/state 2>/dev/null
     bid=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null); now=$(cut -d. -f1 /proc/uptime)
     set -- $(cat "$CF" 2>/dev/null); cw=${1:-}; cb=${2:-}; cu=${3:-0}
+    case "$cu" in ''|*[!0-9]*) cu=0; cw= ;; esac
+    age=-1; [ "$cw" = install ] && [ "$cb" = "$bid" ] && age=$((now - cu))   # -1：这次开机没点过
     rm -f "$CF"
-    if [ "$cw" = install ] && [ "$cb" = "$bid" ] && [ $((now - cu)) -ge 10 ] && [ $((now - cu)) -le 120 ] 2>/dev/null; then
-        echo "emulator-only model ($EMU): confirmed by the second tap after $((now - cu))s"
+    # 安装器正在跑的时候又点了一次（kv-5136 模拟器实测：装到一半再点，画面又变回“还没有开始安装，请再点一次”，
+    # 重画 40 秒）：这次点击不算，说“已经在安装”就退出。锁是安装器自己的（state/install.lock），只认还活着的安装器进程
+    lp=$(cat /mnt/base-us/veradroid/state/install.lock/pid 2>/dev/null)
+    if [ -n "$lp" ] && kill -0 "$lp" 2>/dev/null && grep -qa bootstrap "/proc/$lp/cmdline" 2>/dev/null; then
+        echo "installer already running (pid $lp): this tap is ignored"
+        [ -f /tmp/vd-progress.on ] || screen "VeraDroid 安装（离线）：正在安装中" "" "" "" "已经在安装了，这次点击不算，不用再点。" "装完会自动启动 VeraDroid。" \
+            -- "VeraDroid offline install: RUNNING" "Already installing: this tap was ignored." "Do not tap again. VeraDroid starts by itself when done."
+        exit 0
+    fi
+    if [ -d /mnt/base-us/veradroid/boot ] && [ -f /mnt/base-us/veradroid-sys.img ]; then
+        # 已经装着：第一次安装时确认过了，更新不用再点两次（和 bootstrap-legacy.sh、VeraDroid-Update.sh 同一规则）
+        echo "emulator-only model ($EMU): already installed, updating without a second tap"
+        export VD_EMUONLY_OK=1
+    elif [ "$age" -ge 10 ] && [ "$age" -le 300 ]; then   # 说明画面自己就占 40 秒，2 分钟太紧（线上有 119 秒才点上的）
+        echo "emulator-only model ($EMU): confirmed by the second tap after ${age}s"
         export VD_EMUONLY_OK=1
     else
+        t0=$now; note=; note_en=
+        if [ "$age" -ge 0 ] && [ "$age" -lt 10 ]; then   # 点早了：保留第一次的时间，不重新计时
+            t0=$cu; note="【点得太快】还没有开始安装，请等 $((10 - age)) 秒以后再点一次。"; note_en="TOO SOON: wait $((10 - age)) s, then tap again."
+            echo "emulator-only model: tapped again after only ${age}s, first tap kept"
+        elif [ "$age" -gt 300 ]; then
+            note="【已过期】上次点击是 $((age / 60)) 分钟前，需要重新确认。"; note_en="EXPIRED: last tap was $((age / 60)) min ago, confirm again."
+            echo "emulator-only model: last tap was ${age}s ago, expired"
+        fi
         fwv=$(sed -n 's/.*Kindle[[:space:]]*\([0-9][0-9.]*\).*/\1/p' /etc/prettyversion.txt 2>/dev/null | head -1)
         echo "emulator-only model ($EMU, fw $fwv): warning shown, waiting for the second tap"
-        echo "install $bid $now" > "$CF"; sync
+        me="install $bid $t0 $$"   # 第 4 段区分是哪一次点击：又点了一次，前一次就不再重画
+        echo "$me" > "$CF"; sync
         i=0
         while [ $i -lt 4 ]; do   # 书库界面可能会盖住：40 秒里重画几次
-            [ -f "$CF" ] || break
-            screen "VeraDroid 实验机型 · 测试版" "这台：$EMU，固件 ${fwv:-?}" "-------------------------------" \
-                "这个机型只在模拟器上跑过，" "没有在真机上验证。可能无法启动；" "启动失败会自动回到 Kindle（最多约 15 分钟）。" \
+            [ "$(cat "$CF" 2>/dev/null)" = "$me" ] || break
+            screen "VeraDroid 实验机型 · 测试版" ${note:+"$note"} "这台：$EMU，固件 ${fwv:-?}" "-------------------------------" \
+                "【并非卡死】这是老机型的安装确认画面。" "同类机型已有真机在用，但不是每个固件都验证过；" "启动失败会自动回到 Kindle（最多约 15 分钟）。" \
                 "不会改动 Kindle 系统分区，只在用户存储里放文件。" "安装前会记下书库清单并备份小文件。" \
                 "请先用 USB 把重要的书拷到电脑！" "卸载：Android 设置→设备与更新→卸载 VeraDroid。" "-------------------------------" \
-                "确认安装：10 秒后、2 分钟内再点一次本脚本。" "不想装：什么都不用做。" \
-                -- "VeraDroid: OLD Kindle model, TEST build" "$EMU_EN, firmware ${fwv:-?}" "Only tested in emulators, never on a real" \
-                "device. It may not start; a failed start" "returns to the Kindle by itself (~15 min)." "The Kindle system partition is not changed." \
+                "现在还没有开始安装。" "确认安装：10 秒后、5 分钟内再点一次本脚本。" "不想装：什么都不用做。" \
+                -- "VeraDroid: OLD Kindle model, TEST build" ${note_en:+"$note_en"} "$EMU_EN, firmware ${fwv:-?}" "Works on real devices of this family, but" \
+                "not every firmware is tested. A failed start" "returns to the Kindle by itself (~15 min)." "The Kindle system partition is not changed." \
                 "Copy important books to a PC (USB) first!" "-----------------------------------------" \
-                "To INSTALL: tap this script again in" "10 s .. 2 min. To cancel: do nothing."
-            [ -f "$CF" ] || break
+                "NOT installed yet. To INSTALL: tap this" "script again in 10 s .. 5 min. To cancel: do nothing."
+            [ "$(cat "$CF" 2>/dev/null)" = "$me" ] || break
             sleep 10
-            [ -f "$CF" ] || break
+            [ "$(cat "$CF" 2>/dev/null)" = "$me" ] || break
             i=$((i + 1))
         done
+        [ $i -lt 4 ] || echo "explanation closed, no second tap yet: nothing installed"
         exit 0
     fi
 fi
@@ -181,6 +207,13 @@ if ! sh -n "$BS_RUN" 2>/dev/null; then
     fi
 fi
 msg "VeraDroid：使用离线整包安装…"
+# 老机型（3.0 / 4.1 内核）的安装器全新安装时不画整屏进度，只在第 3 行写一行英文：不先清屏的话，上面那张
+# “还没有开始安装，请再点一次”的确认说明会一直留到装完（模拟器 PW3 实测：装好启动时它还在，和 “Starting VeraDroid” 叠在一起），
+# 用户以为没点上又去点。这里换成“已经开始”。第 3 行留给安装器：中文前面空几行，英文写在第 2、4、6 行。
+if [ -n "$EMU" ] && [ ! -f /tmp/vd-progress.on ]; then
+    screen "VeraDroid 安装（离线）：已经开始" "" "" "" "正在安装，不用再点。" "要几分钟到十几分钟，装完会自动启动 VeraDroid。" "上面那一行英文是当前进度。" \
+        -- "VeraDroid offline install: RUNNING" "Do not tap again. The line above is the progress." "Takes several minutes, then VeraDroid starts by itself."
+fi
 VD_BUNDLE="$B" VD_OFFLINE_BUNDLE="$B" VD_INSTALLER="$0" VD_HELPER="$HERE/bootstrap.sh" VD_VERSION="$VER" sh "$BS_RUN"
 rc=$?
 rm -f /tmp/vd-offline-bootstrap.sh
@@ -195,6 +228,10 @@ if [ -f "$LOG" ]; then
     [ -n "$why" ] || why=$(tail -n 20 "$LOG" 2>/dev/null | grep -v -e '^bootstrap rc=' -e '^EN: ' -e '^[[:space:]]*$' | tail -1 | cut -c1-120)
 fi
 [ -f "$LOG" ] && whyen=$(tail -n 20 "$LOG" 2>/dev/null | sed -n 's/^EN: //p' | tail -1 | cut -c1-120)   # 安装器给 eips 留的英文原因
+# 安装器说过 “nothing changed” 才说什么都没改；它留下了新建的系统盘文件时照它的原话说
+case "$(tail -n 60 "$LOG" 2>/dev/null | grep '安装失败（代码 [0-9]*）' | tail -1)" in *"nothing changed"*) ;; *) NOCHG=; NOCHG_EN= ;; esac
+left=$(tail -n 20 "$LOG" 2>/dev/null | grep '^已经建好的系统盘文件 veradroid-sys.img' | tail -1)
+[ -z "$left" ] || { NOCHG="$left。"; NOCHG_EN="veradroid-sys.img stays, the next install reuses it."; }
 [ "$rc" = 0 ] || fail "安装失败（代码 $rc）${why:+：$why}" "${whyen:-Install failed (code $rc). See veradroid/logs/install.log}"
 exit 0
 }

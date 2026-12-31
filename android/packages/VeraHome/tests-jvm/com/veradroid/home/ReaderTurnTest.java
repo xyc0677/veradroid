@@ -77,6 +77,18 @@ public class ReaderTurnTest {
         eq("fixed down", 0, ReaderTurn.slideDir(5, false, 1));
         eq("host says no hardware swipe (KFB_SWIPE=0)", -1, ReaderTurn.slideDir(1, true, 1));
         eq("unknown mode", -1, ReaderTurn.slideDir(9, false, 1));
+        // R67 / #470：系统设置 → 显示“翻页动画方向”（0 跟随点击 / 1 一律向下 / 2 一律向上）
+        eq("animDirIndex follow", 0, ReaderTurn.animDirIndex("1"));
+        eq("animDirIndex off -> follow default", 0, ReaderTurn.animDirIndex("0"));
+        eq("animDirIndex always down", 1, ReaderTurn.animDirIndex("5"));
+        eq("animDirIndex always up", 2, ReaderTurn.animDirIndex("4"));
+        eq("animDirIndex one-hand", 3, ReaderTurn.animDirIndex("7"));
+        ok("animDirMode 3 -> 7 (one-hand)", "7".equals(ReaderTurn.animDirMode(3)));
+        ok("animDirMode 0 -> 1", "1".equals(ReaderTurn.animDirMode(0)));
+        ok("animDirMode 1 -> 5 (down)", "5".equals(ReaderTurn.animDirMode(1)));
+        ok("animDirMode 2 -> 4 (up)", "4".equals(ReaderTurn.animDirMode(2)));
+        ok("animDirVal 1 -> 0 (down)", "0".equals(ReaderTurn.animDirVal(1)));
+        ok("animDirVal 2 -> 1 (up)", "1".equals(ReaderTurn.animDirVal(2)));
         System.out.println(fail == 0 ? "ReaderTurnTest: ok" : "ReaderTurnTest: " + fail + " failed");
         System.exit(fail == 0 ? 0 : 1);
     }

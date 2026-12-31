@@ -39,6 +39,8 @@ final class Epub {
         List<int[]> heads = java.util.Collections.emptyList();
         /** 正文里的插图：每张在 text 里占一个 IMG 字符（单独一行），翻到它时整页显示这张图（ReaderActivity）。 */
         List<Img> imgs = java.util.Collections.emptyList();
+        /** R41 书里的样式：{起, 止, 种类} 三个一组（ST_BOLD / ST_ITALIC / ST_HEAD + 级别 / ST_CHAP），按起点排好；没有是 null。只记位置，text 一个字都不变。 */
+        int[] styles;
         /** text 里 pos 处的插图；没有返回 null。 */
         Img imgAt(int pos) { for (Img g : imgs) if (g.pos == pos) return g; return null; }
     }
@@ -61,17 +63,48 @@ final class Epub {
     private static final java.util.IdentityHashMap<String, List<Img>> INLINE = new java.util.IdentityHashMap<String, List<Img>>();
     private static int inlineUsers;
     static void inlineAcquire() { synchronized (INLINE) { inlineUsers++; } }
-    static void inlineRelease() { synchronized (INLINE) { if (--inlineUsers <= 0) { inlineUsers = 0; INLINE.clear(); } } }
+    static void inlineRelease() { synchronized (INLINE) { if (--inlineUsers <= 0) { inlineUsers = 0; INLINE.clear(); STYLES.clear(); } } }
     private static void inlinePut(String text, List<Img> l) { synchronized (INLINE) { INLINE.put(text, l); } }
+    /**
+     * R41：章节文字（按对象认）→ 它的样式（Chapter.styles）。排版（ReaderActivity.pageEnd / styled）只拿得到文字，按它查。
+     * 只在有阅读页开着（inlineAcquire 过）时记：书库、笔记汇总这些地方也解析章节，不能一直攒着；最后一个阅读页关掉时和行内图一起清空。
+     */
+    private static final java.util.IdentityHashMap<String, int[]> STYLES = new java.util.IdentityHashMap<String, int[]>();
+    static void stylePut(String text, int[] st) {
+        if (text == null || st == null || st.length < 3) return;
+        synchronized (INLINE) { if (inlineUsers > 0) STYLES.put(text, st); }
+    }
+    static int[] stylesOf(String text) {
+        if (text == null) return null;
+        synchronized (INLINE) { return STYLES.isEmpty() ? null : STYLES.get(text); }
+    }
     /** 章节文字换成了 newText（截掉了后面一段）：行内图跟过去 */
     static void inlineRetext(String oldText, String newText) {
         synchronized (INLINE) {
+            int[] st = STYLES.get(oldText);
+            if (st != null) { int[] k = clipStyles(st, newText.length()); if (k != null) STYLES.put(newText, k); }
             List<Img> l = INLINE.get(oldText);
             if (l == null) return;
             List<Img> k = new ArrayList<Img>();
             for (Img g : l) if (g.pos < newText.length()) k.add(g);
             if (!k.isEmpty()) INLINE.put(newText, k);
         }
+    }
+    /** 样式种类（Chapter.styles 三元组的第三个）：粗体、斜体、h1~h6 标题（ST_HEAD + 级别）、章首标题（只有位置的标题：class 带 title 的段落、“第X章”一行、TXT 目录行）。 */
+    static final int ST_BOLD = 1, ST_ITALIC = 2, ST_HEAD = 10, ST_CHAP = 20;
+    /** 样式解析的版本：改了认哪些标签、怎么算范围就加一（进排版签名，分页缓存跟着失效）。 */
+    static final int STYLE_VER = 2;
+    /** 文字截短到 n 个字：超出的样式去掉、跨过的截短；一条不剩返回 null。 */
+    static int[] clipStyles(int[] st, int n) {
+        if (st == null) return null;
+        int[] o = new int[st.length];
+        int k = 0;
+        for (int i = 0; i + 2 < st.length; i += 3) {
+            int a = st[i], b = Math.min(st[i + 1], n);
+            if (a >= n || b <= a) continue;
+            o[k++] = a; o[k++] = b; o[k++] = st[i + 2];
+        }
+        return k == 0 ? null : k == o.length ? o : java.util.Arrays.copyOf(o, k);
     }
     /** text 里 pos 处的行内图；没有返回 null */
     static Img inlineAt(String text, int pos) {
@@ -293,6 +326,48 @@ final class Epub {
         } finally {
             try { z.close(); } catch (Exception ignored) { }
         }
+    }
+
+    /**
+     * KOReader 进度同步（R32）用：书脊里的 xhtml 文件，按顺序，名字和 {@link Chapter#entry} 一样解析过。
+     * crengine 给每个 media-type 是 application/xhtml+xml 的书脊文件一个 DocFragment（从 1 数），别的类型（图片等）不算；
+     * 一个都没有时（media-type 写成 text/html 的书）退回按扩展名算。读不出返回空表。
+     */
+    static List<String> spineEntries(File f) {
+        List<String> out = new ArrayList<String>();
+        ZipFile z = null;
+        try {
+            z = new ZipFile(f);
+            String opf = findOpf(z);
+            String opfXml = opf != null ? readEntry(z, opf) : null;
+            if (opfXml == null) return out;
+            String base = opf.contains("/") ? opf.substring(0, opf.lastIndexOf('/') + 1) : "";
+            Map<String, String> items = new HashMap<String, String>();
+            Map<String, String> types = new HashMap<String, String>();
+            Matcher im = P_ITEM.matcher(opfXml);
+            while (im.find()) {
+                String id = attr(im.group(), "id"), href = attr(im.group(), "href");
+                if (id == null || href == null) continue;
+                items.put(id, href);
+                types.put(id, String.valueOf(attr(im.group(), "media-type")).trim().toLowerCase(Locale.US));
+            }
+            List<String> strict = new ArrayList<String>(), loose = new ArrayList<String>();
+            Matcher sp = P_ITEMREF.matcher(opfXml);
+            while (sp.find()) {
+                String id = attr(sp.group(), "idref");
+                String href = id == null ? null : items.get(id);
+                if (href == null) continue;
+                String name = resolve(base, pctDecode(href));
+                if (z.getEntry(name) == null) { String raw = resolve(base, href); if (z.getEntry(raw) != null) name = raw; else if (z.getEntry(href) != null) name = href; }
+                if ("application/xhtml+xml".equals(types.get(id))) strict.add(name);
+                if (String.valueOf(types.get(id)).contains("html") || P_HTMLEXT.matcher(href).matches()) loose.add(name);
+            }
+            out.addAll(strict.isEmpty() ? loose : strict);
+        } catch (Throwable ignored) {
+        } finally {
+            try { if (z != null) z.close(); } catch (Exception ignored) { }
+        }
+        return out;
     }
 
     // ------------------------------------------------------------------ 目录缓存
@@ -608,8 +683,11 @@ final class Epub {
     }
 
     /** TXT：正文里“第X章”一类的行（3 个以上）当目录；没有返回 null（不显示目录，和以前一样）。 */
-    static List<TocItem> txtToc(Chapter c) {
-        c.heads = findHeads(c.text, java.util.Collections.<Object[]>emptyList());
+    static List<TocItem> txtToc(Chapter c) { return txtToc(c, null); }
+
+    /** 同上；heads 不是 null 时直接用（ReaderChapters 的标题缓存：几十 MB 的 TXT 不用每次打开都整本找一遍）。 */
+    static List<TocItem> txtToc(Chapter c, List<int[]> heads) {
+        c.heads = heads != null ? heads : findHeads(c.text, java.util.Collections.<Object[]>emptyList());
         int pat = 0;
         for (int[] h : c.heads) if (h[1] >= PAT_VOLUME) pat++;
         if (pat < 3) return null;
@@ -1000,11 +1078,29 @@ final class Epub {
         java.util.Map<String, List<Integer>> blockStack = new java.util.HashMap<String, List<Integer>>();
         StringBuilder out = new StringBuilder(s.length() + 64);
         int last = 0, open = -1, aDepth = 0;
+        // R41 粗体 / 斜体 / 标题：开、关的地方插标记（B b / T t / H级别 h），和 id、链接一样最后拿掉、记下位置；文字不变。
+        // 嵌套的同种标签只记最外层；<span> 按 style / class 认粗斜体，用栈配对。
+        int boldDepth = 0, italDepth = 0, headOpen = 0;
+        List<Integer> spanKinds = new ArrayList<Integer>();
         do {
             int start = m.start(), end = m.end();
             String name = m.group(2).toLowerCase(Locale.US);
             out.append(s, last, start);
+            int sk = styleKind(name);
+            boolean zero = name.equals(ZB) || name.equals(ZI);   // Docs 转出来的粗斜体：标签本身不变成空格（以前根本不写）
             if (m.start(1) != m.end(1)) {
+                if ("span".equals(name)) sk = spanKinds.isEmpty() ? 0 : spanKinds.remove(spanKinds.size() - 1);
+                if ((sk & 1) != 0 && boldDepth > 0 && --boldDepth == 0) out.append(MK).append('b').append(MK_END);
+                if ((sk & 2) != 0 && italDepth > 0 && --italDepth == 0) out.append(MK).append('t').append(MK_END);
+                if (NO_NEST_BLOCKS.contains(name) || "li".equals(name)) {
+                    // 段落完了：没关上的 <b> / <i>（坏 HTML 常见）到这里为止，不让后面整章都变粗
+                    if (boldDepth > 0) { out.append(MK).append('b').append(MK_END); boldDepth = 0; }
+                    if (italDepth > 0) { out.append(MK).append('t').append(MK_END); italDepth = 0; }
+                }
+                if (headOpen > 0 && name.length() == 2 && name.charAt(0) == 'h' && name.charAt(1) >= '1' && name.charAt(1) <= '6') {
+                    out.append(MK).append('h').append(MK_END); headOpen = 0;
+                }
+                if (zero) { last = end; continue; }
                 if (BLOCKS.contains(name)) {
                     List<Integer> st = blockStack.get(name);
                     if (st != null && !st.isEmpty()) {
@@ -1020,6 +1116,15 @@ final class Epub {
                 String at = m.group(3);
                 boolean selfClose = at.trim().endsWith("/");
                 boolean block = BLOCKS.contains(name);
+                if ("span".equals(name)) { sk = selfClose ? 0 : spanKind(at); if (!selfClose && spanKinds.size() < 512) spanKinds.add(sk); }
+                if (!selfClose && (sk & 1) != 0 && boldDepth++ == 0) out.append(MK).append('B').append(MK_END);
+                if (!selfClose && (sk & 2) != 0 && italDepth++ == 0) out.append(MK).append('T').append(MK_END);
+                if (zero) { last = end; continue; }
+                if (!selfClose && name.length() == 2 && name.charAt(0) == 'h' && name.charAt(1) >= '1' && name.charAt(1) <= '6') {
+                    if (headOpen > 0) out.append(MK).append('h').append(MK_END);
+                    headOpen = name.charAt(1) - '0';
+                    out.append(MK).append('H').append(headOpen).append(MK_END);
+                }
                 if (block && !selfClose && NO_NEST_BLOCKS.contains(name)) {
                     List<Integer> st = blockStack.get(name);
                     if (st != null && !st.isEmpty()) {
@@ -1138,6 +1243,9 @@ final class Epub {
         int cur = -1;
         boolean afterMark = false;
         List<Img> imgs = new ArrayList<Img>();
+        int[] stOpen = { -1, -1, -1 };   // 粗、斜、标题 开始的位置
+        int headLv = 0;
+        List<int[]> sty = new ArrayList<int[]>();
         for (int i = 0; i < marked.length(); i++) {
             char ch = marked.charAt(i);
             if (ch == MK) {
@@ -1151,6 +1259,17 @@ final class Epub {
                 else if (kind == 'X' && n >= 0 && n < idEnd.length) idEnd[n] = pos;
                 else if (kind == 'L' && n >= 0 && n < linkStart.length) { linkStart[n] = pos; cur = n; }
                 else if (kind == 'E' && cur >= 0) { linkEnd[cur] = pos; cur = -1; }
+                else if (kind == 'B' || kind == 'T') { int k = kind == 'B' ? 0 : 1; if (stOpen[k] < 0) stOpen[k] = pos; }
+                else if (kind == 'b' || kind == 't') {
+                    int k = kind == 'b' ? 0 : 1;
+                    if (stOpen[k] >= 0 && sty.size() < MAX_STYLES) sty.add(new int[] { stOpen[k], pos, k == 0 ? ST_BOLD : ST_ITALIC });
+                    stOpen[k] = -1;
+                }
+                else if (kind == 'H' && n >= 1 && n <= 6) { stOpen[2] = pos; headLv = n; }
+                else if (kind == 'h') {
+                    if (stOpen[2] >= 0 && sty.size() < MAX_STYLES) sty.add(new int[] { stOpen[2], pos, ST_HEAD + headLv });
+                    stOpen[2] = -1;
+                }
                 else if (kind == 'G' && n >= 0 && n < imgSrc.size() && inlineHere(t, marked, e + 1)) {
                     // 前后同一行里都有字的图（公式、分数）：跟着文字排（#288），不单独占一页
                     imgs.add(new Img(t.length(), imgSrc.get(n), true));
@@ -1218,7 +1337,88 @@ final class Epub {
         }
         c.links = kept;
         c.heads = findHeads(c.text, headRaw, budget);
+        for (int k = 0; k < 3; k++) if (stOpen[k] >= 0 && sty.size() < MAX_STYLES) sty.add(new int[] { stOpen[k], n, k == 0 ? ST_BOLD : k == 1 ? ST_ITALIC : ST_HEAD + headLv });
+        c.styles = packStyles(c.text, sty, c.heads);
+        stylePut(c.text, c.styles);
         return c;
+    }
+
+    /** 一章最多记多少段样式（满了后面的不加粗，文字照常）。 */
+    private static final int MAX_STYLES = 20000;
+    /** Docs 转出来的粗体 / 斜体标签（FB2 的 strong / emphasis、Markdown、RTF）：只记样式，标签本身不占位置（不变成空格）。 */
+    static final String ZB = "vd-b", ZI = "vd-i";
+    private static final Pattern P_ZERO_TAG = Pattern.compile("</?vd-[bi]>");
+
+    /** 标签名 → 粗体 1 / 斜体 2（span 另外看属性）。 */
+    private static int styleKind(String name) {
+        switch (name) {
+            case "b": case "strong": case ZB: return 1;
+            case "i": case "em": case "cite": case "dfn": case ZI: return 2;
+            default: return 0;
+        }
+    }
+
+    /** &lt;span&gt; 的 style / class 里写的粗斜体（多看、掌阅的书常用 class="bold"）。 */
+    static int spanKind(String at) {
+        if (at.indexOf('=') < 0) return 0;
+        int k = 0;
+        String st = attr(at, "style");
+        if (st != null) {
+            String v = st.toLowerCase(Locale.US).replace(" ", "");
+            if (v.contains("font-weight:bold") || v.contains("font-weight:bolder") || v.matches(".*font-weight:[6-9]00.*")) k |= 1;
+            if (v.contains("font-style:italic") || v.contains("font-style:oblique")) k |= 2;
+        }
+        String cl = attr(at, "class");
+        if (cl != null) {
+            String v = cl.toLowerCase(Locale.US);
+            if (v.contains("bold") || v.contains("strong")) k |= 1;
+            if (v.contains("italic") || v.contains("emph")) k |= 2;
+        }
+        return k;
+    }
+
+    /**
+     * 记下的样式 → Chapter.styles：去掉两头的空白、空的不要、按起点排好。开头那个标题不是 h1~h6（class 带 title 的段落、“第X章”一行）时
+     * 补一条 ST_CHAP（只到那一行的行尾），章首美化（R51）用。
+     */
+    static int[] packStyles(String text, List<int[]> sty, List<int[]> heads) {
+        int n = text.length();
+        List<int[]> out = new ArrayList<int[]>(sty.size() + 1);
+        boolean headAtStart = false;
+        for (int[] r : sty) {
+            int a = Math.max(0, Math.min(r[0], n)), b = Math.max(0, Math.min(r[1], n));
+            while (a < b && Character.isWhitespace(text.charAt(a))) a++;
+            while (b > a && Character.isWhitespace(text.charAt(b - 1))) b--;
+            if (b <= a) continue;
+            out.add(new int[] { a, b, r[2] });
+            if (r[2] > ST_HEAD && r[2] <= ST_HEAD + 6 && blankBefore(text, a)) headAtStart = true;
+        }
+        if (!headAtStart && heads != null && !heads.isEmpty()) {
+            int a = heads.get(0)[0];
+            if (a >= 0 && a < n && blankBefore(text, a)) {
+                int e = text.indexOf('\n', a);
+                if (e < 0) e = n;
+                while (e > a && Character.isWhitespace(text.charAt(e - 1))) e--;
+                if (e > a) out.add(new int[] { a, e, ST_CHAP });
+            }
+        }
+        if (out.isEmpty()) return null;
+        java.util.Collections.sort(out, new java.util.Comparator<int[]>() {
+            @Override public int compare(int[] x, int[] y) { return x[0] != y[0] ? (x[0] < y[0] ? -1 : 1) : x[2] - y[2]; }
+        });
+        int[] o = new int[out.size() * 3];
+        for (int i = 0; i < out.size(); i++) { int[] r = out.get(i); o[3 * i] = r[0]; o[3 * i + 1] = r[1]; o[3 * i + 2] = r[2]; }
+        return o;
+    }
+
+    /** text[0, pos) 里只有空白和插图（pos 处是这一章的第一行字）；太远（2000 字以后）不算。 */
+    static boolean blankBefore(String text, int pos) {
+        if (pos > 2000) return false;
+        for (int i = 0; i < pos; i++) {
+            char ch = text.charAt(i);
+            if (!Character.isWhitespace(ch) && ch != '\u3000' && ch != IMG) return false;
+        }
+        return true;
     }
 
     /**
@@ -1270,8 +1470,14 @@ final class Epub {
         try { return (int) Float.parseFloat(v); } catch (NumberFormatException e) { return -1; }
     }
 
+    /** 别的格式自己管插图（Docs：FB2 / MHT / 网页 / UMD 封面 / ZIP 里的书）：返回 null 表示不归它管，照旧按 zip 条目读。 */
+    interface ResSource { byte[] read(File f, String name, int maxBytes); }
+    static volatile ResSource extraRes;
+
     /** EPUB 里一个文件的原始字节（插图用）；读不到返回 null。最多 maxBytes。 */
     static byte[] readBytes(File f, String name, int maxBytes) {
+        ResSource xr = extraRes;
+        if (xr != null && name != null) { byte[] r = xr.read(f, name, maxBytes); if (r != null) return r; }
         if (name != null && name.startsWith(Mobi.REC)) return Mobi.resource(f, name, maxBytes);
         ZipFile z = null;
         try {
@@ -1490,6 +1696,7 @@ final class Epub {
     }
 
     static String stripHtml(String s) {
+        if (s.indexOf("vd-") >= 0) s = replaceLiteral(s, P_ZERO_TAG, "");   // Docs 的粗斜体标签：不占位置（标题、注释框的字和以前一样）
         s = replaceLiteral(s, P_COMMENT, " ");
         s = replaceLiteral(s, P_STRIP0, " ");
         s = replaceLiteral(s, P_STRIP1, " ");

@@ -24,6 +24,12 @@ class PageScrollView extends ScrollView {
         setSmoothScrollingEnabled(false);
     }
 
+    private boolean canPageScroll() {
+        if (getChildCount() <= 0) return false;
+        int realH = Math.max(0, getChildAt(0).getHeight() - tailPad);
+        return realH > getHeight();
+    }
+
     @Override public boolean onInterceptTouchEvent(MotionEvent e) {
         switch (e.getActionMasked()) {
         case MotionEvent.ACTION_DOWN:
@@ -32,6 +38,7 @@ class PageScrollView extends ScrollView {
             dragging = false;
             return false;
         case MotionEvent.ACTION_MOVE: {
+            if (!canPageScroll()) return false;
             float dx = Math.abs(e.getX() - downX);
             float dy = Math.abs(e.getY() - downY);
             if (dy > slop && dy > dx) {
@@ -86,10 +93,44 @@ class PageScrollView extends ScrollView {
      */
     private int layoutGen, stopsGen = -1, stopsPad, stopsH;
     private java.util.List<Integer> stopsCache;
+    /** 画在内容上面的一个标记（内容坐标；设置搜索跳过来时框住那一行）。null = 去掉。 */
+    private android.graphics.drawable.Drawable mark;
+    private Runnable markShown;
+    void setMark(android.graphics.drawable.Drawable d) { setMark(d, null); }
+    /** shown：这个标记第一次真正画出来以后调一次（“显示 3 秒”从这时起算，不从设上去的时候算）。 */
+    void setMark(android.graphics.drawable.Drawable d, Runnable shown) { mark = d; markShown = d == null ? null : shown; invalidate(); }
+    android.graphics.drawable.Drawable mark() { return mark; }
+    @Override public void draw(android.graphics.Canvas c) {
+        super.draw(c);
+        if (mark != null) {
+            mark.draw(c);
+            if (markShown != null) { Runnable r = markShown; markShown = null; post(r); }
+        }
+    }
+
     @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
         inLayout = true;
         try { super.onLayout(changed, l, t, r, b); } finally { inLayout = false; }
         layoutGen++;
+        try { layoutPage(); } finally { pageCheck(); }
+    }
+
+    /**
+     * 排版收尾后页码变了（当前页 / 总页数）就再通知一次页码标签。经典设置页的页码是在列表排版时刷新的，那时这里还没把滚动位置
+     * 恢复好：“电源与休眠”第 2 页打开开机直启再关掉，内容还在第 2 页，页码却写“1 / 2”，翻一次页才改回来（2.0.196 走查）。
+     * 放到下一拍再通知：标签改字会要求重新排版，不能在排版当中做。
+     */
+    private int lastPageKey = -1;
+    private void pageCheck() {
+        if (onPage == null) return;
+        int key = currentPage() * 1000 + pages();
+        if (key == lastPageKey) return;
+        boolean first = lastPageKey < 0;
+        lastPageKey = key;
+        if (!first) post(new Runnable() { @Override public void run() { firePage(); } });
+    }
+
+    private void layoutPage() {
         // 内容变了（设置页“应用预编译”那一行状态字变长 / 变短）时 ScrollView 自己会挪滚动位置（夹到新的底边、或者让刚点过的按钮
         // 离开上边的渐隐区），翻好的页就错开半行，页顶露出上一条的下半截（测试机 VeraHome 88：点“立即优化”以后）。翻页翻到哪就停在哪。
         if (getChildCount() > 0) {
@@ -105,6 +146,28 @@ class PageScrollView extends ScrollView {
                 pageY = 0;
                 if (getScrollY() != 0) super.scrollTo(0, 0);
                 return;
+            }
+            // 内容高度变了（“我的”页上面的任务卡片消失、设置页某一行出现 / 消失）：上面的内容挪了位置，原来停的地方多半已经不是
+            // 页顶——往下翻和往回翻从此对不上，两页会重复同一行、点按也会点到别的行（12-23 KV 模拟器：第 3 页往下翻从“桌面与外观”
+            // 开始，往回翻从“网络与连接”开始）。挪到离原位置最近的页顶上。
+            // 要在下面“夹到能滚到的范围”之前做：内容变短时（“电源与休眠”第 2 页关掉开机直启，少了一行）原位置已经超出范围，
+            // 先夹再对齐就只剩第 1 页可选，整页跳回第 1 页（12-23 晚上机）。最后一页的页顶够不着时把底下垫的空白补足。
+            if (realH != lastRealH) {
+                boolean first = lastRealH < 0;
+                lastRealH = realH;
+                if (!first && pageY > 0) {
+                    int best = -1;
+                    for (int st : stops0()) if (best < 0 || Math.abs(st - pageY) < Math.abs(best - pageY)) best = st;
+                    if (best >= 0) {
+                        if (Math.abs(best - pageY) > 2) pageY = best;
+                        int need = pageY - realMax - tailPad;
+                        if (need > 0) {
+                            ch.setPadding(ch.getPaddingLeft(), ch.getPaddingTop(), ch.getPaddingRight(), ch.getPaddingBottom() + need);
+                            tailPad += need;
+                            post(new Runnable() { @Override public void run() { requestLayout(); } });
+                        }
+                    }
+                }
             }
             if (pageY >= realH) {
                 if (tailPad > 0) {
@@ -134,6 +197,7 @@ class PageScrollView extends ScrollView {
 
     /** 最后一次翻页（或回到顶）停的位置；排版以后照样停在这里。 */
     private int pageY = 0;
+    private int lastRealH = -1;   // 上次排版时内容的高度（不算垫的空白）；变了才重新对齐页顶
     private boolean inLayout;   // ScrollView 排版时自己调的 scrollTo（夹底边、滚到焦点）不算翻页
 
     private java.util.List<Integer> stops() {
@@ -144,13 +208,16 @@ class PageScrollView extends ScrollView {
     }
 
     private java.util.List<Integer> stops0() {
+        return stopsOf(leaves(), getChildCount() > 0 ? getChildAt(0).getHeight() - tailPad : 0, getHeight());
+    }
+
+    /** 各页的顶边：items = 条目，content = 内容总高（不算垫的空白），h = 一屏的高度。纯计算（tests/page-tail-test.sh 直接跑它）。 */
+    static java.util.List<Integer> stopsOf(java.util.List<int[]> items, int content, int h) {
         java.util.List<Integer> out = new java.util.ArrayList<Integer>();
         out.add(0);
-        int content = getChildCount() > 0 ? getChildAt(0).getHeight() - tailPad : 0, h = getHeight();
         if (h <= 0) return out;
-        java.util.List<int[]> items = leaves();
-        int y = 0;
-        for (int guard = 0; guard < 200 && y + h < content; guard++) {
+        int end = lastBottom(items, content), y = 0;
+        for (int guard = 0; guard < 200 && y + h < end; guard++) {
             int target = y + (h - h / 10);
             int nt = nextTop(items, y, h);
             if (nt > y) target = nt;
@@ -162,10 +229,26 @@ class PageScrollView extends ScrollView {
     }
 
     /**
+     * 最后一个条目的底边。页数按它算，不按内容总高：最后一条下面只剩留白和分组收尾的细线，超出屏底几个像素时不为它们多出一页
+     * （日文“系统”设置第 3 页刚好多几个像素，“下一页”翻出几乎空白的第 4 页，2.0.206 走查）。没有条目时照旧用内容总高。
+     */
+    private static int lastBottom(java.util.List<int[]> items, int content) {
+        int b = 0;
+        for (int[] it : items) if (it[1] - it[0] > THIN && it[1] > b) b = it[1];
+        return b > 0 ? Math.min(b, content) : content;
+    }
+
+    /**
      * 页数和当前页：两种风格都按 stops()（和真翻页一样的规则）算。经典风格以前用“内容高 / 屏高”估页数，内容高里还算上了
      * 最后一页垫的空白：在最后一页再点 ▼ 还能往下翻出空白页，页数也跟着涨（用户视频：设置“显示与刷新”2 / 4 之后一直是白页）。
      */
     int pages() { return stops().size(); }
+
+    /** 第 i 页（从 0 数）的顶边，内容坐标；没有这一页返回 -1。面板用它算第一页底下空着多少（#569）。 */
+    int pageTop(int i) {
+        java.util.List<Integer> st = stops();
+        return i >= 0 && i < st.size() ? st.get(i) : -1;
+    }
 
     /** 内容（不算垫的空白）在多给 extra 像素高度时能不能一屏放下：翻页条占着的那截高度算回来再看（#262）。 */
     boolean fitsWith(int extra) {
@@ -180,6 +263,23 @@ class PageScrollView extends ScrollView {
         for (int guard = 0; guard < 200 && currentPage() < n1; guard++) if (!page(1)) break;
         for (int guard = 0; guard < 200 && currentPage() > n1; guard++) if (!page(-1)) break;
         return currentPage() != start;
+    }
+
+    /** 内容坐标 y 落在第几页（从 1 数）。 */
+    int pageOfY(int y) {
+        java.util.List<Integer> st = stops();
+        int n = 1;
+        for (int i = 0; i < st.size(); i++) if (st.get(i) <= y) n = i + 1;
+        return n;
+    }
+
+    /**
+     * 翻到内容坐标 y 所在的那一页，并通知页码（设置搜索点结果以后定位到那一行用）。以前调用方直接 scrollTo 到那一行：
+     * 停在两页中间，页码还是“1 / 2”，“下一页”没反应、也没有“上一页”，要用手滑一下才恢复（2.0.202–203 走查）。
+     */
+    void showY(int y) {
+        goPage(pageOfY(Math.max(0, y)));
+        firePage();
     }
 
     int currentPage() {
@@ -201,7 +301,7 @@ class PageScrollView extends ScrollView {
         int h = getHeight();
         int max = Math.max(0, content - h);
         int y = getScrollY();
-        if (dir > 0 && y + h >= content - tailPad) return false;   // 已经是最后一页（下面只剩垫的空白）：两种风格都停住，不再翻出空白页
+        if (dir > 0 && y + h >= lastBottom(leaves(), content - tailPad)) return false;   // 已经是最后一页（下面只剩留白、收尾的线和垫的空白）：两种风格都停住，不再翻出空白页
         int target = y + dir * (h - h / 10);
         if (getChildCount() > 0) {
             // 分组框里的每一行也算一个条目（设置页一个分组常常比一屏还高），翻页停在行的边上（经典风格的列表也一样）
@@ -269,6 +369,8 @@ class PageScrollView extends ScrollView {
      * 从 y 开始的这一屏，下一页从哪里开始：这一屏最下面那个没显示全的条目的顶边（-1 = 没有）。它前面紧挨着的要是分组标题，
      * 标题跟着它一起去下一页（用户 2026-12-08：页底只剩一条黑底的“刷新”“画面”标题，下面的设置全在下一页）。
      */
+    /** 不高过这么多像素的条目当细线 */
+    private static final int THIN = 4;
     private static int nextTop(java.util.List<int[]> items, int y, int h) {
         for (int k = 0; k < items.size(); k++) {
             int[] it = items.get(k);
@@ -278,7 +380,11 @@ class PageScrollView extends ScrollView {
             // 本页只剩组名和一两行（2026-12-08 模拟器：设置首页“常用设置（小白）”只剩 1 行，“输入法与系统更新”只剩 1 行）。
             // 比七成屏还高的分组照旧按行切（整组挪也放不进一页）。
             if (it.length > 4 && it[3] >= 0 && it[3] > y && it[3] < it[0] && it[4] - it[3] <= h * 7 / 10) return it[3];
-            if (k > 0) { int[] hd = items.get(k - 1); if (hd.length > 2 && hd[2] == 1 && hd[0] > y) return hd[0]; }
+            // 标题和它下面第一行之间可能隔着一条细线（经典设置的栏目标题下面有一条线）：跳过细线往上找标题。
+            // 以前只看紧挨着的那一条，经典“电源与休眠”第 1 页底只剩“回到 Kindle 与电源”几个字和一条线（2.0.204 走查）。
+            int j = k - 1;
+            while (j > 0 && items.get(j)[2] != 1 && items.get(j)[1] - items.get(j)[0] <= THIN) j--;
+            if (j >= 0) { int[] hd = items.get(j); if (hd.length > 2 && hd[2] == 1 && hd[0] > y) return hd[0]; }
             return it[0];
         }
         return -1;
@@ -342,7 +448,8 @@ class PageScrollView extends ScrollView {
                 Blocks.Frame f = (Blocks.Frame) bg;
                 int e = f.edge();
                 if (t < y && b > y + e) f.drawCut(c, l, r, y, true);
-                if (t < bottom - e && b > bottom + e) f.drawCut(c, l, r, bottom, false);
+                // 框的底边（不算投影）在切口下面就补一条；只差几个像素的也补，否则最后一页的框没有底边（页数不再为这几个像素多出一页）
+                if (t < bottom - e && b - f.shadePx() > bottom) f.drawCut(c, l, r, bottom, false);
             } else if (depth > 0 && v instanceof android.view.ViewGroup) {
                 cutEdges(c, (android.view.ViewGroup) v, l, t, y, bottom, depth - 1);
             }

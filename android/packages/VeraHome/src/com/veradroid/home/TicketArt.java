@@ -46,6 +46,7 @@ final class TicketArt {
         List<String[]>[] books;   // 每天 {key, 书名, 页码}
         int today = -1;           // 今天在第几格（0..6），不在这周 = -1
         int totalMin, activeDays, finished, pages;
+        String weread;            // 微信读书本周小时数（“3.5”），没连接 / 没取到 = null；单独一行，不加进上面的本机统计
     }
 
     // ------------------------------------------------------------------ paints
@@ -153,7 +154,8 @@ final class TicketArt {
         text(cv, no, 890, 112, ns, Typeface.MONOSPACE, INK, Paint.Align.RIGHT);
         text(cv, statusLabel, 890, 160, 22, SANS, DARK, Paint.Align.RIGHT);
         float ss = 104;
-        while (ss > 50 && width(status, ss, SANS_B) > 180) ss -= 4;
+        status = L.t(status);   // 按译文量宽度（“读到 37%”的英文 / 日文更长，#459）
+        while (ss > 36 && width(status, ss, SANS_B) > 180) ss -= 4;
         text(cv, status, 890, 270, ss, SANS_B, INK, Paint.Align.RIGHT);
         return 300;
     }
@@ -262,36 +264,49 @@ final class TicketArt {
     static void drawFinish(Canvas cv, RectF r, Journal.Ticket t, Bitmap coverBm) {
         enter(cv, r);
         outline(cv, new float[] { 860 });
-        header(cv, "读书票 · READING TICKET", "FINISHED", "读完一本书 / ONE BOOK, FINISHED",
-            "NO. T" + String.format(Locale.US, "%05d", t.no), "状态 · STATUS", "读完");
+        // 截至今天的阅读小票（R61 / #459）：同一个模板，没有票号（印日期），状态写“读到 N%”，读完的仍写“读完”
+        final boolean prog = t.progress, partial = prog && !"读完".equals(t.status);
+        String no = prog ? "NO. P" + t.end : "NO. T" + String.format(Locale.US, "%05d", t.no);
+        if (!prog) header(cv, "读书票 · READING TICKET", "FINISHED", "读完一本书 / ONE BOOK, FINISHED", no, "状态 · STATUS", "读完");
+        else if (partial) header(cv, "阅读小票 · READING TICKET", "SO FAR", "截至今天 / READING SO FAR", no, "状态 · STATUS", t.status);
+        else header(cv, "阅读小票 · READING TICKET", "FINISHED", "读完一本书 / ONE BOOK, FINISHED", no, "状态 · STATUS", "读完");
         infoRow(cv, 318, new String[][] {
-            { "开始日期 · START", Journal.fmtDate(t.start) },
-            { "读完日期 · END", Journal.fmtDate(t.end) },
-            { "历时 · DAYS", t.days() + " 天" } });
+            { "开始日期 · START", t.start.length() == 0 ? "—" : Journal.fmtDate(t.start) },
+            { partial ? "截至日期 · TO DATE" : "读完日期 · END", Journal.fmtDate(t.end) },
+            { "历时 · DAYS", t.start.length() == 0 ? "—" : t.days() + " 天" } });
         // 书目
         text(cv, "书目 BOOK", 110, 500, 26, SANS, DARK, Paint.Align.LEFT);
         float y = para(cv, t.title, 110, 512, 540, 46, SONG_B, INK, 2);
         if (t.author.length() > 0) fit(cv, "作者：" + t.author, 110, y + 40, 540, 28, 20, SANS, DARK);
-        for (int i = 0; i < 5; i++) star(cv, STAR_X0 + i * STAR_DX, STAR_Y, STAR_R, i < t.stars);
-        text(cv, t.stars > 0 ? "（我的评分）" : "（点星评分）", STAR_X0 + 5 * STAR_DX - 10, STAR_Y + 10, 24, SANS, DARK, Paint.Align.LEFT);
+        if (!prog) {   // 现生成的小票不存，没地方记评分：不画星
+            for (int i = 0; i < 5; i++) star(cv, STAR_X0 + i * STAR_DX, STAR_Y, STAR_R, i < t.stars);
+            text(cv, t.stars > 0 ? "（我的评分）" : "（点星评分）", STAR_X0 + 5 * STAR_DX - 10, STAR_Y + 10, 24, SANS, DARK, Paint.Align.LEFT);
+        }
         if (t.quote.length() > 0) {
             line(cv, 112, 692, 112, 770, 4, MID);
             para(cv, "“" + t.quote + "”", 128, 688, 520, 26, SONG, DARK, 3);
+        } else if (t.weread) {
+            text(cv, "数据来自微信读书", 110, 724, 28, SANS, DARK, Paint.Align.LEFT);
         } else {
             text(cv, "共翻 " + t.pages + " 页 · 划线 " + t.notes + " 条", 110, 724, 28, SANS, DARK, Paint.Align.LEFT);
         }
-        progress(cv, 110, 790, 520, 1f);
-        text(cv, "读完", 110, 840, 24, SANS, DARK, Paint.Align.LEFT);
-        text(cv, "100%", 630, 840, 24, SANS_B, INK, Paint.Align.RIGHT);
+        int pct = partial ? Math.max(0, Math.min(100, t.pct)) : 100;
+        progress(cv, 110, 790, 520, pct / 100f);
+        text(cv, partial ? "读到" : "读完", 110, 840, 24, SANS, DARK, Paint.Align.LEFT);
+        text(cv, pct + "%", 630, 840, 24, SANS_B, INK, Paint.Align.RIGHT);
         cover(cv, coverBm, t.title, new RectF(680, 470, 900, 800));
         dots(cv, 110, 890, 860);
-        summary(cv, 870, "阅读摘要 SUMMARY", null, new String[][] {
+        if (t.weread) summary(cv, 870, "微信读书 WEREAD", null, new String[][] {   // 接口不给翻页数，划线数也没有：不写 0
+            { "READING TIME", "阅读时长", t.ms < 0 ? "—" : shortDur(t.ms) },
+            { "PROGRESS", "阅读进度", t.pct + "%" },
+            { "DAYS", "历时天数", t.start.length() == 0 ? "—" : String.valueOf(t.days()) } });
+        else summary(cv, 870, partial ? "截至今天 SO FAR" : "阅读摘要 SUMMARY", null, new String[][] {
             { "READING TIME", "阅读时长", shortDur(t.ms) },
             { "PAGES", "翻页", String.valueOf(t.pages) },
             { "NOTES", "划线笔记", String.valueOf(t.notes) },
             { "DAYS", "历时天数", String.valueOf(t.days()) } });
-        barcode(cv, "T" + t.no + t.title, 1124, 72, false);
-        footer(cv, "阅读记录 · READING LOG · T" + String.format(Locale.US, "%05d", t.no), 0);
+        barcode(cv, (prog ? "P" + t.end : "T" + t.no) + t.title, 1124, 72, false);
+        footer(cv, prog ? "阅读记录 · READING LOG · " + Journal.fmtDate(t.end) : "阅读记录 · READING LOG · T" + String.format(Locale.US, "%05d", t.no), 0);
         cv.restore();
     }
 
@@ -388,7 +403,8 @@ final class TicketArt {
             { "ACTIVE DAYS", "阅读天数", String.valueOf(w.activeDays) },
             { "FINISHED", "读完数量", String.valueOf(w.finished) },
             { "PAGES READ", "阅读页数", String.valueOf(w.pages) } });
-        barcode(cv, "W" + w.no, 1180, 44, true);
+        if (w.weread != null) text(cv, "微信读书本周 " + w.weread + " 小时（来自微信读书）", 500, 1212, 26, SONG_B, INK, Paint.Align.CENTER);   // 占条形码的位置
+        else barcode(cv, "W" + w.no, 1180, 44, true);
         footer(cv, "保持阅读 · KEEP READING · " + w.week, 2);
         cv.restore();
     }
@@ -509,6 +525,7 @@ final class TicketArt {
         String endKey = Journal.day(cal.getTimeInMillis());
         w.range = first + " — " + md.format(cal.getTime());
         for (Journal.Ticket t : Journal.tickets(c)) if (t.end.compareTo(startKey) >= 0 && t.end.compareTo(endKey) <= 0) w.finished++;
+        w.weread = WeRead.weekHours(c);
         return w;
     }
 

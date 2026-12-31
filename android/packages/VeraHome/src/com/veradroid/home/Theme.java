@@ -432,7 +432,7 @@ final class Theme {
         } catch (Throwable t) { return null; }
     }
 
-    /** 选了一张图当某个应用的图标：裁成正方形、缩到 256 像素存成 PNG。返回 null 表示成功，否则是原因。 */
+    /** 选了一张图当某个应用（或桌面固定格子 IconPick.tileKey）的图标：裁成正方形、转灰度、缩到 256 像素存成 PNG。返回 null 表示成功，否则是原因。 */
     static String setIcon(String pkg, File src) {
         Bitmap b = decodeAtLeast(src, 256);
         if (b == null) return "这张图打不开";
@@ -442,7 +442,23 @@ final class Theme {
             sq = Bitmap.createBitmap(out, out, Bitmap.Config.ARGB_8888);
             Canvas cv = new Canvas(sq);
             Rect from = new Rect((b.getWidth() - side) / 2, (b.getHeight() - side) / 2, (b.getWidth() + side) / 2, (b.getHeight() + side) / 2);
-            cv.drawBitmap(b, from, new Rect(0, 0, out, out), new Paint(Paint.FILTER_BITMAP_FLAG));
+            Paint gp = new Paint(Paint.FILTER_BITMAP_FLAG);
+            android.graphics.ColorMatrix gm = new android.graphics.ColorMatrix();
+            gm.setSaturation(0);   // 墨水屏只有灰度：先转好，桌面上看到的和选的时候一样
+            gp.setColorFilter(new android.graphics.ColorMatrixColorFilter(gm));
+            cv.drawBitmap(b, from, new Rect(0, 0, out, out), gp);
+            return saveIcon(pkg, sq);
+        } catch (Throwable t) {
+            return "保存失败：" + t.getMessage();
+        } finally {
+            b.recycle();
+            if (sq != null) sq.recycle();
+        }
+    }
+
+    /** 存一张已经画好的图标（IconPick 的内置墨水屏图标）。返回 null 表示成功。 */
+    static String saveIcon(String pkg, Bitmap sq) {
+        try {
             File dest = new File(icons(), pkg + ".png"), tmp = new File(icons(), "." + pkg + ".png.tmp");
             FileOutputStream o = new FileOutputStream(tmp);
             try { sq.compress(Bitmap.CompressFormat.PNG, 100, o); } finally { o.close(); }
@@ -452,9 +468,6 @@ final class Theme {
             return null;
         } catch (Throwable t) {
             return "保存失败：" + t.getMessage();
-        } finally {
-            b.recycle();
-            if (sq != null) sq.recycle();
         }
     }
 

@@ -36,6 +36,38 @@ status_patch() {
     sed "s/^$1=.*/$1=$2/" "$X/ctl/status" > "$X/ctl/status.tmp.$_sp" 2>/dev/null && mv -f "$X/ctl/status.tmp.$_sp" "$X/ctl/status"
 }
 # audit r108 #5: cmd_listen is one thread; a lipc call that hangs (powerd busy right after wake / long power press) used to stop every command for good, so each call is bounded (vd_timeout 5).
+# 自动翻页期间不进屏保（对标清单：KOReader autoturn）。$1 = 1 开 / 续期，0 关。阅读器每 5 分钟续一次；看门狗的 autoturn_tick 发现
+# AUTOTURN_MAX_S（默认 900 秒）没续期、或 Android 冻结 / 进了屏保，就改回去——应用崩了也不会一直不让 Kindle 休眠。
+# stop.sh 结尾的统一核对（preventScreenSaver）也会管。期间电源键进不了屏保：碰一下屏幕（自动翻页停下）再按。
+autoturn_set() {
+    if [ "$1" = 1 ]; then
+        if [ ! -f $W/autoturn ]; then
+            # 开之前“不息屏”本来是什么先记下，关的时候放回去（以前一律写 0，会把“保持亮屏”等别处设的 1 清掉）
+            _at_prev=$(vd_timeout 3 lipc-get-prop com.lab126.powerd preventScreenSaver 2>/dev/null | tr -dc '0-9')
+            [ "$_at_prev" = 1 ] && echo 1 > $W/autoturn.prev 2>/dev/null || rm -f $W/autoturn.prev
+            vd_timeout 5 lipc-set-prop -i com.lab126.powerd preventScreenSaver 1 >/dev/null 2>&1; t "autoturn: on (screen saver held off, it was ${_at_prev:-unknown} before)"
+        fi
+        date +%s > $W/autoturn 2>/dev/null
+    else
+        [ -f $W/autoturn ] || return 0
+        rm -f $W/autoturn
+        if [ -f $W/autoturn.prev ]; then
+            rm -f $W/autoturn.prev
+            t "autoturn: off (screen saver was already held off before, left as it was)"
+        else
+            vd_timeout 5 lipc-set-prop -i com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1
+            t "autoturn: off (screen saver allowed again)"
+        fi
+    fi
+    return 0
+}
+autoturn_tick() {
+    [ -f $W/autoturn ] || return 0
+    _at_s=$(cat $W/autoturn 2>/dev/null); case "$_at_s" in ''|*[!0-9]*) _at_s=0 ;; esac
+    _at_n=$(date +%s 2>/dev/null); case "$_at_n" in ''|*[!0-9]*) _at_n=0 ;; esac
+    if [ -f $W/frozen ] || [ -f $W/saver_frozen ] || [ $((_at_n - _at_s)) -ge "${AUTOTURN_MAX_S:-900}" ] || [ "$_at_n" -lt "$_at_s" ]; then autoturn_set 0; fi
+    return 0
+}
 light_set() {
     ls_p=com.lab126.powerd; ls_a=
     if [ -z "${W:-}" -o ! -f "$W/fl.auto_off" ] && [ "$(vd_timeout 5 lipc-get-prop $ls_p flAuto 2>/dev/null)" = 1 ]; then
@@ -137,9 +169,9 @@ rotate_apply() {
     rnew=$(rot_deg); rold=$(cat $W/rotate 2>/dev/null); [ -n "$rold" ] || rold=0
     [ "$rnew" = "$rold" ] && return 0
     if [ $((rnew % 180)) = $((rold % 180)) ] && [ -f $W/rotate.live ] && alive $W/input.pid && alive $W/epd.pid; then
+        echo $rnew > $W/rotate
         gestures_write
         epd_send ROT $rnew
-        echo $rnew > $W/rotate
         [ -n "$PAGE_KEYS" ] && type page_keys_apply >/dev/null 2>&1 && page_keys_apply
         t "rotate $rold -> $rnew (live)"
     else
@@ -156,8 +188,35 @@ diag_result() {
     printf '%s\n' "$@" > $X/ctl/diag.upload.tmp && chmod 644 $X/ctl/diag.upload.tmp 2>/dev/null && mv -f $X/ctl/diag.upload.tmp $X/ctl/diag.upload.result
     touch $X/ctl/diag.upload.done; chmod 644 $X/ctl/diag.upload.done 2>/dev/null
 }
+# 问题反馈附一张截图（#678 的建议）。读者在“问题反馈”里勾了，桌面才把文件名写进 home/feedback.shot。
+# feedback_shot_take：取走记号，输出通过检查的文件名（没有 / 不合规矩就什么都不输出）。只认桌面自己的目录 $X/home
+# （ctl 别的应用也能写，不能让它替读者勾选）；记号是链接不要；名字只能是 screen-年月日-时分秒.png。
+feedback_shot_take() {
+    _ft=; _ff=$X/home/feedback.shot
+    if [ -f "$_ff" ] && [ ! -L "$_ff" ]; then { read -r _ft < "$_ff"; } 2>/dev/null; fi
+    rm -f "$X/home/feedback.shot" "$X/ctl/feedback.shot" 2>/dev/null
+    case "$_ft" in
+        screen-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9].png) echo "$_ft" ;;
+    esac
+    return 0
+}
+# feedback_shot_attach <文件名> <诊断目录>：从 Screenshots 里把这一张拷成 screenshot.png。目录和文件都不能是链接，
+# 开头八个字节是 PNG 的标记，不超过 3 MB；内容只拷贝，不解释。不合规矩就不附，日志里记一行原因。
+feedback_shot_attach() {
+    _fa_dir=${VD_SHOT_DIR:-$SYS/data/media/0/Screenshots}; _fa_f=$_fa_dir/$1
+    if [ -L "$_fa_dir" ] || [ ! -f "$_fa_f" ] || [ -L "$_fa_f" ]; then t "feedback: screenshot not attached (the file is gone or is a link)"; return 0; fi
+    _fa_s=$(wc -c < "$_fa_f" 2>/dev/null | tr -d ' \n'); _fa_s=${_fa_s:-0}
+    _fa_m=$(head -c 8 "$_fa_f" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+    if [ "$_fa_m" != 89504e470d0a1a0a ]; then t "feedback: screenshot not attached (not a PNG)"; return 0; fi
+    case "$_fa_s" in ''|*[!0-9]*) _fa_s=0 ;; esac
+    if [ "$_fa_s" -le 0 ] || [ "$_fa_s" -gt 3145728 ]; then t "feedback: screenshot not attached ($_fa_s bytes)"; return 0; fi
+    if cp "$_fa_f" "$2/screenshot.png" 2>/dev/null; then t "feedback: screenshot attached ($_fa_s bytes)"
+    else rm -f "$2/screenshot.png"; t "feedback: screenshot not attached (copy failed)"; fi
+    return 0
+}
 diag_upload() {
     rm -f $X/ctl/diag.upload.result
+    _fb_shot=
     fb=$X/home/feedback.txt
     [ -f "$fb" ] && [ ! -L "$fb" ] || fb=$X/ctl/feedback.txt
     note=
@@ -165,6 +224,7 @@ diag_upload() {
         # 先拿走：诊断要跑一两分钟，这期间别的上传（桌面崩溃时自动触发的）不该把这段话带走
         if [ -f "$fb" ] && [ ! -L "$fb" ]; then note=$W/feedback.$$; head -c 4000 "$fb" > "$note" 2>/dev/null || note=; fi
         rm -f "$X/home/feedback.txt" "$X/ctl/feedback.txt"
+        _fb_shot=$(feedback_shot_take)
         [ -n "$note" ] || { diag_result ok=0 "error=no feedback text"; return 1; }
     fi
     DIAG_LAST_DIR=
@@ -176,6 +236,8 @@ diag_upload() {
     fi
     [ -n "$d" ] && [ -d "$d" ] || { rm -f "$note"; diag_result ok=0 "error=diagnostics not saved"; return 1; }
     [ -n "$note" ] && { mv -f "$note" "$d/feedback.txt" 2>/dev/null || { cp "$note" "$d/feedback.txt"; rm -f "$note"; }; }
+    [ -n "$note" ] && [ -n "${_fb_shot:-}" ] && feedback_shot_attach "$_fb_shot" "$d"
+    _fb_shot=
     tgz="${d%/*}/.${d##*/}.tgz"          # 放在诊断目录旁边（不在 $d 里：tar 不该把自己正在写的归档也打进去；也不放 tmpfs，几十 MB）
     rm -rf "$tgz" 2>/dev/null
     tar -czf "$tgz" -C "$d" . 2>/dev/null || { rm -rf "$tgz"; diag_result ok=0 "error=archive failed (disk full?)"; return 1; }
@@ -240,6 +302,8 @@ wifi_saved() {
 }
 wifi_current() {
     command -v lipc-hash-prop >/dev/null 2>&1 || return 0
+    if type wifi_state >/dev/null 2>&1 && [ "$(wifi_state 2>/dev/null)" = 0 ]; then return 0; fi
+    if type net_host_up >/dev/null 2>&1 && ! net_host_up; then return 0; fi
     lipc-hash-prop -n com.lab126.wifid currentEssid 2>/dev/null | grep -q 'connected = "yes"' || return 0
     lipc-hash-prop -n com.lab126.wifid currentEssid 2>/dev/null | sed -n 's/^[[:space:]]*essid = "\(.*\)"[[:space:]]*$/\1/p' | head -1
 }
@@ -323,7 +387,9 @@ wifi_connect() {
     fi
     if [ -n "$orig" ] && [ "$orig" = "$want" ]; then wifi_result ok=1 "essid=$hex"; wifi_list; status_write; return 0; fi
     created=
-    if [ -z "$(wifi_netid "$want")" ]; then
+    # 已经保存过、这次又带了密码：路由器改过密码，或者用户手动输入。以前新密码被直接丢掉，怎么输都说密码不对（12-28 走查）
+    oldid=$(wifi_netid "$want")
+    if [ -z "$oldid" ] || [ -n "$psk" ]; then
         case "$want" in *'"'*|*'\'*) t "wificonnect: name has quote/backslash"; rm -f $W/wifi.psk; wifi_result ok=0 "error=bad name" "essid=$hex"; return 1 ;; esac
         sec=$(wifi_scanlist | awk -F '\t' -v w="$want" '$5 == w { print $2; exit }')
         if [ "$psk" = BAD ]; then wifi_result ok=0 "error=badpsk" "essid=$hex"; return 1; fi
@@ -331,6 +397,10 @@ wifi_connect() {
             plen=$(printf '%s' "$psk" | wc -c)
             case "$psk" in *'"'*|*'\'*) t "wificonnect: password has quote/backslash"; wifi_result ok=0 "error=badpsk" "essid=$hex"; return 1 ;; esac
             if [ "$plen" -lt 8 ] || [ "$plen" -gt 64 ]; then wifi_result ok=0 "error=badpsk" "essid=$hex"; return 1; fi
+            if [ -n "$oldid" ]; then
+                lipc-set-prop -i com.lab126.wifid deleteProfile "$oldid"
+                i=0; while [ $i -lt 5 ] && [ -n "$(wifi_netid "$want")" ]; do sleep 1; i=$((i + 1)); done
+            fi
             printf '{ essid = "%s", secured = "yes", psk = "%s", store_nw_user_pref = (0) }\n' "$want" "$psk" | lipc-hash-prop com.lab126.wifid createProfile >/dev/null 2>&1
         elif [ "$sec" = n ]; then
             printf '{ essid = "%s", secured = "no", store_nw_user_pref = (0) }\n' "$want" | lipc-hash-prop com.lab126.wifid createProfile >/dev/null 2>&1
@@ -342,7 +412,7 @@ wifi_connect() {
         [ -n "$(wifi_netid "$want")" ] || { t "wificonnect: createProfile failed"; wifi_result ok=0 "error=create" "essid=$hex"; return 1; }
         created=1
     fi
-    if [ -z "$created" ]; then
+    if [ -z "$created" ] && ! grep -qxF "$hex" $SYS/wifi.hidden 2>/dev/null; then
         wifi_scan
         if [ -s $X/ctl/wifi.scan ] && ! awk -F '\t' -v w="$want" '$5 == w { f = 1 } END { exit !f }' $X/ctl/wifi.scan; then
             t "wificonnect: not in range"
@@ -358,6 +428,8 @@ wifi_connect() {
     while [ $i -lt 40 ]; do
         sleep 1; i=$((i + 1))
         if [ "$(wifi_current)" = "$want" ] && [ "$(wifi_cm)" = CONNECTED ]; then ok=1; break; fi
+        # 路由器明确说密码不对：不用等满 40 秒（前 6 秒不看，免得把上一个网络收尾的日志算进来）
+        [ $i -ge 6 ] && tail -n +$((m0 + 1)) /var/log/messages 2>/dev/null | grep -qE 'WRONG_KEY|pre-shared key may be incorrect' && break
         # KPW5（#950）：wifid 已经 conn-done，但上面的判断 40 秒都没成立，超时后又切回了原网络。退一步：
         # 系统日志里 cmConnect 之后出现了 conn-done，并且 currentEssid 里的名字就是要连的那个（不看 connected 字段）
         if [ $i -ge 3 ] && wifi_essid_any | grep -qxF -- "$want" \
@@ -365,6 +437,8 @@ wifi_connect() {
     done
     if [ -n "$ok" ]; then
         t "wificonnect: connected after ${i}s"
+        # 新连上的网络不在搜索结果里 = 隐藏网络：记下来，以后连它不再先查搜索结果
+        if [ -n "$created" ] && [ "${sec:-}" = "" ] && ! grep -qxF "$hex" $SYS/wifi.hidden 2>/dev/null; then echo "$hex" >> $SYS/wifi.hidden; fi
         wifi_result ok=1 "essid=$hex"
     else
         why=timeout
@@ -373,7 +447,8 @@ wifi_connect() {
         t "wificonnect: failed ($why)"
         # 下次诊断能看到 wifid 当时的样子（名字只记十六进制以外的字段）
         t "wificonnect: wifid cm=$(wifi_cm) cur=[$(lipc-hash-prop -n com.lab126.wifid currentEssid 2>/dev/null | grep -E 'netid|connected' | tr -d ' \t\n')] log=[$(tail -n +$((m0 + 1)) /var/log/messages 2>/dev/null | grep -oE 'spectator:[a-z-]+|cmConnect[^:]*:[^:]*' | tail -8 | tr '\n' ' ')]"
-        if [ -n "$created" ]; then id=$(wifi_netid "$want"); [ -n "$id" ] && lipc-set-prop -i com.lab126.wifid deleteProfile "$id"; fi
+        # 换过密码的旧网络只在密码确实不对时删；超时、不在附近就留着新密码
+        if [ -n "$created" ] && { [ -z "$oldid" ] || [ "$why" = auth ]; }; then id=$(wifi_netid "$want"); [ -n "$id" ] && lipc-set-prop -i com.lab126.wifid deleteProfile "$id"; fi
         back=; key=kept
         if [ -n "$orig" ] && [ "$(wifi_current)" != "$orig" ]; then
             key=restored
@@ -412,7 +487,7 @@ opt_run() {
     if type wifi_ps_state >/dev/null 2>&1; then
         case "${WIFI_PS:-auto}" in
             off) ps=user-off ;;
-            *) if [ -f $W/fwd.id ] || [ -f $W/wifi.busy ]; then
+            *) if [ -f $W/fwd.id ] || [ -f $W/wifi.busy ] || { type wifi_ps_active >/dev/null 2>&1 && wifi_ps_active; }; then
                    ps=busy
                else
                    type wifi_ps_restore >/dev/null 2>&1 && wifi_ps_restore
@@ -433,6 +508,10 @@ bg_trim_pkg() {
         ''|*[!A-Za-z0-9._]*|home|com.veradroid.home|com.veradroid.home.*|com.veradroid.ime|android|com.android.systemui) return 0 ;;
     esac
     [ -f "$W/frozen" ] || [ -f "$W/saver_frozen" ] || [ -f "$W/idlefz" ] && return 0
+    # #511：用户标了 KEEPALIVE=1 的保活应用不发 COMPLETE 强清缓存，避免切回微信读书等常用 App 重建 UI 变慢
+    if [ -r "$X/appprof" ] && awk -v p="$_bt_prev" '$1 == p && $3 ~ /(^|;)KEEPALIVE=1(;|$)/ { found = 1; exit } END { exit !found }' "$X/appprof" 2>/dev/null; then
+        return 0
+    fi
     _bt_now=$(date +%s)
     mkdir -p "$W/bgtrim" 2>/dev/null
     _bt_last=$(cat "$W/bgtrim/$_bt_prev" 2>/dev/null)
@@ -442,7 +521,8 @@ bg_trim_pkg() {
     echo "$_bt_now" > "$W/bgtrim/$_bt_prev" 2>/dev/null || true
     type adb_sh >/dev/null 2>&1 || return 0
     (
-        _bt_d=${BG_TRIM_DELAY:-1}
+        # #511：默认延后 6 秒再触发 am send-trim-memory，避开新打开 App 的 0~5 秒冷启黄金窗口，避免 am Java 进程抢 CPU/内存
+        _bt_d=${BG_TRIM_DELAY:-6}
         [ "$_bt_d" -gt 0 ] 2>/dev/null && sleep "$_bt_d"
         [ -f "$W/frozen" ] || [ -f "$W/saver_frozen" ] || [ -f "$W/idlefz" ] && exit 0
         [ "$(cat "$W/appprof.pkg" 2>/dev/null)" = "$_bt_prev" ] && exit 0
@@ -503,7 +583,7 @@ cmd_listen() {
         # Kindle-side scripts (action.sh, test harness) read the secret from $W/cmd.tok (host-only, not visible in the container).
         # Left open on purpose: exit / fg / status / light / warmth / poke ..., "storage info", and stop / restart: Android's own
         # android_reboot (small-patches.py) writes those two into the FIFO and cannot carry the secret.
-        case "$c" in reclaim|appset|compile|dns|localupdate|storage|directboot|rollback|thaw)
+        case "$c" in reclaim|appset|compile|dns|localupdate|storage|directboot|rollback|thaw|reboot_kindle)
             _need=1; [ "$c" = storage ] && case "$a" in info|"info "*) _need=0 ;; esac
             [ $trusted = 1 ] || [ $_need = 0 ] || { t "cmd: '$c' refused from the FIFO (writable by every app; needs the host secret)"; continue; } ;;
         esac
@@ -511,7 +591,7 @@ cmd_listen() {
         thaw)    # 书库入口发现 Android 冻着（veradroid.sh 开头的快速路径）：在这里接着恢复。本监听早就加载了全部库，fork 一个子 shell
                  # 直接调 vd_resume，省掉新起 sh 读 1.1 MB 库的那 1 秒多。子 shell 里关掉 FIFO（新监听由 start_helpers 再起）。
                  if [ -f $W/frozen ] && type vd_resume >/dev/null 2>&1; then
-                     ( trap - TERM INT; exec 3>&- 3<&-; VD_SELF=$(sh -c 'echo $PPID'); APP=home; THAW_OPENED=; THAW_STAY=; settings_load
+                     ( trap - TERM INT; exec 3>&- 3<&-; VD_SELF=$(sh -c 'echo $PPID'); VD_T0=; VD_THK=fast; case "$a" in [0-9]*.[0-9][0-9]) VD_T0=$a ;; esac; APP=home; THAW_OPENED=; THAW_STAY=; settings_load
                        t "fast thaw: resuming from the command listener"
                        vd_resume
                        t "fast thaw: android was not frozen after all, starting the normal way"
@@ -522,12 +602,20 @@ cmd_listen() {
                  [ -n "$_ce_p" ] && t "compile: unlocked the screen after $_ce_p (user went back to Kindle, will continue next time)"
                  # 在子 shell 里做（性能）：do_exit 冻结完以 exit 0 收尾，以前直接在监听里调，监听跟着退出，冻结期间就没有监听了，
                  # 书库入口的快速恢复（thaw）用不上。冻结成功：监听留着等下次 thaw；停掉 Android 的分支（stop.sh）照旧连监听一起清掉。
+                 # 监听自己的输出（继承自 veradroid.sh，是系统盘上的 $LOG）先挪开（反馈 #437，KPW5）：do_exit 在子 shell 里跑 stop.sh，
+                 # 监听是它的祖先、stop.sh 不杀，开着 $LOG 系统盘就卸不掉（umount busy、loop1 留着），插 USB 时 volumd 卸不掉 /mnt/base-us，
+                 # 只能强制重启。537c29ee 把 do_exit 挪进子 shell 以后才有：子 shell 里的 log_release 只挪了子 shell 自己的输出。
+                 # 冻结返回（监听留着）以后再接回 $LOG。
+                 cd / 2>/dev/null || true
+                 exec >>/tmp/veradroid-stop.log 2>&1
                  ( trap - TERM INT; do_exit ) </dev/null
-                 [ -f $W/frozen ] || exit 0 ;;
+                 [ -f $W/frozen ] || exit 0
+                 ( : >>"$LOG" ) 2>/dev/null && exec >>"$LOG" 2>&1 ;;
         usbswitch) type usb_switch >/dev/null 2>&1 && usb_switch ;;   # 插线提示里点了“切换”：回到 Kindle 进 USB 传输（usb.sh）
         usbnoask)  type usb_noask >/dev/null 2>&1 && usb_noask ;;     # 插线提示里点了“不再询问”
         stop)    do_stop ;;
         restart) do_restart ;;
+        reboot_kindle) do_reboot_kindle ;;
         rollback) type vd_rollback_request >/dev/null 2>&1 && vd_rollback_request && do_restart ;;   # 回到上一版（rollback.sh；要宿主密钥）
         diag)    ( diag_save; touch $X/ctl/diag.done ) 3>&- & ;;
         diag-upload) ( diag_upload ) 3>&- & ;;        # 保存诊断并把归档上传到服务器 data/diagnostics
@@ -544,7 +632,8 @@ cmd_listen() {
                   if [ -s "$SYS$sc_f" ]; then t "screenshot saved (screencap)"
                   else rm -f "$SYS$sc_f"; t "screenshot failed (0 bytes)"; fi
               fi ) </dev/null 3>&- & ;;
-        fg)      _fg_prev=$(cat $W/appprof.pkg 2>/dev/null)
+        fg)      type tm_fg_mark >/dev/null 2>&1 && tm_fg_mark "$a"     # 打开 / 切换应用的计时起点（common.sh，S9）
+                 _fg_prev=$(cat $W/appprof.pkg 2>/dev/null)
                  type appprof_fg >/dev/null 2>&1 && appprof_fg "$a"
                  bg_trim_pkg "$_fg_prev" "$(cat $W/appprof.pkg 2>/dev/null)"
                  # 后台应用降优先级：ActivityManager 改完各进程的 adj 再看（bgnice.sh）
@@ -565,13 +654,15 @@ cmd_listen() {
             # 却把全局的翻页动画和刷新合并关掉了（滑动时闪）。不认这组写死的值，按全局设置来。
             [ "$aspec" = "KFB_ANIM_MODE=0;KFB_SETTLE=25;KFB_MODE=0;KFB_CONTRAST=1.3" ] && aspec=
             if [ "$apkg" != home ] && [ -n "$aspec" ] && [ "$aspec" != "$a" ]; then
-                printf '%s\n' "$aspec" | tr ';' '\n' | grep -E '^KFB_(CONTRAST|DITHER|FLASH|INVERT|LIGHTF|DARKEN|MODE|SETTLE|HOLD|SMOOTH|PACE|CLEAN|REAGL_MIN|SCROLLWFM|SCROLLDELAY|SCROLLSTYLE|ANIM_MODE|ANIM_DIR|ANIM_STEPS|ANIM_MIN)=[0-9.]{1,6}$' > $SYS/settings.app.tmp
+                printf '%s\n' "$aspec" | tr ';' '\n' | grep -E '^KFB_(CONTRAST|DITHER|FLASH|INVERT|LIGHTF|DARKEN|BLEACH|MODE|SETTLE|HOLD|SMOOTH|PACE|CLEAN|REAGL_MIN|SCROLLWFM|SCROLLDELAY|SCROLLSTYLE|ANIM_MODE|ANIM_DIR|ANIM_STEPS|ANIM_MIN)=[0-9.]{1,6}$' > $SYS/settings.app.tmp
                 [ -s $SYS/settings.app.tmp ] && mv -f $SYS/settings.app.tmp $SYS/settings.app || rm -f $SYS/settings.app.tmp
             fi
             settings_load 2>/dev/null || true
             settings_publish
             epd_send ANIM $KFB_ANIM_MODE $KFB_ANIM_DIR $KFB_ANIM_STEPS $KFB_ANIM_MIN
-            epd_send SET $KFB_CONTRAST $KFB_DITHER $KFB_FLASH $KFB_INVERT $KFB_MODE $KFB_SETTLE ${KFB_LIGHTF:-0} ${KFB_DARKEN:-0}
+            epd_send SET $KFB_CONTRAST $KFB_DITHER $KFB_FLASH $KFB_INVERT $KFB_MODE $KFB_SETTLE ${KFB_LIGHTF:-0} ${KFB_DARKEN:-0} ${KFB_BLEACH:-0}
+            epd_send DARKEN ${KFB_DARKEN:-0}
+            epd_send BLEACH ${KFB_BLEACH:-0}
             epd_send HOLD ${KFB_HOLD:-70}
             type epd_send_smooth >/dev/null 2>&1 && epd_send_smooth   # legacy 的显示桥没有 PACE/CLEAN/REAGL 时不定义
             type epd_send_scroll >/dev/null 2>&1 && epd_send_scroll   # 触摸滚动（legacy settings.sh）
@@ -584,7 +675,7 @@ cmd_listen() {
         ctlack)  ctl_ack "$a" fifo ;;
         hostsvc_kick)
             case "$a" in
-                act.panel|act.home|act.switch|act.appopt|act.back|act.stats)
+                act.panel|act.home|act.switch|act.appopt|act.back|act.stats|act.clean)
                     ( adb_sh_t 8 'am startservice com.veradroid.home/.HostService' >/dev/null 2>&1 || true
                       usleep 250000 2>/dev/null || sleep 1
                       [ -e "$X/ctl/$a" ] && : > "$X/ctl/.$a.rk.$$" && mv -f "$X/ctl/.$a.rk.$$" "$X/ctl/$a" 2>/dev/null || true ) </dev/null >/dev/null 2>&1 3>&- & ;;
@@ -599,10 +690,11 @@ cmd_listen() {
             echo "KFB_INVERT=$n" > $X/ctl/settings.new; settings_apply ;;
         light)   numeric "$a" && light_set "$a" && { [ "$a" = 0 ] && fl_off_sysfs; true; } ;;
         lightauto) case "$a" in 0|1) [ "$a" = 1 ] && rm -f $W/fl.auto_off; vd_timeout 5 lipc-set-prop -i com.lab126.powerd flAuto "$a" 2>/dev/null; status_write ;; esac ;;   # 自动调整亮度（有光线传感器的机型）
+        autoturn) numeric "$a" && autoturn_set "$a" ;;
         warmth)  numeric "$a" && { vd_timeout 5 lipc-set-prop -i com.lab126.powerd currentAmberLevel "$a" >/dev/null 2>&1 || { usleep 80000; vd_timeout 5 lipc-set-prop -i com.lab126.powerd currentAmberLevel "$a" >/dev/null 2>&1; }; status_patch warmth "$a"; } ;;
         # 手机管理网页的“翻页遥控”：当作按了一下翻页键（1 下一页 / 0 上一页），应用优化里的“翻页键点屏幕 / 滚一屏”照样生效
         pagekey) case "$a" in 0|1) [ -p $W/inject ] && echo "pagekey $a" 1<>$W/inject 2>/dev/null ;; esac ;;
-        sleeptime) numeric "$a" && [ "$a" -ge 60 ] && vd_timeout 5 lipc-set-prop -i com.lab126.powerd screenSaverTimeout "$a" ;;
+        sleeptime) numeric "$a" && [ "$a" -ge 60 ] && vd_timeout 5 lipc-set-prop -i com.lab126.powerd screenSaverTimeout "$a" && status_patch sleep "$a" ;;   # 桌面按 ctl/status 的 sleep= 显示当前档位：马上改，不等看门狗下一轮重写 status
         # 网页认证登录完以后（桌面 PortalActivity “完成”）：马上再查一次网络，不等 10 分钟的定时检查
         netcheck) type net_heal_kick >/dev/null 2>&1 && net_heal_kick user ;;
         # 触摸锁（下拉面板“触摸锁”）：veradroid-input 看到 $W/touchlock 就把屏幕触摸整段吞掉，翻页键、蓝牙翻页器照常。
@@ -632,6 +724,7 @@ cmd_listen() {
             fi ;;
         appdirs) # create/repair per-app download dirs (WeRead writes /sdcard/WeRead)
             case "$a" in ''|*[!A-Za-z0-9._]*) ;; *)
+                tm_now; _tm_ad="$TM_NOW $a"   # 点图标打开（tm_fg_mark 据此算 open）；不 fork
                 # 每次打开应用都会来，排在 fg 前面（性能）：放后台做，不挡住后面的 fg / 显示参数
                 ( mkdir -p $SYS/data/media/0/WeRead $SYS/data/media/0/Download 2>/dev/null
                   chmod 777 $SYS/data/media/0 $SYS/data/media/0/WeRead $SYS/data/media/0/Download 2>/dev/null
@@ -695,7 +788,12 @@ cmd_listen() {
                 iname=${ipath##*/}
                 case "$ipath" in /data/vd-stage/*) _stg=$SYS$ipath ;; *) _stg= ;; esac   # root-owned verified copy (wa_install): gone when this install ends
                 rm -f $X/ctl/inst.$iname
-                ( upload_dir_fix 2>/dev/null; chmod 777 $SYS/data/local/tmp 2>/dev/null
+                (
+                  # 装的时候屏保不冻结 Android（sleep.sh 看 $W/installing，和 after_boot 同一个标记）：大应用在 512 MB 机型上
+                  # 刚升级完要装十几分钟（系统自己的 dexopt 拿着安装锁），冻在中间会让安装卡住、PackageManager 被 Watchdog 杀
+                  # 标记从检查安装包之前就写：以前等检查完才写，点了安装马上息屏时 Android 正好在这几秒里被冻住，亮屏才接着装
+                  read -r ipid _ < /proc/self/stat; alive $W/installing || echo "$ipid" > $W/installing
+                  upload_dir_fix 2>/dev/null; chmod 777 $SYS/data/local/tmp 2>/dev/null
                   if type wa_apkinst_status >/dev/null 2>&1; then wa_apkinst_status installing "$iname" "start=$(date +%s)"
                   elif type vp_kvw >/dev/null 2>&1; then vp_kvw $X/ctl/apkinst.status state=installing "name=$iname" "start=$(date +%s)"; fi
                   t "install: start $iname (ipath=$ipath)"
@@ -705,6 +803,7 @@ cmd_listen() {
                       if type wa_apkinst_status >/dev/null 2>&1; then wa_apkinst_status error "$iname" "result=$bad"
                       elif type vp_kvw >/dev/null 2>&1; then vp_kvw $X/ctl/apkinst.status state=error "name=$iname" "result=$bad"; fi
                       t "install: $iname refused before pm: $bad"
+                      [ "$(cat $W/installing 2>/dev/null)" = "$ipid" ] && rm -f $W/installing
                       [ -n "$_stg" ] && rm -f "$_stg"
                       exit 0
                   fi
@@ -713,9 +812,6 @@ cmd_listen() {
                   # shares PackageManager but initializes cleanly. It reads the APK
                   # from stdin with -S <size>.
                   sz=$(stat -c%s "$_hpath" 2>/dev/null)
-                  # 装的时候屏保不冻结 Android（sleep.sh 看 $W/installing，和 after_boot 同一个标记）：大应用在 512 MB 机型上
-                  # 刚升级完要装十几分钟（系统自己的 dexopt 拿着安装锁），冻在中间会让安装卡住、PackageManager 被 Watchdog 杀
-                  read -r ipid _ < /proc/self/stat; alive $W/installing || echo "$ipid" > $W/installing
                   _pi=0
                   while [ $_pi -lt 15 ]; do
                       adb_sh "cmd package path android" >/dev/null 2>&1 && break
@@ -728,7 +824,7 @@ cmd_listen() {
                           r=$(adb_sh "cmd package install -r -d -S $sz < $ipath" 2>&1 | tr '\n' ' ') ;;
                   esac
                   case "$r" in
-                      *"Can't find service"*|*"Broken pipe"*|*"Timed out"*|*"DeadObjectException"*)
+                      *"Can't find service"*|*"Broken pipe"*|*"Timed out"*|*"DeadObjectException"*|*INSTALL_PARSE_FAILED_NO_CERTIFICATES*)
                           t "install: $iname transient error ($r), retrying in 3s"
                           sleep 3
                           r=$(adb_sh "cmd package install -r -d -g -S $sz < $ipath" 2>&1 | tr '\n' ' ')
@@ -758,7 +854,9 @@ cmd_listen() {
                   case "$r" in *Success*) ist=done ;; *) ist=error ;; esac
                   if type wa_apkinst_status >/dev/null 2>&1; then wa_apkinst_status "$ist" "$iname" "result=$r"
                   elif type vp_kvw >/dev/null 2>&1; then vp_kvw $X/ctl/apkinst.status "state=$ist" "name=$iname" "result=$r"; fi
-                  t "install: done $iname -> $ist"
+                  # 失败时日志带上 PackageManager 的代码（以前只有一个 error，用户传来的诊断看不出为什么）。只写代码，不写应用名
+                  _icode=; [ $ist = error ] && { _icode=$(printf '%s' "$r" | sed -n 's/.*\(INSTALL_[A-Z_]*\).*/\1/p' | head -n 1); [ -n "$_icode" ] || _icode="no code, ${#r} bytes of output"; }
+                  t "install: done $iname -> $ist${_icode:+ ($_icode)}"
                   # 装好了：后台低优先级预编译（compile.sh；packages.list 变了，扫描会找到新装的包）
                   type compile_release >/dev/null 2>&1 && compile_release
                   # Store install fast-path: pull matching server-side offline AOT before compile_watch queues local dex2oat
@@ -828,6 +926,25 @@ cmd_listen() {
                          if [ -f "$VD/boot/direct-boot/disable-direct-boot.sh" ]; then
                              sh "$VD/boot/direct-boot/disable-direct-boot.sh" >>$LOG 2>&1 || t "directboot: disable failed"
                          fi
+                         status_write ;;
+                     # 实验：开机直进时 Kindle 界面（lab126_gui 及其下的 pillow / 框架 / 书库）整个不启动（direct-boot/veradroid-nogui.conf）。
+                     # 开 = 记一个标记再把两个 upstart 任务重装一遍（老版本装的 veradroid-boot.conf 不认这个标记）；关 = 删标记，任务留着不起作用
+                     nogui-on)
+                         if [ -f /etc/upstart/lab126_gui.conf ] && [ -f "$VD/boot/direct-boot/veradroid-nogui.conf" ]; then
+                             mkdir -p "$VD/state" 2>/dev/null
+                             : > "$VD/state/direct-boot.nogui" 2>/dev/null
+                             if [ -f "$VD/state/direct-boot.on" ] && [ -f "$VD/boot/direct-boot/enable-direct-boot.sh" ]; then
+                                 sh "$VD/boot/direct-boot/enable-direct-boot.sh" >>$LOG 2>&1 || t "directboot: re-install for nogui failed"
+                             fi
+                             sync 2>/dev/null
+                             t "directboot: nogui on (Kindle UI will not start on direct boot)"
+                         else
+                             t "directboot: nogui not available on this firmware (no lab126_gui job)"
+                         fi
+                         status_write ;;
+                     nogui-off)
+                         rm -f "$VD/state/direct-boot.nogui" 2>/dev/null; sync 2>/dev/null
+                         t "directboot: nogui off"
                          status_write ;;
                      kindle-once)
                          mkdir -p "$VD/state" 2>/dev/null

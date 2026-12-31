@@ -26,8 +26,9 @@ forbid $S/BlocksHome.java 'Icons\.Kind\.MORE, 18' 'the per-card ⋯ icon is back
 forbid $S/BlocksHome.java 'Blocks\.navRow\(a, "添加 / 管理卡片"' 'the full-width add row at the end of the list is back'
 need   $S/HomeActivity.java '"添加 / 管理卡片"' 'the top-right ⋮ menu has no add / manage cards entry'
 need   $S/HomeActivity.java 'blocks\.go\(BlocksHome\.S_CARDS\)' 'the menu entry does not open the cards page'
-need   $S/BlocksHome.java '"首页卡片", "添加 / 管理卡片' 'small-white settings list has no cards page'
-need   $S/BlocksHome.java 'new int\[\] \{ S_DISPLAY, S_STORAGE, S_POWER, S_CARDS \}' 'small-white key list lost S_CARDS'
+# “我的”页改版后（12 月）：卡片页在“常用”组里，名字是“首页卡片与外观”
+need   $S/BlocksHome.java '"首页卡片与外观", "首页卡片 · 界面风格' 'small-white settings list has no cards page'
+need   $S/BlocksHome.java 'backTo = ME; go\(S_CARDS\);' 'small-white key list lost S_CARDS'
 need   $S/BlocksSettings.java 'Density\.LABELS' 'settings have no card size row'
 need   $S/BlocksSettings.java 'DENSITY_KEY' 'card size row does not save'
 need   $S/BlocksHome.java 'd" \+ Blocks\.density\(a\)' 'home signature ignores card size (page not rebuilt on change)'

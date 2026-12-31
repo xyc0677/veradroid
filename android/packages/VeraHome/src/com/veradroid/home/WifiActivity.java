@@ -69,7 +69,7 @@ public class WifiActivity extends Activity {
             @Override public void onClick(View v) { scan(); }
         }));
         hd.addView(Ui.button(this, "刷新", 16, false, new View.OnClickListener() {
-            @Override public void onClick(View v) { status.setText(LOADING); HostLink.cmd("wifilist"); }
+            @Override public void onClick(View v) { status.setText(LOADING); HostLink.cmd("status"); HostLink.cmd("wifilist"); }
         }));
         root.addView(hd);
         root.addView(Ui.rule(this, 2, Color.BLACK));
@@ -104,7 +104,7 @@ public class WifiActivity extends Activity {
         View gap = new View(this);
         btns.addView(gap, new LinearLayout.LayoutParams(dp(8), 1));
         btns.addView(Blocks.button(this, "刷新", false, new View.OnClickListener() {
-            @Override public void onClick(View v) { status.setText(LOADING); HostLink.cmd("wifilist"); }
+            @Override public void onClick(View v) { status.setText(LOADING); HostLink.cmd("status"); HostLink.cmd("wifilist"); }
         }));
         root.addView(Blocks.activityHead(this, "Network / Wi-Fi", "Wi-Fi 网络", btns));
         LinearLayout body = new LinearLayout(this);
@@ -136,12 +136,13 @@ public class WifiActivity extends Activity {
     private void startWatch() {
         watch = new CtlWatch.Listener() {
             @Override public void onCtl(final String path) {
-                if (!"wifi.list".equals(path) && !"wifi.result".equals(path) && !"wifi.scan".equals(path)) return;
+                if (!"wifi.list".equals(path) && !"wifi.result".equals(path) && !"wifi.scan".equals(path) && !"status".equals(path)) return;
                 handler.post(new Runnable() { @Override public void run() { changed(path); } });
             }
         };
         CtlWatch.add(watch);
         new java.io.File(HostLink.CTL + "wifi.result").delete();
+        HostLink.cmd("status");
         HostLink.cmd("wifilist");
         // 宿主没回（旧版宿主没有这条命令）：几秒后就按“没有列表”显示，不让人一直等
         handler.postDelayed(new Runnable() { @Override public void run() { if (lastList == null) render(read("wifi.list")); } }, 5000);
@@ -168,7 +169,7 @@ public class WifiActivity extends Activity {
 
     private void changed(String file) {
         if (isFinishing()) return;
-        if ("wifi.list".equals(file)) { render(read("wifi.list")); return; }
+        if ("wifi.list".equals(file) || "status".equals(file)) { render(read("wifi.list")); return; }
         if ("wifi.scan".equals(file)) { if (scanning) showScan(read("wifi.scan")); return; }
         if (pending == null) return;
         Map<String, String> m = HostLink.kv(HostLink.CTL + "wifi.result");
@@ -210,15 +211,26 @@ public class WifiActivity extends Activity {
     private void render(String raw) {
         // 只清掉“正在读取…”；切换结果（宿主先写结果、再重写列表）要留着给人看
         if (LOADING.equals(status.getText().toString())) status.setText("");
-        if (raw.equals(lastList)) return;
-        lastList = raw;
+        Map<String, String> st = HostLink.status(this);
+        boolean realConn = MiniLogic.wifiConnected(st.get("wifi"), st.get("lanip"), st.get("wificonn"));
+        boolean wifiOff = "0".equals(st.get("wifi"));
+        String sig = (realConn ? "1|" : wifiOff ? "0|" : "2|") + raw;
+        if (sig.equals(lastList)) return;
+        lastList = sig;
         if (blk) {
             names.clear(); current = null;
             for (String l : raw.split("\n")) {
                 if (l.length() < 2) continue;
                 String n = l.substring(1);
-                if (l.charAt(0) == '*') current = n;
+                if (realConn && l.charAt(0) == '*') current = n;
                 if (!names.contains(n)) names.add(n);
+            }
+            if (pending == null && current == null && !names.isEmpty()) {
+                status.setText(L.t(wifiOff ? "Wi-Fi 已关闭" : "当前未连接，点击已保存网络可立即重连"));
+            } else if (pending == null && current != null && status.getText().length() > 0
+                    && (L.t("当前未连接，点击已保存网络可立即重连").equals(status.getText().toString())
+                        || L.t("Wi-Fi 已关闭").equals(status.getText().toString()))) {
+                status.setText("");
             }
             paged.refresh();
             return;
@@ -229,8 +241,15 @@ public class WifiActivity extends Activity {
         for (String l : raw.split("\n")) {
             if (l.length() < 2) continue;
             String n = l.substring(1);
-            if (l.charAt(0) == '*') current = n;
+            if (realConn && l.charAt(0) == '*') current = n;
             if (!names.contains(n)) names.add(n);
+        }
+        if (pending == null && current == null && !names.isEmpty()) {
+            status.setText(L.t(wifiOff ? "Wi-Fi 已关闭" : "当前未连接，点击已保存网络可立即重连"));
+        } else if (pending == null && current != null && status.getText().length() > 0
+                && (L.t("当前未连接，点击已保存网络可立即重连").equals(status.getText().toString())
+                    || L.t("Wi-Fi 已关闭").equals(status.getText().toString()))) {
+            status.setText("");
         }
         if (names.isEmpty()) {
             TextView e = Ui.text(this, "没有读到已保存的网络。", 17, false);
@@ -250,8 +269,8 @@ public class WifiActivity extends Activity {
             tn.setSingleLine(true);
             tn.setEllipsize(android.text.TextUtils.TruncateAt.END);
             r.addView(tn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-            TextView st = Ui.text(this, on ? "已连接" : "切换", 16, on);
-            r.addView(st);
+            TextView stView = Ui.text(this, on ? "已连接" : "切换", 16, on);
+            r.addView(stView);
             if (!on) r.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) { connect(n); }
             });

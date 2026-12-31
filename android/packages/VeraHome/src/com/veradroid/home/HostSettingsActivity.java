@@ -140,14 +140,14 @@ public class HostSettingsActivity extends Activity {
                         if (newDeg % 180 != curDeg % 180) {
                             final int target = n;
                             idx[0] = target;
-                            val.setText(labels[target]);
+                            val.setText(L.t(labels[target]));
                             android.app.Dialog dlg = new VeraDialog.Builder(HostSettingsActivity.this)
                                 .title("切换屏幕方向")
                                 .message("切换为「" + labels[target] + "」将重启 Android，后台未保存的内容会丢失。确定继续吗？")
                                 .negative("取消", new Runnable() {
                                     @Override public void run() {
                                         idx[0] = committed[0];
-                                        val.setText(labels[committed[0]]);
+                                        val.setText(L.t(labels[committed[0]]));
                                         host.put(key, values[committed[0]]);
                                     }
                                 })
@@ -155,7 +155,7 @@ public class HostSettingsActivity extends Activity {
                                     @Override public void run() {
                                         committed[0] = target;
                                         idx[0] = target;
-                                        val.setText(labels[target]);
+                                        val.setText(L.t(labels[target]));
                                         host.put(key, values[target]);
                                         if (after != null) after.set(values[target]);
                                         UiMode.guide(HostSettingsActivity.this, UiMode.keyEffect(key, values[target], labels[target]));
@@ -166,20 +166,20 @@ public class HostSettingsActivity extends Activity {
                                 dlg.setOnCancelListener(new android.content.DialogInterface.OnCancelListener() {
                                     @Override public void onCancel(android.content.DialogInterface di) {
                                         idx[0] = committed[0];
-                                        val.setText(labels[committed[0]]);
+                                        val.setText(L.t(labels[committed[0]]));
                                         host.put(key, values[committed[0]]);
                                     }
                                 });
                             } else {
                                 idx[0] = committed[0];
-                                val.setText(labels[committed[0]]);
+                                val.setText(L.t(labels[committed[0]]));
                                 host.put(key, values[committed[0]]);
                             }
                             return;
                         }
                         committed[0] = n;
                         idx[0] = n;
-                        val.setText(labels[n]);
+                        val.setText(L.t(labels[n]));
                         host.put(key, values[n]);
                         if (after != null) after.set(values[n]);
                         UiMode.guide(HostSettingsActivity.this, UiMode.keyEffect(key, values[n], labels[n]));
@@ -187,7 +187,7 @@ public class HostSettingsActivity extends Activity {
                         return;
                     }
                     idx[0] = n;
-                    val.setText(labels[n]);
+                    val.setText(L.t(labels[n]));
                     host.put(key, values[n]);
                     if (after != null) after.set(values[n]);
                     UiMode.guide(HostSettingsActivity.this, UiMode.keyEffect(key, values[n], labels[n]));
@@ -220,16 +220,16 @@ public class HostSettingsActivity extends Activity {
 
     private void buildDisplay() {
         section("方向");
-        stepper("屏幕旋转", "画面顺时针转。同向翻转（0°↔180° / 90°↔270°）立即生效；横竖互换会弹窗确认后重启 Android（约 20 秒）。",
+        stepper("屏幕旋转", "画面顺时针转。同向翻转（0° / 180°、90° / 270°）立即生效；横竖互换会弹窗确认后重启 Android（约 1 分钟）。",
             "KFB_ROTATE", new String[] { "竖屏（0°）", "倒过来（180°）", "横屏 90°（充电口在右，会重启）", "横屏 270°（充电口在左，会重启）" },
             new String[] { "0", "180", "90", "270" }, "0", null);
         if ("1".equals(host.get("ACCEL_HW"))) {
-            stepper("重力自动翻转（0°↔180°）", "左右手翻转自动倒屏，实体翻页键同步对调",
+            stepper("重力自动翻转（0° / 180°）", "左右手翻转自动倒屏，实体翻页键同步对调",
                 "KFB_AUTO_ROTATE", new String[] { "关", "开" }, new String[] { "0", "1" }, "1", null);
         }
         if ("1".equals(host.get("PAGE_KEYS_HW"))) {
-            stepper("翻转实体翻页键", "对调上下实体翻页键（立即生效）",
-                "PAGE_KEYS_SWAP", new String[] { "默认", "翻转" }, new String[] { "0", "1" }, "0", null);
+            stepper("实体翻页键方向", "切换上下实体翻页键的翻页方向（立即生效）",
+                "PAGE_KEYS_SWAP", new String[] { "上键上一页", "上键下一页" }, new String[] { "0", "1" }, "0", null);
         }
         section("刷新模式（与单应用优化统一，全部自带去残影）");
         stepper("全局刷新模式", "高清：最锐利 · 均衡：推荐 · 快速：快刷+停手补刷 · 极速：A2 最跟手+自动全清残影。选“自定义”才展开下方细项。",
@@ -249,8 +249,8 @@ public class HostSettingsActivity extends Activity {
         section("通用显示与去残影");
         if (!"0".equals(HostLink.status(this).get("hasanim"))) {
             boolean animExp = HostLink.animExperimental(this);
-            stepper(animExp ? "翻页动画方向（实验）" : "翻页动画方向", animExp ? HostLink.ANIM_EXP_HINT : "阅读翻页滑动方向，可关闭、自动前后页、跟随手势或固定单手翻页方向。",
-                "KFB_ANIM_MODE", new String[] { "关", "自动前后页", "单手模式", "跟随手势", "右›左", "左›右", "下›上", "上›下" },
+            stepper(animExp ? "翻页动画方向（实验）" : "翻页动画方向", animExp ? HostLink.ANIM_EXP_HINT : "阅读时翻页动画往哪边滑。只改动画，不改点哪边翻页。",
+                "KFB_ANIM_MODE", new String[] { "关", "自动前后页", "一律往后", "跟随手势", "右›左", "左›右", "下›上", "上›下" },
                 new String[] { "0", "6", "7", "1", "2", "3", "4", "5" }, "0", new OnSet() {
                     @Override public void set(String v) {
                         if (!"0".equals(v) && "0".equals(host.get("KFB_SWIPE"))) {
@@ -548,17 +548,17 @@ public class HostSettingsActivity extends Activity {
             if ("alt".equals(live)) { text = "重启 Android 后换回自带内核，并删掉下载的新内核（约 80 MB）和它的网页数据。"; act = "restart"; label = "现在重启 Android"; }
             else text = "";
         }
-        webviewView.setText(text);
+        webviewView.setText(L.t(text));
         webviewView.setVisibility(text.length() > 0 ? View.VISIBLE : View.GONE);
         webviewAct = act;
-        if (label != null) webviewBtn.setText(label);
+        if (label != null) webviewBtn.setText(L.t(label, "按钮"));
         webviewBtn.setVisibility(act != null ? View.VISIBLE : View.GONE);
     }
 
     private void webviewAction() {
         if ("restart".equals(webviewAct)) {
             new VeraDialog.Builder(this).title("重启 Android").message("现在重启 Android 换网页内核？正在运行的应用会被关闭，约 1 分钟。")
-                .negative("稍后", null).positive("现在重启", new Runnable() { @Override public void run() { HostLink.cmd("restart"); } }).show();
+                .negative("稍后", null).positive("现在重启", new Runnable() { @Override public void run() { RestartCover.restart(HostSettingsActivity.this); } }).show();
         } else if (webviewAct != null) {
             HostLink.cmd("webview " + webviewAct);
             handler.postDelayed(new Runnable() { @Override public void run() { showWebview(); } }, 1500);
@@ -570,28 +570,28 @@ public class HostSettingsActivity extends Activity {
         Map<String, String> m = HostLink.kv(HostLink.CTL + "compile.status");
         String st = m.get("state");
         String s;
-        if (st == null) s = "状态：还没有记录（开机 1 分钟后开始检查）";
-        else if (st.equals("running")) s = "正在优化 " + appName(String.valueOf(m.get("pkg"))) + "（" + m.get("index") + " / " + m.get("total") + "）";
+        if (st == null) s = L.t("状态：还没有记录（开机 1 分钟后开始检查）");
+        else if (st.equals("running")) s = L.f("正在优化 {0}（{1} / {2}）", appName(String.valueOf(m.get("pkg"))), m.get("index"), m.get("total"));
         else if (st.equals("waiting") || st.equals("paused")) {
             String r = m.get("reason"), msg = m.get("msg"), code = m.get("code"), pkg = m.get("pkg");
             String why = "battery".equals(r) ? "电量低" : "memory".equals(r) ? "内存不够" : "frozen".equals(r) ? "Android 冻结中" : "off".equals(r) ? "已关闭" : String.valueOf(r);
             // 等的是哪个应用（前台 / 还在后台跑）写上名字
-            String who = pkg != null && ("foreground".equals(code) || "running".equals(code)) ? appName(pkg) + (("foreground".equals(code)) ? " 在前台，" : " ") : "";
-            String head = "starting".equals(code) ? "" : st.equals("paused") ? "暂停：" : "等待：";
+            String who = pkg != null && ("foreground".equals(code) || "running".equals(code)) ? appName(pkg) + (("foreground".equals(code)) ? L.t(" 在前台，") : " ") : "";
+            String head = "starting".equals(code) ? "" : L.t(st.equals("paused") ? "暂停：" : "等待：");
             // 宿主给了现成的一句话（等什么、什么时候开始）就直接用
-            if (msg != null && msg.length() > 0) s = head + who + msg;
-            else s = head + why + "，条件满足后继续";
-            if ("1".equals(m.get("manual")) && !"starting".equals(code)) s = "已按“立即优化”。" + s;
+            if (msg != null && msg.length() > 0) s = head + who + L.t(msg);
+            else s = head + L.f("{0}，条件满足后继续", L.t(why));
+            if ("1".equals(m.get("manual")) && !"starting".equals(code)) s = L.t("已按“立即优化”。") + s;
             long n = HostLink.num(m, "total", 0);
-            if (n > 0) s += "\n还有 " + Math.max(1, n - HostLink.num(m, "index", 0)) + " 个应用要优化";
+            if (n > 0) s += "\n" + L.f("还有 {0} 个应用要优化", Math.max(1, n - HostLink.num(m, "index", 0)));
         } else {
             String msg = m.get("msg");
-            s = msg != null && msg.length() > 0 ? msg : "空闲：没有要优化的应用";
+            s = L.t(msg != null && msg.length() > 0 ? msg : "空闲：没有要优化的应用");
         }
         String last = m.get("last");
         if (last != null && last.length() > 0) {
             String[] a = last.split(" ");
-            if (a.length >= 2) s += "\n上一个：" + appName(a[0]) + (a[1].equals("ok") ? " 完成" : " 失败") + (a.length >= 3 ? "（" + a[2] + " 秒）" : "");
+            if (a.length >= 2) s += "\n" + L.t("上一个：") + appName(a[0]) + L.t(a[1].equals("ok") ? " 完成" : " 失败") + (a.length >= 3 ? L.f("（{0} 秒）", a[2]) : "");
         }
         compileView.setText(s);
     }

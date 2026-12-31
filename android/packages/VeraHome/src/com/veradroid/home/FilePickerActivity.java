@@ -110,10 +110,19 @@ public class FilePickerActivity extends Activity {
 
     private void pick(File f) {
         if (f.isDirectory()) { open(f); return; }
+        deliver(f);
+    }
+
+    /**
+     * 把选中的文件交给调用方。这个界面也编进墨笺（com.veradroid.notes）里：那边只用路径，地址里的提供者是桌面的，墨笺转授不了
+     * 读权限，带着授权标志 finish() 会抛 SecurityException——“导入 PDF 直接闪退”（#660，KS3 上七次崩溃都是这里）。
+     */
+    private void deliver(File f) {
+        // 用 Builder 编码路径：文件名里的 # ? % 用 Uri.parse 会被当成片段 / 查询 / 转义，对方打开就找不到文件
         Uri u = new Uri.Builder().scheme("content").authority(VeraFileProvider.AUTHORITY).path(f.getAbsolutePath()).build();
         Intent i = new Intent();
         i.setData(u);
-        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if (VeraFileProvider.AUTHORITY.startsWith(getPackageName() + ".")) i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         setResult(RESULT_OK, i);
         finish();
     }
@@ -195,13 +204,7 @@ public class FilePickerActivity extends Activity {
             r.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     if (f.isDirectory()) { open(f); return; }
-                    // 用 Builder 编码路径：文件名里的 # ? % 用 Uri.parse 会被当成片段 / 查询 / 转义，对方打开就找不到文件
-                    Uri u = new Uri.Builder().scheme("content").authority(VeraFileProvider.AUTHORITY).path(f.getAbsolutePath()).build();
-                    Intent i = new Intent();
-                    i.setData(u);
-                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    setResult(RESULT_OK, i);
-                    finish();
+                    deliver(f);
                 }
             });
             r.addView(Ui.rule(this, 1, Color.BLACK));
@@ -225,7 +228,8 @@ public class FilePickerActivity extends Activity {
 
     private static boolean isBookExt(String n) {
         return n.endsWith(".epub") || n.endsWith(".pdf") || n.endsWith(".mobi") || n.endsWith(".azw") || n.endsWith(".azw3")
-            || n.endsWith(".kfx") || n.endsWith(".fb2") || n.endsWith(".cbz") || n.endsWith(".cbr") || n.endsWith(".djvu");
+            || n.endsWith(".kfx") || n.endsWith(".fb2") || n.endsWith(".cbz") || n.endsWith(".cbr") || n.endsWith(".djvu")
+            || n.endsWith(".docx") || n.endsWith(".odt") || n.endsWith(".rtf") || n.endsWith(".umd") || n.endsWith(".mht") || n.endsWith(".mhtml") || n.endsWith(".fb2.zip");
     }
 
     private static boolean isFontExt(String n) {

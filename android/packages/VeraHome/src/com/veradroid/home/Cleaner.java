@@ -25,13 +25,15 @@ import java.util.Set;
  *    3 秒后（不和它的启动抢）看后台还活着几个用户应用，超过 N 个就把最久没用的那几个停掉。
  * 2. 手动（面板的“清后台”、电源与时间的“清理后台”）：除了前台那个，后台的用户应用全部停掉，报告清了几个、多出多少内存。
  *
- * 只动第三方（非系统）应用；不动 VeraHome、Vera 输入法、系统应用和服务、前台的应用、标了“保持后台”的应用
- * （应用长按 → 保持后台，键 bgkeep_<包名>）。用 killBackgroundProcesses，停不掉的后台进程用 killUid（见 kill），不用 forceStop：
- * 闹钟、通知、同步不会被清掉；有服务在跑、看得见的应用不动。前台应用的变化来自 HostService 的 TaskStackListener（不轮询）。
+ * 哪些算后台、能不能清只看 BgRule（切换器的“全部关闭”也是它，R57 / #449）：不动 VeraHome、Vera 输入法、系统应用和服务、
+ * 前台的应用、标了“保持后台”的应用（应用长按 → 保持后台，键 bgkeep_<包名>）、在跑前台服务的应用（听书、音乐、下载通知）。
+ * 普通后台服务（推送、同步、下载）不算在用，照清。用 killBackgroundProcesses，停不掉的用 killUid（见 kill），不用 forceStop：
+ * 闹钟、通知、同步不会被清掉；还看得见的（刚换下去）先不动。前台应用的变化来自 HostService 的 TaskStackListener（不轮询）。
  * 每次的决定都写到 logcat（标签 VeraHome，“bgclean …”）。
  */
 final class Cleaner {
-    interface Done { void done(int stopped, long freedMb); }
+    /** stopped = 真的停掉了几个；left = 算后台、但这次没停掉的（还看得见 / 刚起了前台服务）；freedMb = MemAvailable 多了几 MB。 */
+    interface Done { void done(int stopped, int left, long freedMb); }
 
     private Cleaner() { }
 
@@ -124,7 +126,7 @@ final class Cleaner {
             for (int round = 0; round < 3 && !left.isEmpty(); round++) {
                 if (round > 0) { try { Thread.sleep(3000); } catch (InterruptedException e) { return; } }
                 if (front != null && !front.equals(fg)) { Log.i(TAG, "bgclean: front changed to " + front + ", stop retrying"); return; }
-                for (String p : left) kill(am, p);
+                for (String p : left) kill(am, p, false);
                 try { Thread.sleep(500); } catch (InterruptedException e) { return; }
                 Set<String> still = runningPackages(c);
                 List<String> next = new ArrayList<String>();
@@ -137,30 +139,43 @@ final class Cleaner {
 
     // ------------------------------------------------------------------ 手动
 
-    /** 除了 keepPkg（前台那个）以外，后台的用户应用全部停掉。回调在主线程：停了几个、MemAvailable 多了几 MB。 */
+    /** 除了 keepPkg（前台那个）以外，后台的用户应用全部停掉。回调在主线程：停了几个、留下几个、MemAvailable 多了几 MB。 */
     static void run(final Context c, final String keepPkg, final Done cb) {
         final Handler h = new Handler(Looper.getMainLooper());
         new Thread(new Runnable() {
             @Override public void run() {
                 long before = memAvailableMb();
-                final int n = cleanSync(c, keepPkg);
+                final int[] left = new int[1];
+                final int n = cleanSync(c, keepPkg, left);
                 final long freed = Math.max(0, memAvailableMb() - before);
-                if (cb != null) h.post(new Runnable() { @Override public void run() { cb.done(n, freed); } });
+                if (cb != null) h.post(new Runnable() { @Override public void run() { cb.done(n, left[0], freed); } });
             }
         }, "VeraCleaner").start();
     }
 
-    /** 同上，在调用的线程里做完（不要在主线程调）：返回真的停掉了几个。 */
-    static int cleanSync(Context c, String keepPkg) {
+    static int cleanSync(Context c, String keepPkg) { return cleanSync(c, keepPkg, null); }
+
+    /** 同上，在调用的线程里做完（不要在主线程调）：返回真的停掉了几个；leftOut[0] = 算后台但没停掉的个数。 */
+    static int cleanSync(Context c, String keepPkg, int[] leftOut) {
         ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
         List<String> victims = backgroundUserApps(c, keepPkg);
         Log.i(TAG, "bgclean manual: front=" + keepPkg + " stop " + victims);
-        for (String p : victims) kill(am, p);
         if (victims.isEmpty()) return 0;
-        try { Thread.sleep(800); } catch (InterruptedException ignored) { }
-        Set<String> still = runningPackages(c);
-        int stopped = 0;
-        for (String p : victims) if (!still.contains(p)) stopped++; else Log.i(TAG, "bgclean: " + p + " still running (foreground service?) - left alone");
+        java.util.Map<String, Set<Integer>> before = new java.util.HashMap<String, Set<Integer>>();
+        for (String p : victims) before.put(p, pids(c, p));
+        for (String p : victims) kill(am, p, false);
+        // 等原来的进程真的退出（大应用放内存要一会儿，慢的机器上 1 秒多）：最多 3 秒，全退了就不再等
+        for (int i = 0; i < 10; i++) {
+            try { Thread.sleep(300); } catch (InterruptedException ignored) { }
+            boolean all = true;
+            for (String p : victims) if (!BgRule.ended(before.get(p), alive(before.get(p)))) { all = false; break; }
+            if (all) break;
+        }
+        int stopped = 0, left = 0;
+        // 按进程号算（BgRule.ended）：原来的进程都没了就算清掉了。有“粘性”后台服务的应用（START_STICKY）一两秒后会被系统
+        // 重新拉起一个只跑服务的小进程，按包名看“还在跑”就会把真清掉的也算成没清（模拟器实测微信读书 :seg）
+        for (String p : victims) if (BgRule.ended(before.get(p), alive(before.get(p)))) stopped++; else { left++; Log.i(TAG, "bgclean: " + p + " still running (visible / foreground service) - left alone; pids " + before.get(p) + " alive " + alive(before.get(p)) + " now " + pids(c, p)); }
+        if (leftOut != null && leftOut.length > 0) leftOut[0] = left;
         return stopped;
     }
 
@@ -169,11 +184,16 @@ final class Cleaner {
      * 再 killUid（只是进程没了，不是“强行停止”：闹钟、通知、同步还在）；有前台服务的不动。不看“保持后台”（用户点的就是它）。
      * 返回进程是不是没了。
      */
-    static boolean closeSync(Context c, String pkg) {
+    static boolean closeSync(Context c, String pkg) { return closeSync(c, pkg, null); }
+
+    /** 同上；pidsBefore = 拿掉任务之前记下的进程号（拿掉任务时系统可能已经顺手结束了进程，之后再看就“没在跑”，数不到）。 */
+    static boolean closeSync(Context c, String pkg, Set<Integer> pidsBefore) {
         if (pkg == null || !userApp(c, pkg)) return false;
         ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
         Log.i(TAG, "switcher close: " + pkg);
         if (pkg.equals(front)) front = null;   // 切换器盖在它上面：任务已经拿掉，它不再是前台
+        Set<Integer> before = pidsBefore != null && !pidsBefore.isEmpty() ? pidsBefore : pids(c, pkg);
+        if (before.isEmpty()) return false;
         // 任务已经拿掉，但切换器是盖在它上面的半屏窗口，它的 Activity 要等切换器走了才销毁，这之前它的进程还算“前台”，
         // 所以这里不按 importance 判断。用户点的就是关它；只有在跑前台服务（音乐、下载、朗读）的不动。
         try {
@@ -197,19 +217,29 @@ final class Cleaner {
                 Log.i(TAG, "switcher close: " + pkg + " process ended (killUid)");
             }
         } catch (Throwable t) { Log.w(TAG, "switcher close killUid " + pkg + ": " + t); }
-        try { Thread.sleep(300); } catch (InterruptedException ignored) { }
-        return !runningPackages(c).contains(pkg);
+        for (int i = 0; i < 7; i++) {   // 最多 2 秒等原来的进程退出
+            try { Thread.sleep(300); } catch (InterruptedException ignored) { }
+            if (BgRule.ended(before, alive(before))) break;
+        }
+        return BgRule.ended(before, alive(before));
     }
 
     // ------------------------------------------------------------------ 共用
 
-    /** 现在有进程活着的用户应用，去掉前台的、保持后台的。 */
+    /** 一个应用算不算可以清的后台应用（BgRule.judge，清后台 / 自动清理 / 切换器全部关闭共用）。fgSvcs = foregroundServicePackages。 */
+    static int judge(Context c, String pkg, String keepPkg, Set<String> fgSvcs) {
+        boolean user = userApp(c, pkg);
+        return BgRule.judge(pkg, keepPkg, user, user && keepAlive(c, pkg), fgSvcs != null && fgSvcs.contains(pkg));
+    }
+
+    /** 现在有进程活着、按 BgRule 可以清的应用。 */
     private static List<String> backgroundUserApps(Context c, String fg) {
         List<String> out = new ArrayList<String>();
+        Set<String> fgSvcs = foregroundServicePackages(c);
         for (String p : runningPackages(c)) {
-            if (p.equals(fg) || !userApp(c, p)) continue;
-            if (keepAlive(c, p)) { Log.i(TAG, "bgclean: " + p + " marked 保持后台 - kept"); continue; }
-            out.add(p);
+            int why = judge(c, p, fg, fgSvcs);
+            if (why == BgRule.CLEAN) out.add(p);
+            else if (why == BgRule.KEEP || why == BgRule.FG_SERVICE) Log.i(TAG, "bgclean: " + p + " " + BgRule.WHY[why] + " - kept");
         }
         return out;
     }
@@ -226,6 +256,24 @@ final class Cleaner {
         return out;
     }
 
+    /** 这个包现在活着的进程号（一个应用可以有好几个进程，比如微信读书的 :seg）。 */
+    static Set<Integer> pids(Context c, String pkg) {
+        Set<Integer> out = new HashSet<Integer>();
+        try {
+            List<ActivityManager.RunningAppProcessInfo> procs = ((ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE)).getRunningAppProcesses();
+            if (procs != null) for (ActivityManager.RunningAppProcessInfo p : procs)
+                if (p.pkgList != null && java.util.Arrays.asList(p.pkgList).contains(pkg)) out.add(p.pid);
+        } catch (Throwable ignored) { }
+        return out;
+    }
+
+    /** 这些进程号里还活着的（看 /proc/<pid>：系统的进程表要等死亡通知到了才更新，慢的机器上晚一秒多）。 */
+    static Set<Integer> alive(Set<Integer> pids) {
+        Set<Integer> out = new HashSet<Integer>();
+        if (pids != null) for (Integer p : pids) if (new java.io.File("/proc/" + p).exists()) out.add(p);
+        return out;
+    }
+
     static Set<String> runningPackages(Context c) {
         Set<String> out = new HashSet<String>();
         try {
@@ -239,11 +287,12 @@ final class Cleaner {
     }
 
     /**
-     * 停一个后台应用：先 killBackgroundProcesses（7.1 上它只杀“缓存”状态的进程，刚换下去的那个“上一个应用”杀不掉）；
-     * 还活着、而且只是后台状态（importance ≥ BACKGROUND：没有前台服务、不可见、不可感知）的，再用 killUid 结束它的进程——
-     * 和系统内存不够时杀进程一样，只是进程没了，不是“强行停止”：闹钟、通知、同步、开机广播都还在。有服务在跑的不动。
+     * 停一个后台应用：先 killBackgroundProcesses（7.1 上它只杀“缓存”状态的进程，刚换下去的那个“上一个应用”、有普通后台服务的杀不掉）；
+     * 还活着、而且不在用（BgRule.mayEnd：importance ≥ SERVICE，不可见、不可感知、没有前台服务）的，再用 killUid 结束它的进程——
+     * 和系统内存不够时杀进程一样，只是进程没了，不是“强行停止”：闹钟、通知、同步、开机广播都还在。
+     * 以前这里要 importance ≥ BACKGROUND，有普通后台服务（SERVICE）的一律不动，和切换器“全部关闭”不一致（#449）。
      */
-    private static void kill(ActivityManager am, String pkg) {
+    private static void kill(ActivityManager am, String pkg, boolean userPicked) {
         // never the app in front, also when it came to the front after the list was made (user switched within the 3 s)
         if (pkg.equals(front)) { Log.i(TAG, "bgclean: " + pkg + " is in front now - left alone"); return; }
         try { am.killBackgroundProcesses(pkg); } catch (Throwable t) { Log.w(TAG, "bgclean: " + pkg + ": " + t); }
@@ -252,14 +301,15 @@ final class Cleaner {
             List<ActivityManager.RunningAppProcessInfo> procs = am.getRunningAppProcesses();
             if (procs == null) return;
             int uid = -1;
-            boolean onlyBackground = true;
+            boolean mayEnd = true;
+            int imp = 0;
             for (ActivityManager.RunningAppProcessInfo p : procs) {
                 if (p.pkgList == null || !java.util.Arrays.asList(p.pkgList).contains(pkg)) continue;
                 uid = p.uid;
-                if (p.importance < ActivityManager.RunningAppProcessInfo.IMPORTANCE_BACKGROUND) onlyBackground = false;
+                if (!BgRule.mayEnd(p.importance, userPicked)) { mayEnd = false; imp = p.importance; }
             }
             if (uid < 0) return;   // 已经停了
-            if (!onlyBackground) { Log.i(TAG, "bgclean: " + pkg + " has a service / is visible - left alone"); return; }
+            if (!mayEnd) { Log.i(TAG, "bgclean: " + pkg + " is visible / has a foreground service (importance " + imp + ") - left alone"); return; }
             if (pkg.equals(front)) { Log.i(TAG, "bgclean: " + pkg + " is in front now - left alone"); return; }
             Object amn = Class.forName("android.app.ActivityManagerNative").getMethod("getDefault").invoke(null);
             amn.getClass().getMethod("killUid", int.class, int.class, String.class).invoke(amn, uid % 100000, uid / 100000, "VeraHome bgclean");
@@ -267,22 +317,23 @@ final class Cleaner {
         } catch (Throwable t) { Log.w(TAG, "bgclean killUid " + pkg + ": " + t); }
     }
 
-    /** /proc/meminfo 的可用内存（MB）；3.0 老内核没有 MemAvailable 时回退 MemFree + Buffers + Cached。 */
-    static long memAvailableMb() {
-        long avail = -1, free = 0, buffers = 0, cached = 0;
+    /** /proc/meminfo 的可用内存（MB）；3.0 老内核没有 MemAvailable 时回退 MemFree + Buffers + Cached（BgRule.meminfo）。 */
+    static long memAvailableMb() { return Math.max(0, BgRule.meminfo(meminfoText())[0]); }
+
+    /** 面板 / 切换器底下那行“可用内存 210 MB / 共 493 MB”（容器里的 /proc/meminfo 就是 Kindle 整机的）。 */
+    static String memLine() { return BgRule.memLine(meminfoText()); }
+
+    private static String meminfoText() {
+        StringBuilder sb = new StringBuilder();
         try {
             BufferedReader r = new BufferedReader(new FileReader("/proc/meminfo"));
             try {
                 String l;
-                while ((l = r.readLine()) != null) {
-                    if (l.startsWith("MemAvailable:")) { avail = Long.parseLong(l.replaceAll("[^0-9]", "")) / 1024; break; }
-                    else if (l.startsWith("MemFree:")) free = Long.parseLong(l.replaceAll("[^0-9]", ""));
-                    else if (l.startsWith("Buffers:")) buffers = Long.parseLong(l.replaceAll("[^0-9]", ""));
-                    else if (l.startsWith("Cached:")) cached = Long.parseLong(l.replaceAll("[^0-9]", ""));
-                }
+                int n = 0;
+                while ((l = r.readLine()) != null && n++ < 12) sb.append(l).append('\n');   // 要的几行都在最前面
             } finally { r.close(); }
         } catch (Throwable ignored) { }
-        return avail >= 0 ? avail : (free + buffers + cached) / 1024;
+        return sb.toString();
     }
 
     /**

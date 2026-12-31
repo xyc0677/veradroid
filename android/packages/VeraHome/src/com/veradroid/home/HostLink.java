@@ -170,7 +170,7 @@ final class HostLink {
         String w = verb(c);
         if (w.equals("storage")) return !(c.equals("storage info") || c.startsWith("storage info "));
         return w.equals("reclaim") || w.equals("appset") || w.equals("compile") || w.equals("dns") || w.equals("localupdate") || w.equals("directboot")
-            || w.equals("rollback");
+            || w.equals("rollback") || w.equals("reboot_kindle");
     }
 
     private static void toast(final String msg) {

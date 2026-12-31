@@ -23,7 +23,7 @@ run_case() { # 安装器 模式 [DF_FREE] -> $T/out.*，$R 是假的根目录
     [ "$2" = none ] || echo "UPDATE_BACKUP=$2" > "$R/system/veradroid/settings.conf"
     {
         echo 'set -eu'
-        echo "VD_TOP='$R'; VD_STATE='$R/veradroid/state'; SYS='$R/system/veradroid'; TMP='$T/tmp'; stamp=20261119-120000"
+        echo "VD_TOP='$R'; VD_STATE='$R/veradroid/state'; VD_BACKUP='$R/veradroid/backup'; VD_LOGS='$R/veradroid/logs'; SYS='$R/system/veradroid'; TMP='$T/tmp'; stamp=20261119-120000"
         echo 'LOOP=0; PARTS=; PARTS_ROOTFS_GZ=; TESTED=device; VP_ON=; UI_AUTO=; VP_L2='
         echo 'vlog() { echo "$*" >> "$TMP/vlog"; }; show() { echo "$*" >> "$TMP/show"; }; vp_step() { echo "$*" >> "$TMP/show"; }'
         echo 'df() { echo "Filesystem 1K-blocks Used Available"; echo "fake 99999999 0 $DF_FREE"; }'   # 剩余空间（KB）由 DF_FREE 定，和跑测试的机器无关

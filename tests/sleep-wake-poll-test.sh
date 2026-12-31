@@ -25,9 +25,13 @@ cat "$T/powerd.state" 2>/dev/null
 EOF
 cat > "$T/bin/lipc-wait-event" <<EOF
 #!/bin/sh
-# single-shot: print the first event named in $T/events (one per line, consumed), else block until killed
+# single-shot: print the first event in $T/events (one per line, consumed) that is in the subscribed list (\$2), else block until killed.
+# Events this subscriber did not ask for are dropped (each line goes to whichever subscriber reads it first, like a missed event).
 while :; do
-    if [ -s "$T/events" ]; then ev=\$(sed -n 1p "$T/events"); sed 1d "$T/events" > "$T/events.n"; mv "$T/events.n" "$T/events"; echo "\$ev"; exit 0; fi
+    if [ -s "$T/events" ]; then
+        ev=\$(sed -n 1p "$T/events"); sed 1d "$T/events" > "$T/events.n.\$\$"; mv "$T/events.n.\$\$" "$T/events"
+        case ",\$2," in *",\$ev,"*) echo "\$ev"; exit 0 ;; esac
+    fi
     sleep 0.2
 done
 EOF
@@ -75,6 +79,42 @@ for S in host/legacy/boot/lib/sleep.sh host/k49/boot/lib/sleep.sh host/pw6/boot/
     else bad "$S: wake without events never handled"; fi
     stop_watch
 
+    # ---- 1b. event wake (perf/resume): in the slow-poll phase an outOfScreenSaver event wakes at once, although powerd's state
+    #          still says screenSaver (KPW4) and the poll has seconds left to sleep; wakeupFromSuspend alone must not wake ----
+    SLEEP_POLL_FAST_N=0; SLEEP_POLL_SAVER_S=6; export SLEEP_POLL_FAST_N SLEEP_POLL_SAVER_S
+    run_watch "$S"
+    wait_applied saver 8 || bad "$S: (1b) saver not applied"
+    usleep 2500000                                        # the event watcher is subscribed by now
+    echo wakeupFromSuspend >> "$T/events"; usleep 1500000
+    [ -z "$(applied_at active)" ] || bad "$S: (1b) wakeupFromSuspend alone woke Android (periodic wakeups would thaw it)"
+    t0=$(now); echo outOfScreenSaver >> "$T/events"
+    if wait_applied active 10; then
+        d=$(perl -e "printf '%.1f', $(applied_at active) - $t0")
+        perl -e "exit($d <= 1.5 ? 0 : 1)" || bad "$S: (1b) outOfScreenSaver handled after ${d}s (want <= 1.5; poll interval 6 s)"
+    else bad "$S: (1b) outOfScreenSaver event never handled"; fi
+    [ -s "$W/sleep.evwake.t" ] || bad "$S: (1b) event wake did not record sleep.evwake.t (reconcile grace)"
+    stop_watch
+    # reconcile grace: right after an event wake, a lagging screenSaver state does not put Android back into the saver ...
+    (
+        W=$T/w1c; X=$T/x1c; VD=$T/vd1c; SYS=$T/sys1c; LOG=$T/log1c
+        rm -rf "$W" "$X"; mkdir -p "$W" "$X/ctl" "$VD" "$SYS"; export W X VD SYS LOG
+        t() { :; }; sleep_plog() { :; }; freezer_state() { echo THAWED; }; kindle_ui_mode() { echo stop; }
+        . "$S"
+        sleep_apply() { echo "$1" >> "$T/1c.applied"; echo "$1" > "$W/sleep.cur"; }
+        sleep_raw_state() { echo screenSaver; }; sleep() { :; }; usleep() { :; }
+        echo active > "$W/sleep.cur"; sw_now; echo "$sw_n" > "$W/sleep.evwake.t"
+        echo 0 > "$T/ss.val"; sleep_reconcile
+        [ ! -s "$T/1c.applied" ] || echo "FAIL $S: (1c) reconcile re-entered the saver right after an event wake (isScreenSaver=0)" > "$T/1c.fail"
+        # ... but it does when powerd says isScreenSaver=1, or after the grace period
+        echo 1 > "$T/ss.val"; sleep_reconcile
+        grep -qx saver "$T/1c.applied" 2>/dev/null || echo "FAIL $S: (1c) reconcile ignored isScreenSaver=1 during the grace period" >> "$T/1c.fail"
+        rm -f "$T/1c.applied"; echo active > "$W/sleep.cur"; echo 0 > "$T/ss.val"; echo $((sw_n - 400)) > "$W/sleep.evwake.t"; sleep_reconcile
+        grep -qx saver "$T/1c.applied" 2>/dev/null || echo "FAIL $S: (1c) reconcile still ignoring screenSaver after the grace period" >> "$T/1c.fail"
+        rm -f "$T/1c.applied"
+    )
+    [ -f "$T/1c.fail" ] && { cat "$T/1c.fail"; fail=1; rm -f "$T/1c.fail"; }
+    unset SLEEP_POLL_FAST_N SLEEP_POLL_SAVER_S
+
     # ---- 2. lipc-get-prop hangs once right when the wake happens ----
     run_watch "$S"
     wait_applied saver 8 || bad "$S: (2) saver not applied"
@@ -100,7 +140,7 @@ for S in host/legacy/boot/lib/sleep.sh host/k49/boot/lib/sleep.sh host/pw6/boot/
         echo $$ > "$W/sleep.pid"
         echo saver > "$W/sleep.cur"
         : > "$W/saver_frozen"
-        SLEEP_POLL_FAST_N=35
+        SLEEP_POLL_FAST_N=35; SLEEP_SAVER_EV=0
         ( usleep 400000; rm -f "$W/sleep.pid" ) &
         sleep_poll_saver
         [ ! -s "$T/rts.applied" ] || echo "FAIL $S: readyToSuspend triggered auto-wake" > "$T/rts.fail"
@@ -122,6 +162,7 @@ for S in host/legacy/boot/lib/sleep.sh host/k49/boot/lib/sleep.sh host/pw6/boot/
             _slp_n=0; _tk=0
         }
 
+        SLEEP_SAVER_EV=0     # these check the polling fallback (sleep() is a counting function here)
         . "$S"
         # Re-bind mocks after sourcing sleep.sh
         sleep_apply() { echo "$1" >> "$T/to.applied"; echo "$1" > "$W/sleep.cur"; [ "$1" = active ] && rm -f "$W/saver_frozen"; }
@@ -151,9 +192,10 @@ for S in host/legacy/boot/lib/sleep.sh host/k49/boot/lib/sleep.sh host/pw6/boot/
             || { echo "FAIL $S: 2x __TIMEOUT__ + isScreenSaver=0 did not wake active" > "$T/to.fail"; exit 1; }
 
         # 2c-4: Awake CPU (+100 ticks/call) + isScreenSaver unavailable forces wake & sets sleep.powerd_stuck
+        # （sleep() 在这里不花时间：SLEEP_STUCK_MIN_S 的“至少卡 90 秒”置 0，否则这个用例永远等不到，d99f8ba1 加了这个条件后测试没跟上）
         prep_to
         rm -f "$T/ss.val"
-        sleep_poll_saver
+        SLEEP_STUCK_MIN_S=0 sleep_poll_saver
         grep -qx active "$T/to.applied" 2>/dev/null && [ -f "$W/sleep.powerd_stuck" ] \
             || { echo "FAIL $S: unresponsive powerd did not force wake with sleep.powerd_stuck" > "$T/to.fail"; exit 1; }
     )

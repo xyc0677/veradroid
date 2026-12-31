@@ -13,6 +13,7 @@
  *   VT_MTSTATE=<f>  EVIOCGMTSLOTS(ABS_MT_TRACKING_ID) works (otherwise ENOTTY, as on drivers without kernel slot state):
  *                   the tracking ids come from the events read so far, unless <f> exists: then only the slots listed
  *                   in it (whitespace separated) hold a finger -- "the kernel lost / never sent the lift" in a test.
+ *   VT_PENKEY=<f>  EVIOCGKEY of the pen works and returns the state in this file (otherwise ENOTTY)
  *   VT_PEN=<path>   the pen "device" (--pen, a FIFO): a wacom-like digitizer (BTN_TOOL_PEN / RUBBER, BTN_TOUCH,
  *                   BTN_STYLUS / STYLUS2, ABS_X 0..VT_PMAXX (15725), ABS_Y 0..VT_PMAXY (20967), ABS_PRESSURE 0..4095).
  *                   Every EVIOCGRAB on it is appended to <VT_OUT>/pen.grab ("1" / "0").
@@ -138,7 +139,19 @@ int ioctl(int fd, unsigned long req, ...)
             else if (c == ABS_Y) ai->maximum = getenv("VT_PMAXY") ? atoi(getenv("VT_PMAXY")) : 20967;
             else if (c == ABS_PRESSURE) ai->maximum = 4095;
             else { errno = EINVAL; return -1; }
+            FILE *f = getenv("VT_PENKEY") ? fopen(getenv("VT_PENKEY"), "r") : NULL;
+            if (f) { int k[5]; if (fscanf(f, "%d %d %d %d %d", k, k + 1, k + 2, k + 3, k + 4) == 5 && c <= ABS_Y) ai->value = k[3 + c]; fclose(f); }
             return 0;
+        }
+        if (_IOC_TYPE(req) == 'E' && _IOC_NR(req) == 0x18 && getenv("VT_PENKEY")) {   /* EVIOCGKEY: "<tip> <pen> <rubber> [<x> <y>]" */
+            int tip = 0, pen = 0, rub = 0, len = _IOC_SIZE(req);
+            FILE *f = fopen(getenv("VT_PENKEY"), "r");
+            if (f) { if (fscanf(f, "%d %d %d", &tip, &pen, &rub) != 3) tip = pen = rub = 0; fclose(f); }
+            memset(arg, 0, len);
+            if (tip) setbit(arg, len, BTN_TOUCH);
+            if (pen) setbit(arg, len, BTN_TOOL_PEN);
+            if (rub) setbit(arg, len, BTN_TOOL_RUBBER);
+            return len;
         }
         errno = ENOTTY;
         return -1;

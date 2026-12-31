@@ -150,6 +150,7 @@ struct ctx {
     int vsync_on;
     int onepage;              /* /dev/kfb/onepage: both framebuffer pages are page 0 (see the header) */
     unsigned long n_ovl, n_gles, n_sync, n_same;
+    unsigned long n_empty;    /* frames with no layer at all, shown white instead of SurfaceFlinger's black */
     uint32_t *rowbuf;         /* one composed row (RGBA8888) */
     uint8_t *y8row;           /* one composed row (Y8 grayscale) */
     long last_us, max_us;
@@ -159,6 +160,11 @@ struct ctx {
     volatile uint32_t *lk;    /* fb.lock, see LOCK_* (NULL: the bridge is older, no locking) */
     int locked;               /* we hold fb.lock (from prepare() of a GLES frame, or inside set()) */
     unsigned long n_lockwait, n_locktimeout;
+    /* what the last Y8 frame was made of (see y8_sig()): a recomposition of the very same buffers is skipped */
+    int y8_sig_n;             /* entries in y8_sig, -1 = none (the last frame was not a Y8 overlay frame) */
+    int y8_sig[32][16];
+    unsigned long n_skip;     /* Y8 frames skipped because nothing in them was new */
+    unsigned long n_rows_saved;    /* rows not read because only smaller layers got a new buffer */
 };
 
 static long long now_ns(void)
@@ -341,9 +347,28 @@ static int layer_ok2(const struct ctx *c, const hwc_layer_1_t *l, int *stride, i
 }
 static int layer_ok(const struct ctx *c, const hwc_layer_1_t *l, int *stride) { int b; return layer_ok2(c, l, stride, &b); }
 
+/* 565 row -> RGBX row for the blended rows (a dialog / IME / dim over a 565 app window). With KFB_RGB565=1 every row
+   under a dialog comes through here, so it is NEON like the other converters (scalar was ~4 cycles / pixel). */
 static inline void row565(uint32_t *d, const uint16_t *s, int w)
 {
-    for (int x = 0; x < w; x++) {
+    int x = 0;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    const uint16x8_t m6 = vdupq_n_u16(0x3fu), m5 = vdupq_n_u16(0x1fu);
+    const uint8x8_t ff = vdup_n_u8(0xff);
+    for (; x + 8 <= w; x += 8) {
+        uint16x8_t px = vld1q_u16(s + x);
+        uint16x8_t r5 = vshrq_n_u16(px, 11);
+        uint16x8_t g6 = vandq_u16(vshrq_n_u16(px, 5), m6);
+        uint16x8_t b5 = vandq_u16(px, m5);
+        uint8x8x4_t o;
+        o.val[0] = vmovn_u16(vorrq_u16(vshlq_n_u16(r5, 3), vshrq_n_u16(r5, 2)));
+        o.val[1] = vmovn_u16(vorrq_u16(vshlq_n_u16(g6, 2), vshrq_n_u16(g6, 4)));
+        o.val[2] = vmovn_u16(vorrq_u16(vshlq_n_u16(b5, 3), vshrq_n_u16(b5, 2)));
+        o.val[3] = ff;
+        vst4_u8((uint8_t *)(d + x), o);                       /* bytes R, G, B, X */
+    }
+#endif
+    for (; x < w; x++) {
         uint32_t p = s[x];
         uint32_t r = (p >> 11) & 31, g = (p >> 5) & 63, b = p & 31;
         r = (r << 3) | (r >> 2); g = (g << 2) | (g >> 4); b = (b << 3) | (b >> 2);
@@ -378,28 +403,32 @@ static int rgba_to_y8_diff_row(uint8_t *dst, const uint8_t *src, int w)
     return dirty;
 }
 
-/* Fused RGB565 -> Y8 + dirty-check-and-store directly into dst (read-only on unchanged 8px blocks). */
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+/* 8 RGB565 pixels -> 8 Y8, bit-exact with the scalar expansion (r5 << 3 | r5 >> 2 ...). The channels are narrowed to
+   bytes first and the low bits filled with VSRI, ~9 NEON ops instead of ~16 on 16-bit lanes. */
+static inline uint8x8_t y8_of_565(uint16x8_t px, uint8x8_t cr, uint8x8_t cg, uint8x8_t cb)
+{
+    uint8x8_t r = vshrn_n_u16(px, 8);  r = vsri_n_u8(r, r, 5);     /* rrrrrggg -> rrrrr rrr */
+    uint8x8_t g = vshrn_n_u16(px, 3);  g = vsri_n_u8(g, g, 6);     /* gggggg bb -> gggggg gg */
+    uint8x8_t b = vmovn_u16(vshlq_n_u16(px, 3)); b = vsri_n_u8(b, b, 5);
+    uint16x8_t acc = vmull_u8(r, cr);
+    acc = vmlal_u8(acc, g, cg);
+    acc = vmlal_u8(acc, b, cb);
+    return vshrn_n_u16(acc, 8);
+}
+#endif
+
+/* Fused RGB565 -> Y8 + dirty-check-and-store directly into dst (read-only on unchanged 16px blocks). */
 static int rgb565_to_y8_diff_row(uint8_t *dst, const uint16_t *src, int w)
 {
     int i = 0, dirty = 0;
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
     const uint8x8_t cr = vdup_n_u8(77), cg = vdup_n_u8(151), cb = vdup_n_u8(28);
-    const uint16x8_t mask6 = vdupq_n_u16(0x3fu), mask5 = vdupq_n_u16(0x1fu);
-    for (; i + 8 <= w; i += 8) {
-        uint16x8_t px = vld1q_u16(src + i);
-        uint16x8_t r5 = vshrq_n_u16(px, 11);
-        uint16x8_t g6 = vandq_u16(vshrq_n_u16(px, 5), mask6);
-        uint16x8_t b5 = vandq_u16(px, mask5);
-        uint8x8_t r8 = vmovn_u16(vorrq_u16(vshlq_n_u16(r5, 3), vshrq_n_u16(r5, 2)));
-        uint8x8_t g8 = vmovn_u16(vorrq_u16(vshlq_n_u16(g6, 2), vshrq_n_u16(g6, 4)));
-        uint8x8_t b8 = vmovn_u16(vorrq_u16(vshlq_n_u16(b5, 3), vshrq_n_u16(b5, 2)));
-        uint16x8_t acc = vmull_u8(r8, cr);
-        acc = vmlal_u8(acc, g8, cg);
-        acc = vmlal_u8(acc, b8, cb);
-        uint8x8_t y8 = vshrn_n_u16(acc, 8);
-        uint64_t eq64 = vget_lane_u64(vreinterpret_u64_u8(vceq_u8(y8, vld1_u8(dst + i))), 0);
-        if (eq64 != ~0ULL) {
-            vst1_u8(dst + i, y8);
+    for (; i + 16 <= w; i += 16) {
+        uint8x16_t y8 = vcombine_u8(y8_of_565(vld1q_u16(src + i), cr, cg, cb), y8_of_565(vld1q_u16(src + i + 8), cr, cg, cb));
+        uint64x2_t eq64 = vreinterpretq_u64_u8(vceqq_u8(y8, vld1q_u8(dst + i)));
+        if ((vgetq_lane_u64(eq64, 0) & vgetq_lane_u64(eq64, 1)) != ~0ULL) {
+            vst1q_u8(dst + i, y8);
             dirty = 1;
         }
     }
@@ -541,6 +570,30 @@ static int covers_all(const struct ctx *c, const hwc_layer_1_t *l)
            l->displayFrame.right >= c->w && l->displayFrame.bottom >= c->h;
 }
 
+/* One Y8 frame's layers as numbers: buffer (handle, its fd / mapping), where it is taken from and put, how it is blended,
+   which rows of it show. Two frames with the same numbers show the same pixels: a buffer the app queues is never the one
+   SurfaceFlinger is showing (BufferQueue gives the app another slot while one is acquired), so new content always comes
+   with another handle. Apps on the CPU path redraw and queue identical frames often (timers, invisible animations), but
+   those are new buffers and still get compared row by row; what is skipped here is SurfaceFlinger composing again with
+   nothing new (another layer's transaction, a repaint request, a hidden window) - a whole-frame read each time. */
+static int y8_sig(const struct ctx *c, const hwc_layer_1_t *ls, size_t first, size_t top, const int *st, const int *bp,
+                  const int *vy0, const int *vy1, int out[32][16])
+{
+    int n = 0;
+    for (size_t i = first; i < top && n < 32; i++, n++) {
+        const hwc_layer_1_t *l = &ls[i];
+        const struct vd_handle *h = (const struct vd_handle *)l->handle;
+        int *o = out[n];
+        memset(o, 0, sizeof(int) * 16);
+        o[0] = (int)(uintptr_t)l->handle; o[1] = h ? h->fd : -1; o[2] = h ? (int)(uint32_t)h->base : 0; o[3] = h ? h->size : 0;
+        o[4] = l->sourceCropi.left; o[5] = l->sourceCropi.top; o[6] = l->sourceCropi.right; o[7] = l->sourceCropi.bottom;
+        o[8] = l->displayFrame.left; o[9] = l->displayFrame.top; o[10] = l->displayFrame.right; o[11] = l->displayFrame.bottom;
+        o[12] = l->blending; o[13] = st[i] | bp[i] << 24; o[14] = vy0[i] | vy1[i] << 16;
+        o[15] = bp[i] == 0 ? dim_alpha(c, l) : l->planeAlpha;
+    }
+    return n;
+}
+
 static int hwc_prepare(hwc_composer_device_1_t *dev, size_t n, hwc_display_contents_1_t **disp)
 {
     struct ctx *c = (struct ctx *)dev;
@@ -607,6 +660,8 @@ static int hwc_set(hwc_composer_device_1_t *dev, size_t n, hwc_display_contents_
         l->releaseFenceFd = -1;
     }
     list->retireFenceFd = -1;
+    const int prev_sig_n = c->y8_sig_n;
+    c->y8_sig_n = -1;                     /* only a Y8 overlay frame below sets it again */
     if (c->overlay && nl > 0) {
         wlock(c);
         long long t0 = now_ns();
@@ -646,6 +701,35 @@ static int hwc_set(hwc_composer_device_1_t *dev, size_t n, hwc_display_contents_
             dst = c->fby8;
             whole = c->last_page != PAGE_Y8;
             if (ndim) c->n_dim++;
+            /* rows that can show something new: all of them, unless the layers are the same ones at the same places
+               as in the last Y8 frame; then only the rows of the layers that got a new buffer (a status bar / toast /
+               small window updating over a still page: its own rows, not the whole screen) */
+            int ry0 = 0, ry1 = c->h;
+            {
+                int sig[32][16];
+                int ns = y8_sig(c, list->hwLayers, first, top, st, bp, vis_y0, vis_y1, sig);
+                if (!whole && !(list->flags & HWC_GEOMETRY_CHANGED) && ns == prev_sig_n) {
+                    int same_geom = 1, dy0 = c->h, dy1 = 0;
+                    for (int k = 0; k < ns && same_geom; k++) {
+                        if (memcmp(&sig[k][4], &c->y8_sig[k][4], sizeof(int) * 12)) { same_geom = 0; break; }
+                        if (memcmp(sig[k], c->y8_sig[k], sizeof(int) * 4)) {
+                            int a0 = vis_y0[first + k] < 0 ? 0 : vis_y0[first + k], a1 = vis_y1[first + k] > c->h ? c->h : vis_y1[first + k];
+                            if (a0 < dy0) dy0 = a0;
+                            if (a1 > dy1) dy1 = a1;
+                        }
+                    }
+                    if (same_geom && dy1 <= dy0) {
+                        c->n_skip++;
+                        c->n_same++;
+                        c->y8_sig_n = ns;
+                        wunlock(c);
+                        return 0;
+                    }
+                    if (same_geom) { ry0 = dy0; ry1 = dy1; c->n_rows_saved += (unsigned long)(c->h - (ry1 - ry0)); }
+                }
+                memcpy(c->y8_sig, sig, sizeof(sig[0]) * (size_t)ns);
+                c->y8_sig_n = ns;
+            }
             int y0 = -1, y1 = 0;
             const size_t rb4 = (size_t)c->w * 4;
             const size_t rby = (size_t)c->w;
@@ -664,7 +748,7 @@ static int hwc_set(hwc_composer_device_1_t *dev, size_t n, hwc_display_contents_
                 const size_t sx = (size_t)(solo->sourceCropi.left - solo->displayFrame.left);
                 const int yoff = solo->sourceCropi.top - solo->displayFrame.top;
                 const uint8_t *sbase = (const uint8_t *)(uintptr_t)sh->base;
-                for (int y = 0; y < c->h; y++) {
+                for (int y = ry0; y < ry1; y++) {
                     size_t sy = (size_t)(y + yoff);
                     uint8_t *d = dst + (size_t)y * rby;
                     int chg = (sbp == 4)
@@ -675,8 +759,8 @@ static int hwc_set(hwc_composer_device_1_t *dev, size_t n, hwc_display_contents_
                         y1 = y + 1;
                     }
                 }
-                c->n_rows_direct += (unsigned long)c->h;
-            } else for (int y = 0; y < c->h; y++) {
+                c->n_rows_direct += (unsigned long)(ry1 - ry0);
+            } else for (int y = ry0; y < ry1; y++) {
                 int base = -1, nvis = 0;
                 unsigned char vis[32];
                 for (size_t i = top; i-- > first;) {
@@ -710,7 +794,7 @@ static int hwc_set(hwc_composer_device_1_t *dev, size_t n, hwc_display_contents_
                     c->n_rows_direct++;
                 } else {
                     if (base >= 0) row_layer(c, c->rowbuf, &list->hwLayers[base], st[base], bp[base], y);
-                    else memset(c->rowbuf, 0, rb4);
+                    else memset(c->rowbuf, 0xff, rb4);   /* nothing opaque under this row: white, see below */
                     for (int j = nvis; j-- > 0;)
                         row_layer(c, c->rowbuf, &list->hwLayers[vis[j]], st[vis[j]], bp[vis[j]], y);
                     chg = rgba_to_y8_diff_row(d, (const uint8_t *)c->rowbuf, c->w);
@@ -789,7 +873,12 @@ static int hwc_set(hwc_composer_device_1_t *dev, size_t n, hwc_display_contents_
                 c->n_rows_direct++;
             } else {
                 if (base >= 0) row_layer(c, c->rowbuf, &list->hwLayers[base], st[base], bp[base], y);
-                else memset(c->rowbuf, 0, rb);
+                /* No opaque layer under this row (a window that has come up but has not drawn yet, the gap between two
+                 * windows during a transition): start from white, not from black. On e-ink a black screen that turns
+                 * into the page a moment later costs a full black-to-white swing and reads as "the screen went black"
+                 * (#584: opening a WeRead comment page on a 474 MB PW5 showed black for ~10 s while the page was still
+                 * being drawn; #556). What an app paints black itself (video, picture viewers) is opaque and unchanged. */
+                else memset(c->rowbuf, 0xff, rb);
                 for (int j = nvis; j-- > 0;)
                     row_layer(c, c->rowbuf, &list->hwLayers[vis[j]], st[vis[j]], bp[vis[j]], y);
                 src = (const uint8_t *)c->rowbuf;
@@ -812,7 +901,13 @@ static int hwc_set(hwc_composer_device_1_t *dev, size_t n, hwc_display_contents_
         const hwc_layer_1_t *t = &list->hwLayers[list->numHwLayers - 1];
         const struct vd_handle *h = (const struct vd_handle *)t->handle;
         if (t->compositionType == HWC_FRAMEBUFFER_TARGET && h && h->magic == VD_MAGIC && (h->flags & VD_FLAG_FB)) {
-            notify(c, (int)((size_t)h->offset / c->page_bytes) & 1, 0, 0);
+            int pg = (int)((size_t)h->offset / c->page_bytes) & 1;
+            /* No layer at all (the boot splash has just ended and no window is up yet, or the last window has gone
+               and the next one has not drawn): SurfaceFlinger cleared this frame to black. On e-ink a black screen
+               for several seconds reads as a crash and costs a full flash to get rid of: show white paper instead.
+               prepare() took the lock for this GLES frame, so the bridge is not reading the page now. */
+            if (nl == 0 && c->fb) { memset(page_ptr(c, pg), 0xff, c->page_bytes); c->n_empty++; }
+            notify(c, pg, 0, 0);
             c->n_gles++;
         }
     }
@@ -867,11 +962,11 @@ static void hwc_register_procs(hwc_composer_device_1_t *dev, hwc_procs_t const *
 static void hwc_dump(hwc_composer_device_1_t *dev, char *buf, int len)
 {
     struct ctx *c = (struct ctx *)dev;
-    snprintf(buf, len, "hwc_kindle: %dx%d %ld Hz, frames written here %lu + unchanged %lu (last %ld us, max %ld us, avg %ld us), rows direct %lu blended %lu, GLES frames %lu, page syncs %lu, dim frames %lu (cap %d, page 2 %s, left page 2 %lu), force_gles=%d onepage=%d y8=%d (frames %lu), fb.lock %s (waits %lu, timeouts %lu)\n",
+    snprintf(buf, len, "hwc_kindle: %dx%d %ld Hz, frames written here %lu + unchanged %lu (last %ld us, max %ld us, avg %ld us), rows direct %lu blended %lu, GLES frames %lu, page syncs %lu, dim frames %lu (cap %d, page 2 %s, left page 2 %lu), force_gles=%d onepage=%d y8=%d (frames %lu, skipped same buffers %lu, rows saved %lu), fb.lock %s (waits %lu, timeouts %lu), empty frames shown white %lu\n",
              c->w, c->h, 1000000000L / c->period_ns, c->n_ovl, c->n_same, c->last_us, c->max_us,
              (c->n_ovl + c->n_same) ? (long)(c->sum_us / (c->n_ovl + c->n_same)) : 0L, c->n_rows_direct, c->n_rows_blend,
              c->n_gles, c->n_sync, c->n_dim, c->dim_cap, c->fb2_ok ? (c->fb2_failed ? "failed" : "yes") : "no bridge", c->n_leave2,
-             c->force_gles, c->onepage, c->y8_on, c->n_y8, c->lk ? "on" : "off", c->n_lockwait, c->n_locktimeout);
+             c->force_gles, c->onepage, c->y8_on, c->n_y8, c->n_skip, c->n_rows_saved, c->lk ? "on" : "off", c->n_lockwait, c->n_locktimeout, c->n_empty);
 }
 
 static int hwc_get_configs(hwc_composer_device_1_t *dev, int disp, uint32_t *configs, size_t *num)
@@ -912,6 +1007,7 @@ static int hwc_open(const struct hw_module_t *module, const char *name, struct h
         return -ENODEV;
     }
     struct ctx *c = calloc(1, sizeof(*c));
+    if (c) c->y8_sig_n = -1;
     if (!c) return -ENOMEM;
     c->w = 1272; c->h = 1696;
     FILE *f = fopen(KFB_INFO, "r");

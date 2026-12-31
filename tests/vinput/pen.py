@@ -18,7 +18,8 @@ import os, struct, subprocess, sys, tempfile, time
 
 EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
 SYN_REPORT = 0
-BTN_TOUCH, BTN_TOOL_PEN, BTN_STYLUS = 0x14a, 0x140, 0x14b
+BTN_TOUCH, BTN_TOOL_PEN, BTN_TOOL_RUBBER, BTN_STYLUS = 0x14a, 0x140, 0x141, 0x14b
+SYN_DROPPED = 3
 ABS_X, ABS_Y, ABS_PRESSURE = 0, 1, 0x18
 SLOT, MAJOR, PX, PY, TID = 0x2f, 0x30, 0x35, 0x36, 0x39
 KEY_BACK, KEY_PAGEDOWN = 158, 109
@@ -86,8 +87,9 @@ def decode_mt(evs):
     return frames
 
 
-def run(binary, shim, gconf_text, steps, pen_arg=True, locked=False, fg=''):
-    """steps: list of ('pen' | 'touch', frames, gap_ms) or ('gconf', text, gap_ms)"""
+def run(binary, shim, gconf_text, steps, pen_arg=True, locked=False, fg='', penkey=None):
+    """steps: list of ('pen' | 'touch', frames, gap_ms) or ('gconf', text, gap_ms) or
+    ('state', 'tip pen rubber', gap_ms): what the kernel answers when asked (penkey = the first such state)"""
     d = tempfile.mkdtemp(prefix='vtpen-')
     tfifo = os.path.join(d, 'touch'); os.mkfifo(tfifo)
     pfifo = os.path.join(d, 'pen'); os.mkfifo(pfifo)
@@ -96,15 +98,22 @@ def run(binary, shim, gconf_text, steps, pen_arg=True, locked=False, fg=''):
     fgf = os.path.join(d, 'fg'); open(fgf, 'w').write(fg + '\n')
     tlock = os.path.join(d, 'touchlock')
     if locked: open(tlock, 'w').close()
+    epd = os.path.join(d, 'epd.fifo'); os.mkfifo(epd)
+    er = os.open(epd, os.O_RDWR | os.O_NONBLOCK)          # the display bridge's end
     pw = os.open(pfifo, os.O_RDWR | os.O_NONBLOCK)        # the pen "device" exists before vinput opens it
     env = dict(os.environ, LD_PRELOAD=shim, VT_SRC=tfifo, VT_PEN=pfifo, VT_CAPS='B', VT_OUT=d)
-    p = subprocess.Popen([binary, tfifo, log, '', '--gconf', gconf, '--tlock', tlock, '--fg', fgf] + ARGS + (['--pen', pfifo] if pen_arg else []),
+    pkf = os.path.join(d, 'penkey')
+    if penkey is not None:
+        open(pkf, 'w').write(penkey); env['VT_PENKEY'] = pkf
+    p = subprocess.Popen([binary, tfifo, log, '', '--gconf', gconf, '--tlock', tlock, '--fg', fgf, '--epd-fifo', epd] + ARGS + (['--pen', pfifo] if pen_arg else []),
                          env=env, stderr=subprocess.PIPE)
     tw = open(tfifo, 'wb', buffering=0)
     time.sleep(0.3)
     for kind, what, gap in steps:
         if kind == 'gconf':
             open(gconf + '.tmp', 'w').write(what); os.rename(gconf + '.tmp', gconf)
+        elif kind == 'state':
+            open(pkf + '.tmp', 'w').write(what); os.rename(pkf + '.tmp', pkf)
         else:
             for fr in what:
                 if kind == 'pen': os.write(pw, pack(fr))
@@ -116,11 +125,14 @@ def run(binary, shim, gconf_text, steps, pen_arg=True, locked=False, fg=''):
     tw.close()
     try: p.wait(timeout=2)                                  # EOF on the touch FIFO ends it on Linux
     except subprocess.TimeoutExpired: p.terminate(); p.wait(timeout=5)   # macOS poll() does not report it: SIGTERM
+    try: bridge = os.read(er, 65536).decode().split('\n')
+    except BlockingIOError: bridge = []
+    os.close(er)
     touch = read_events(os.path.join(d, 'uinput0'), True)
     keys = read_events(os.path.join(d, 'uinput1'), True)
     grabs = open(os.path.join(d, 'pen.grab')).read().split() if os.path.exists(os.path.join(d, 'pen.grab')) else []
     r = dict(frames=decode_mt(touch), touch=touch, keys=[c for _, _, t, c, v in keys if t == EV_KEY and v == 1], grabs=grabs,
-             log=open(log).read(), dir=d)
+             log=open(log).read(), dir=d, scroll=[x for x in bridge if x.startswith('SCROLL')])
     if '-k' not in sys.argv: subprocess.call(['rm', '-rf', d])
     return r
 
@@ -143,6 +155,13 @@ def main():
     check(r['frames'] == want, f'pen stroke -> one contact along the path {r["frames"]} (want {want})')
     check(r['grabs'] == ['1', '0'], f'pen grabbed at start, released when the program ends {r["grabs"]}')
     check(r['keys'] == [], f'no keys {r["keys"]}')
+
+    # #660: a pen that draws uses the fast waveform until the lift; a tap or a switched-off G_PEN_FAST does not
+    check(r['scroll'] == ['SCROLL 1', 'SCROLL 0'], f'drawing: SCROLL 1 once, SCROLL 0 at the lift {r["scroll"]}')
+    r = run(b, shim, on, [('pen', pen_stroke([pts[0], (pts[0][0] + 20, pts[0][1])]), 100)])
+    check(r['scroll'] == [], f'pen tap (moved < 6 px): no SCROLL {r["scroll"]}')
+    r = run(b, shim, on + 'G_PEN_FAST=0\n', [('pen', pen_stroke(pts), 100)])
+    check(r['scroll'] == [] and r['frames'] == want, f'G_PEN_FAST=0: stroke sent, no SCROLL {r["scroll"]}')
 
     r = run(b, shim, off, [('pen', pen_stroke(pts), 100)])
     check(r['touch'] == [] and r['grabs'] == [] and r['keys'] == [], f'G_PEN=0: nothing sent, never grabbed ({len(r["touch"])} events, grabs {r["grabs"]})')
@@ -173,6 +192,25 @@ def main():
 
     r = run(b, shim, on, [('pen', pen_stroke(pts)[:1], 2000), ('touch', [finger(0, 500, 800)], 100), ('touch', [finger(0, 0, 0, down=False)], 100)])
     check(((500, 800),) in r['frames'], f'pen in range but quiet for 1.5 s: fingers work again {r["frames"]}')
+
+    # #660: this process was held up, the kernel threw a batch of pen events away and the lift was in it
+    print('== lost pen events')
+    ftap = [('touch', [finger(0, 500, 800)], 100), ('touch', [finger(0, 0, 0, down=False)], 100)]
+    down = pen_stroke(pts)[:-2]
+    rub = [[(EV_KEY, BTN_TOOL_RUBBER if c == BTN_TOOL_PEN else c, v) if t == EV_KEY else (t, c, v) for t, c, v in f] for f in down]
+    drop = [[(EV_SYN, SYN_DROPPED, 0)]]
+    for name, st in (('pen', down), ('eraser', rub)):
+        r = run(b, shim, on, [('pen', st, 50), ('state', '0 0 0', 0), ('pen', drop, 50)] + ftap, penkey='1 1 0')
+        check(((500, 800),) in r['frames'] and r['frames'][-1] == () and r['scroll'] == ['SCROLL 1', 'SCROLL 0'],
+              f'{name}: lift lost in a drop: the stroke ends, fingers work at once {r["frames"]} {r["scroll"]}')
+    r = run(b, shim, on, [('pen', down, 0), ('state', '0 0 0', 2000)] + ftap, penkey='1 1 0')
+    check(((500, 800),) in r['frames'] and 'kernel says it is up' in r['log'], f'lift lost without a notice: fingers work after 1.5 s {r["frames"]}')
+    r = run(b, shim, on, [('pen', down, 2500)] + ftap + [('pen', pen_stroke(pts)[-2:], 50)], penkey='1 1 0')
+    check(((500, 800),) not in r['frames'] and r['frames'] == want, f'pen really held still for 2.5 s: contact kept, palm still rejected {r["frames"]}')
+    r = run(b, shim, on, [('pen', rub, 50), ('state', '1 0 1 8600 10800', 0), ('pen', drop, 50), ('pen', [[(EV_ABS, ABS_X, 9000), (EV_ABS, ABS_Y, 11000)]], 50),
+                          ('state', '0 0 0', 0), ('pen', [[(EV_KEY, BTN_TOUCH, 0)], [(EV_KEY, BTN_TOOL_RUBBER, 0)]], 50)] + ftap, penkey='1 0 1')
+    check((mapped(8600, 10800),) in r['frames'] and (mapped(9000, 11000),) in r['frames'] and () not in r['frames'][:r['frames'].index((mapped(9000, 11000),))] and ((500, 800),) in r['frames'],
+          f'eraser: drop in the middle of a stroke, still down: one stroke, goes on {r["frames"]}')
 
     print('== side button')
     r = run(b, shim, on, [('pen', pen_stroke(pts, button=True), 100)])

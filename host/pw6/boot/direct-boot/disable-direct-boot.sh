@@ -11,6 +11,8 @@ VD=${VD:-/mnt/base-us/veradroid}
 STATE="$VD/state"
 W=/dev/shm/veradroid
 DST=/etc/upstart/veradroid-boot.conf
+NDST=/etc/upstart/veradroid-nogui.conf
+FDST=/etc/upstart/veradroid-nofw.conf
 
 remount_ro() {
     if command -v mntroot >/dev/null 2>&1; then
@@ -28,12 +30,12 @@ remount_rw() {
     fi
 }
 
-rm -f "$STATE/direct-boot.on" "$STATE/boot-fail-count" "$STATE/boot-kindle-once" "$W/direct-boot.active" 2>/dev/null || true
+rm -f "$STATE/direct-boot.on" "$STATE/direct-boot.nogui" "$STATE/boot-fail-count" "$STATE/boot-kindle-once" "$W/direct-boot.active" 2>/dev/null || true
 
-if [ -f "$DST" ]; then
+if [ -f "$DST" ] || [ -f "$NDST" ] || [ -f "$FDST" ]; then
     trap 'remount_ro' EXIT
     remount_rw
-    rm -f "$DST"
+    rm -f "$DST" "$NDST" "$FDST"
     remount_ro
     trap - EXIT
 fi

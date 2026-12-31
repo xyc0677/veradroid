@@ -290,6 +290,7 @@ final class Mobi {
         if (cut > 0 && cut < c.text.length() && Character.isLowSurrogate(c.text.charAt(cut))) cut--;
         String was = c.text;
         c.text = c.text.substring(0, cut);
+        c.styles = Epub.clipStyles(c.styles, c.text.length());
         Epub.inlineRetext(was, c.text);
         int len = c.text.length();
         if (!c.links.isEmpty()) {

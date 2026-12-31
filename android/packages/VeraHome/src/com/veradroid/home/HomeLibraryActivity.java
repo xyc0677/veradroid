@@ -116,7 +116,7 @@ public class HomeLibraryActivity extends Activity {
         source = null;
         stack.clear();
         list.removeAllViews();
-        setTitle2("家庭书库");
+        setTitle2(L.t("家庭书库"));
         searchBtn.setVisibility(View.GONE);
         ((TextView) moreBtn).setText(L.t("添加书库"));
         moreBtn.setVisibility(View.VISIBLE);
@@ -239,14 +239,14 @@ public class HomeLibraryActivity extends Activity {
     private void render() {
         if (stack.isEmpty()) { showSources(); return; }
         Feed f = stack.get(stack.size() - 1);
-        setTitle2(f.title != null && f.title.length() > 0 ? f.title : source.optString("name", "家庭书库"));
+        setTitle2(f.title != null && f.title.length() > 0 ? f.title : source.optString("name", L.t("家庭书库")));
         list.removeAllViews();
         int books = 0, dirs = 0;
         for (final Entry e : f.entries) {
             if (!e.acq.isEmpty()) {
                 books++;
                 String sub = (e.author != null ? e.author + " · " : "") + formats(e);
-                list.addView(row(e.title, sub, new View.OnClickListener() {
+                list.addView(row(shownTitle(e.title), sub, new View.OnClickListener() {
                     @Override public void onClick(View v) { download(e); }
                 }));
             } else if (e.nav != null) {
@@ -303,7 +303,7 @@ public class HomeLibraryActivity extends Activity {
                             final String uu = url, ee = err;
                             ui.post(new Runnable() { @Override public void run() {
                                 busy = false;
-                                if (uu == null) { status.setText(ee); return; }
+                                if (uu == null) { status.setText(L.t(ee)); return; }
                                 load(uu, false);
                             }});
                         }
@@ -352,22 +352,39 @@ public class HomeLibraryActivity extends Activity {
         final String x = ext(l);
         if (x == null) { VeraToast.show(this, "这本书没有 VeraDroid 能读的格式"); return; }
         busy = true;
-        status.setText(L.t("正在下载《" + e.title + "》…"));
+        status.setText(L.t("正在下载《" + shownTitle(e.title) + "》…"));
         new Thread(new Runnable() {
             @Override public void run() {
                 String err = null; File out = null;
-                try { out = fetchBook(l.href, e.title, x); } catch (Throwable t) { err = friendly(t); }
+                try { out = fetchBook(l.href, shownTitle(e.title), x); } catch (Throwable t) { err = friendly(t); }
                 if (out != null) { try { Lib.scan(HomeLibraryActivity.this, 0); } catch (Throwable ignored) { } }
-                final File oo = out; final String ee = err;
+                // R24：下载下来的书里写着书名的话，告诉用户书库里会显示成什么
+                String mt = "";
+                if (out != null) { try { if (Lib.showMeta) mt = Lib.readMeta(out)[0]; } catch (Throwable ignored) { } }
+                final File oo = out; final String ee = err, metaTitle = mt;
                 ui.post(new Runnable() { @Override public void run() {
                     busy = false;
                     if (isFinishing()) return;
                     if (oo == null) { status.setText(L.t("下载失败：" + ee)); return; }
-                    status.setText(L.t("已下载到书库：" + oo.getName()));
+                    status.setText(metaTitle.length() > 0 ? L.f("已下载到书库：《{0}》（{1}）", metaTitle, oo.getName()) : L.t("已下载到书库：" + oo.getName()));
                     VeraToast.show(HomeLibraryActivity.this, "已放到书库");
                 }});
             }
         }, "HomeLibDl").start();
+    }
+
+    /**
+     * R24：OPDS 的书名由书库服务器给（Calibre 等给的是真书名）；按文件夹出书的简单服务器常把文件名当书名（“123abc.epub”），
+     * 列表里去掉结尾的扩展名。下载到本机后书库按书里写的书名显示（Lib / BookMeta）。
+     */
+    static String shownTitle(String t) {
+        if (t == null) return "";
+        String s = t.trim();
+        String lo = s.toLowerCase(Locale.US);
+        for (String x : new String[] { ".kepub.epub", ".epub", ".mobi", ".azw3", ".azw", ".pdf", ".txt", ".fb2", ".prc", ".cbz" }) {
+            if (lo.endsWith(x) && s.length() > x.length()) return s.substring(0, s.length() - x.length()).trim();
+        }
+        return s;
     }
 
     private File fetchBook(String url, String title, String x) throws Exception {

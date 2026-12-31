@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""重新打两个 KUAL 插件包（可重复：固定时间戳、固定顺序、固定权限，同样的源文件打出一模一样的 zip）。
+"""重新打两个 KUAL 插件包和四个书库入口包（可重复：固定时间戳、固定顺序、固定权限，同样的源文件打出一模一样的 zip）。
 
   cloud/static/veradroid-kual.zip          <- host/k49/kual（pw6 / legacy 的同名目录内容相同，publish-static.sh 会逐个文件核对）
   cloud/static/veradroid-manager-kual.zip  <- host/manager/kual/veradroid-manager + host/manager/veradroid-manager.sh
+  cloud/static/VeraDroid{,-Experimental,-Legacy,-Factory}.zip <- cloud/static 里的入口脚本 + 各机型的 VeraDroid-Uninstall.sh
 
 用法：python3 tools/kual/build-kual-zips.py [--check]
   --check：只核对仓库里的 zip 和源文件是否一致（tests/kual-zip-test.sh 用），不一致时退出码 1。
 2026-12-17：veradroid-kual.zip 一直停在 11-29，缺“回到上一版”（rollback.sh）、菜单是旧的；
 线上的 veradroid-manager-kual.zip 以前是手工打包的，仓库里没有，也没人知道怎么重打。
+2026-12-22：入口包也由这里打。包里的 VeraDroid-Update.sh 一直停在 12-05，缺 12-06 的 IPv4 / 416 续传修复。
 """
 import io, os, sys, zipfile
 
@@ -33,6 +35,19 @@ def entries_mgr():
         ('veradroid-manager/veradroid-manager.sh', os.path.join(ROOT, 'host/manager/veradroid-manager.sh')),
     ]
 
+def entries_docs(first, fam):
+    names = ([first] if first else []) + ['VeraDroid-Update.sh', 'VeraDroid-Factory.sh']
+    return [(n, os.path.join(ROOT, 'cloud/static', n)) for n in names] + \
+           [('VeraDroid-Uninstall.sh', os.path.join(ROOT, 'host', fam, 'entries/VeraDroid-Uninstall.sh'))]
+
+def all_zips():
+    return (('cloud/static/veradroid-kual.zip', entries_vd()),
+            ('cloud/static/veradroid-manager-kual.zip', entries_mgr()),
+            ('cloud/static/VeraDroid.zip', entries_docs('VeraDroid.sh', 'pw6')),
+            ('cloud/static/VeraDroid-Experimental.zip', entries_docs('VeraDroid-Experimental.sh', 'k49')),
+            ('cloud/static/VeraDroid-Legacy.zip', entries_docs('VeraDroid-Legacy.sh', 'legacy')),
+            ('cloud/static/VeraDroid-Factory.zip', entries_docs(None, 'k49')))
+
 def build(entries):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w') as z:
@@ -52,8 +67,7 @@ def build(entries):
 def main():
     check = '--check' in sys.argv
     bad = 0
-    for out, ents in (('cloud/static/veradroid-kual.zip', entries_vd()),
-                      ('cloud/static/veradroid-manager-kual.zip', entries_mgr())):
+    for out, ents in all_zips():
         data = build(ents)
         p = os.path.join(ROOT, out)
         old = open(p, 'rb').read() if os.path.exists(p) else None
@@ -74,4 +88,5 @@ def main():
             print('unchanged', out)
     sys.exit(bad)
 
-main()
+if __name__ == '__main__':
+    main()

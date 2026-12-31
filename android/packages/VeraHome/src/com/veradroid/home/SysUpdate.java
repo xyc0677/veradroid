@@ -52,6 +52,7 @@ final class SysUpdate {
     static final String[] CH_L = { "正式版（稳定推荐）", "测试版（抢先体验）" };
     static final String[] CH_V = { "stable", "beta" };
     private static final java.util.concurrent.atomic.AtomicBoolean BUSY = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static volatile long lastNetKickMs = 0L;
 
     private SysUpdate() { }
 
@@ -158,10 +159,39 @@ final class SysUpdate {
         ServerErrorException(String msg) { super(msg); }
     }
 
-    private static String get(Context ctx, String url) throws Exception {
+    private static final class HostFetchResult {
+        final boolean handled;
+        final String body;
+        HostFetchResult(boolean handled, String body) { this.handled = handled; this.body = body; }
+    }
+
+    private static String parseResponse(Context ctx, int code, String raw) throws Exception {
+        if (code == 401 || code == 403) {
+            JSONObject j = null;
+            try { j = new JSONObject(raw); } catch (Throwable ignored) { }
+            String ec = j != null ? j.optString("code", "") : "";
+            String em = j != null ? j.optString("error", "") : "";
+            if (j != null && ("bind_required".equals(ec) || "token_invalid".equals(ec))) {
+                if (ctx != null) Token.clear(ctx);
+                throw new BindGate.BindRequiredException(em.length() > 0 ? em : BindGate.OTA_REASON_TEXT);
+            }
+            if (j != null && ("ip_blocked".equals(ec) || em.length() > 0)) {
+                throw new ServerErrorException(em.length() > 0 ? em : "当前网络访问受限，请稍后再试");
+            }
+            throw new Exception("HTTP " + code);
+        }
+        if (code >= 500) throw new java.io.IOException("HTTP " + code);
+        if (code >= 400) return null;
+        return raw;
+    }
+
+    private static String getDirect(Context ctx, String url) throws Exception {
         HttpURLConnection h = (HttpURLConnection) new URL(url).openConnection();
-        h.setConnectTimeout(15000); h.setReadTimeout(20000);
+        h.setConnectTimeout(12000); h.setReadTimeout(18000);
+        h.setUseCaches(false);
         h.setRequestProperty("User-Agent", "VeraDroid/SysUpdate");
+        h.setRequestProperty("Connection", "close");
+        h.setRequestProperty("Cache-Control", "no-cache");
         InputStream in = null;
         try {
             int code = h.getResponseCode();
@@ -169,26 +199,67 @@ final class SysUpdate {
             java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
             byte[] b = new byte[8192]; int n;
             while (in != null && (n = in.read(b)) > 0 && bo.size() < 512 * 1024) bo.write(b, 0, n);
-            String raw = bo.toString("UTF-8");
-            if (code == 401 || code == 403) {
-                JSONObject j = null;
-                try { j = new JSONObject(raw); } catch (Throwable ignored) { }
-                String ec = j != null ? j.optString("code", "") : "";
-                String em = j != null ? j.optString("error", "") : "";
-                if (j != null && ("bind_required".equals(ec) || "token_invalid".equals(ec))) {
-                    if (ctx != null) Token.clear(ctx);
-                    throw new BindGate.BindRequiredException(em.length() > 0 ? em : BindGate.OTA_REASON_TEXT);
-                }
-                if (j != null && ("ip_blocked".equals(ec) || em.length() > 0)) {
-                    throw new ServerErrorException(em.length() > 0 ? em : "当前网络访问受限，请稍后再试");
-                }
-                throw new Exception("HTTP " + code);
-            }
-            if (code >= 400) return null;
-            return raw;
+            return parseResponse(ctx, code, bo.toString("UTF-8"));
         } finally {
             if (in != null) try { in.close(); } catch (Exception ignored) { }
             h.disconnect();
+        }
+    }
+
+    private static void kickHostNetHeal() {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - lastNetKickMs < 10000L) return;
+        lastNetKickMs = now;
+        try { HostLink.cmd("netcheck"); } catch (Throwable ignored) { }
+    }
+
+    private static HostFetchResult getViaHost(Context ctx, String url) throws Exception {
+        if (ctx == null) return new HostFetchResult(false, null);
+        HostLink.init(ctx);
+        byte[] rawBytes = HostReq.run(ctx, "updatefetch", null, url, 25000L);
+        if (rawBytes == null || rawBytes.length == 0) return new HostFetchResult(false, null);
+        String text = new String(rawBytes, "UTF-8");
+        int nl = text.indexOf('\n');
+        String first = (nl >= 0 ? text.substring(0, nl) : text).trim();
+        if (!first.startsWith("http=")) return new HostFetchResult(false, null);
+        int code;
+        try { code = Integer.parseInt(first.substring(5).trim()); }
+        catch (NumberFormatException e) { return new HostFetchResult(false, null); }
+        String body = nl >= 0 ? text.substring(nl + 1) : "";
+        return new HostFetchResult(true, parseResponse(ctx, code, body));
+    }
+
+    private static String get(Context ctx, String url) throws Exception {
+        Exception firstErr;
+        try {
+            return getDirect(ctx, url);
+        } catch (BindGate.BindRequiredException be) {
+            throw be;
+        } catch (ServerErrorException se) {
+            throw se;
+        } catch (Exception e) {
+            firstErr = e;
+        }
+        // #517：长时间锁屏唤醒后容器内可能遇到半开 socket / DNS 负缓存 / slirp 异常，触发宿主网络自愈并优先走宿主 curl 兜底
+        kickHostNetHeal();
+        try {
+            HostFetchResult hr = getViaHost(ctx, url);
+            if (hr.handled) return hr.body;
+        } catch (BindGate.BindRequiredException be) {
+            throw be;
+        } catch (ServerErrorException se) {
+            throw se;
+        } catch (Exception ignored) { }
+        // 老宿主或宿主侧暂未恢复时：短暂退避后再尝试一次容器直连
+        try { Thread.sleep(1800L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+        try {
+            return getDirect(ctx, url);
+        } catch (BindGate.BindRequiredException be) {
+            throw be;
+        } catch (ServerErrorException se) {
+            throw se;
+        } catch (Exception secondErr) {
+            throw secondErr != null ? secondErr : firstErr;
         }
     }
 

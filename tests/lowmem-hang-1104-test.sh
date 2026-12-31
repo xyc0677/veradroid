@@ -49,7 +49,7 @@ for h in pw6 k49; do
     awk '/^watchdog\(\)/,/^}/' $b/lib/watchdog.sh | grep -q 'host_oom_protect' || fail "c: $h watchdog does not call host_oom_protect"
     awk '/^start_helpers\(\)/,/^}/' $b/veradroid.sh | grep -q 'host_oom_protect' || fail "c: $h start_helpers does not call host_oom_protect"
     awk '/^container_start\(\)/,/^}/' $b/lib/container.sh | grep -q 'echo 0 > /proc/self/oom_score_adj' || fail "c: $h container not started at oom 0"
-    grep -q 'kindle|return) hint kindle "KINDLE|回 Kindle"; exit_send ;;' $b/action.sh || fail "d: $h kindle gesture does not use exit_send"
+    grep -q 'kindle|return) boot_exit_ok || return 0; hint kindle "KINDLE|回 Kindle"; exit_send ;;' $b/action.sh || fail "d: $h kindle gesture does not use exit_send"
     grep -q 'exec setsid sh $VD/boot/veradroid.sh --exit' $b/action.sh || fail "d: $h exit_send has no fallback"
     grep -q 'if \[ "$1" = "--exit" \]; then' $b/veradroid.sh || fail "d: $h veradroid.sh has no --exit"
     awk '/^do_exit\(\)/,/^}/' $b/lib/watchdog.sh | grep -q 'touch $W/exit.ack' || fail "d: $h do_exit does not ack"

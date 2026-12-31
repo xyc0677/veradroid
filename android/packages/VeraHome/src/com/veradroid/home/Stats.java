@@ -43,7 +43,9 @@ final class Stats {
     private static final File TOUCH_STAMP_FILE = new File(HostLink.KFB + "lasttouch");
     private static final long IDLE_TOUCH_CUTOFF_MS = 5L * 60_000L; // pause 3rd-party reading timer after 5 min without any touch
     private static final long MAX_SINGLE_TICK_MS = 90_000L;   // fgPoll runs every 30s; gap > 90s means suspend/freeze
-    private static final long FLUSH_MS = 60_000L;             // flush 3rd-party reading to prefs once per minute
+    // 第三方阅读应用的时长攒够 5 分钟才写一次盘（以前每分钟：读书时每分钟重写 usage_stats 和日票两个文件，低内存机器上
+    // 写盘会和翻页抢）。离开应用 / 熄屏 / 休眠 / 回桌面 / 打开统计页都会马上写（flushForeground），进程被杀最多少记 5 分钟
+    private static final long FLUSH_MS = 5L * 60_000L;
     private static final long MIN_FLUSH_MS = 5_000L;          // ignore sub-5s accidental launches
     private static final long MAX_ADD_CALL_MS = 14_400_000L;  // sanity cap per single addReading call (4h)
     private static final long AUTO_SYNC_INTERVAL_MS = 30L * 60_000L;
@@ -105,7 +107,8 @@ final class Stats {
         "net.frju.flym",
         "com.readwise.",
         "com.instapaper.",
-        "com.ideashower.readitlater"
+        "com.ideashower.readitlater",
+        "app.reeden."   // R64 / #463：Reeden（墨水屏版 app.reeden.eink），包名里没有 reader/book，关键词猜不到
     };
     private static final Map<String, String> BUILTIN_LABELS = new HashMap<String, String>();
     static {
@@ -135,6 +138,7 @@ final class Stats {
         BUILTIN_LABELS.put("com.i.miniread.eink", "迷你阅读");
         BUILTIN_LABELS.put("com.neverland.alreaderext", "AlReader");
         BUILTIN_LABELS.put("com.ichi2.anki", "AnkiDroid");
+        BUILTIN_LABELS.put("app.reeden.eink", "Reeden");
     }
 
     private Stats() { }
@@ -148,6 +152,16 @@ final class Stats {
     }
 
     /** True if pkg is a third-party reading / book / study app tracked via HostService foreground events. */
+    /** 只按明确名单（不做关键词猜测，避免 facebook 之类被 "book" 误判）：给读书专注时段用。 */
+    static boolean isListedReadingApp(String pkg) {
+        if (pkg == null || pkg.length() == 0) return false;
+        if (READING_EXACT.contains(pkg)) return true;
+        for (String pfx : READING_PREFIXES) {
+            if (pkg.startsWith(pfx)) return true;
+        }
+        return false;
+    }
+
     static boolean isThirdPartyReadingApp(String pkg) {
         if (pkg == null || pkg.length() == 0) return false;
         if (BUILTIN_PKG.equals(pkg) || pkg.startsWith("com.veradroid.") || pkg.equals("android") || pkg.startsWith("com.android.")) return false;
@@ -188,7 +202,8 @@ final class Stats {
         String flushPkg = null;
         long flushMs = 0;
 
-        String effective = (pkg != null && isThirdPartyReadingApp(pkg)) ? pkg : null;
+        // 微信读书只算阅读页：书架 / 书城 / 登录页上停着不算读书时长（走查：登录页也在计时）
+        String effective = (pkg != null && isThirdPartyReadingApp(pkg) && TapZoneRules.wereadPage(pkg, cls) != 0) ? pkg : null;
 
         synchronized (FG_LOCK) {
             if (fgPkg != null && fgUp > 0 && !sleeping) {
@@ -405,6 +420,17 @@ final class Stats {
     private static String dur(long s) {
         long h = s / 3600, m = (s % 3600) / 60;
         return h > 0 ? h + " 小时" + (m > 0 ? " " + m + " 分" : "") : m + " 分钟";
+    }
+
+    /**
+     * 宿主放了 ctl/sleep（要进屏保或回 Kindle）：Android 马上要被冻结，apply() 的异步写盘来不及做，数据只在内存里，冻着的时候
+     * 进程被结束就丢了（攒 5 分钟写一次以后最多丢 5 分钟；走查 2.0.209 候选：读两分钟直接返回 Kindle，磁盘上是 0 秒）。
+     * 先照常收尾，再用一次空的 commit() 等两份文件真的落盘（它排在前面那次异步写后面，等它写完才返回）。主线程上几十毫秒。
+     */
+    static void flushForegroundSync(Context c) {
+        flushForeground(c);
+        try { p(c).edit().commit(); } catch (Throwable ignored) { }
+        try { Journal.p(c).edit().commit(); } catch (Throwable ignored) { }
     }
 
     // ------------------------------------------------------------------ reading ledger

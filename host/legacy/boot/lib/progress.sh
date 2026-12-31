@@ -17,7 +17,7 @@ vp_label() {
     case "$1" in
         net) echo "检查网络" ;; dl) echo "下载安装包" ;; copy) echo "读取离线包" ;; verify) echo "校验安装包" ;;
         backup) echo "备份书库" ;; disk) echo "建系统盘" ;; unpack) echo "解压安装包" ;; install) echo "安装系统" ;; boot) echo "首次开机" ;;
-        kindle) echo "恢复 Kindle 界面" ;; android) echo "启动 Android" ;; apps) echo "优化应用" ;; *) echo "$1" ;;
+        kindle) vp_pick "恢复 Kindle 界面" "Restarting Kindle" "Kindle を再起動中" ;; android) echo "启动 Android" ;; apps) echo "优化应用" ;; *) echo "$1" ;;
     esac
 }
 vp_caps() {
@@ -44,11 +44,15 @@ VP_FZB=$(vp_font $VPF/STHeitiBold.ttf $VPF/STHeitiMedium.ttf "${VD:-/mnt/base-us
 VP_FZR=$(vp_font $VPF/STHeitiMedium.ttf $VPF/STHeitiBold.ttf "${VD:-/mnt/base-us/veradroid}/fonts/DroidSansFallback.ttf")
 VP_FEN=$(vp_font $VPF/Amazon-Ember-Bold.ttf $VPF/AmazonEmberBold-Bold.ttf $VPF/Amazon-Ember-Medium.ttf)
 [ -n "$VP_FEN" ] || VP_FEN=$VP_FZB
+VP_FTITLE=$(vp_font $VPF/STSongMedium.ttf $VPF/STSong.ttf $VPF/Bookerly-Regular.ttf "$VP_FZB")
 # 找一个能跑的 FBInk：每个候选真的跑一次 -e（KT6 上越狱自带的那个会段错误）。$@ = 额外的候选（放在前面）
 vp_fb_find() {
     for f in "$@" "${VD:-/mnt/base-us/veradroid}/bin/fbink" /mnt/us/libkh/bin/fbink /mnt/us/koreader/fbink /usr/bin/fbink /usr/local/bin/fbink; do
         [ -n "$f" ] && [ -x "$f" ] || continue
-        e=$("$f" -e 2>/dev/null) || continue
+        # 花括号外面再丢一次 stderr：候选段错误时 “Segmentation fault” 是 sh 自己打的，会混进安装日志
+        vf_rc=0; { e=$("$f" -e); } 2>/dev/null || vf_rc=$?
+        [ $vf_rc -lt 128 ] || vp_log "progress: $f crashed (rc $vf_rc), skipped"
+        [ $vf_rc = 0 ] || continue
         w=$(printf '%s' "$e" | tr ';' '\n' | sed -n 's/^viewWidth=//p' | head -1)
         h=$(printf '%s' "$e" | tr ';' '\n' | sed -n 's/^viewHeight=//p' | head -1)
         [ "${w:-0}" -gt 300 ] 2>/dev/null && [ "${h:-0}" -gt 300 ] 2>/dev/null || continue
@@ -58,46 +62,46 @@ vp_fb_find() {
     return 1
 }
 vp_sc() { echo $(( $1 * VP_W / 1272 )); }
-vp_r() { "$VP_FB" -q -b -B "$5" -k "top=$2,left=$1,width=$3,height=$4" >/dev/null 2>&1 || true; }   # x y w h BLACK|WHITE
+# vp_pick 中文 英文 日文：宿主有 vd_lang（VD_LANG，没有就看桌面用的语言）时按语言挑；auto（桌面是中文）或安装器里（没有 vd_lang）= 中文，
+# 安装器的 vp_t 再按 vp_tab 翻（docs/i18n.md 2.6）
+vp_pick() { case "$(vd_lang 2>/dev/null)" in en) printf '%s' "$2" ;; ja) printf '%s' "$3" ;; *) printf '%s' "$1" ;; esac; }
+vp_r() { [ -n "${VP_NODRAW:-}" ] && return 0; "$VP_FB" -q -b -B "$5" -k "top=$2,left=$1,width=$3,height=$4" >/dev/null 2>&1 || true; }   # x y w h BLACK|WHITE
 # x y w h px font fg bg center(0/1) text：先用背景色清掉这块，再写字（可以多行）
 vp_t() {
     vp_r "$1" "$2" "$3" "$4" "$8"
     [ -n "${10:-}" ] && [ -n "$6" ] || return 0
+    [ -n "${VP_NODRAW:-}" ] && return 0
     m=; [ "$9" = 1 ] && m=-m
     "$VP_FB" -q -b $m -C "$7" -B "$8" -O -t "regular=$6,px=$5,top=$2,bottom=$((VP_H - $2 - $4)),left=$1,right=$((VP_W - $1 - $3))" "${10}" >/dev/null 2>&1 || true
 }
 vp_ref() { # x y w h [waveform]：局部刷新（不闪）
+    [ -n "${VP_NODRAW:-}" ] && return 0
     VP_REF=$((VP_REF + 1))
     "$VP_FB" -q -W "${5:-GL16}" -s "top=$2,left=$1,width=$3,height=$4" >/dev/null 2>&1 || true
 }
-# 双线框 + 投影：x y w h（w/h 含投影）
+# 极简细黑线框（对齐现代简约方格桌面风格，无投影、无双线内框）：x y w h
 vp_frame() {
-    sh_=$(vp_sc 9); st_=$(vp_sc 4); [ $st_ -ge 2 ] || st_=2; in_=$(vp_sc 11); is_=$(vp_sc 2); [ $is_ -ge 1 ] || is_=1
-    vp_r $(($1 + sh_)) $(($2 + sh_)) $(($3 - sh_)) $(($4 - sh_)) BLACK
-    vp_r "$1" "$2" $(($3 - sh_)) $(($4 - sh_)) BLACK
-    vp_r $(($1 + st_)) $(($2 + st_)) $(($3 - sh_ - 2 * st_)) $(($4 - sh_ - 2 * st_)) WHITE
-    if [ "${5:-0}" = 1 ]; then
-        vp_r $(($1 + in_)) $(($2 + in_)) $(($3 - sh_ - 2 * in_)) $(($4 - sh_ - 2 * in_)) BLACK
-        vp_r $(($1 + in_ + is_)) $(($2 + in_ + is_)) $(($3 - sh_ - 2 * in_ - 2 * is_)) $(($4 - sh_ - 2 * in_ - 2 * is_)) WHITE
-    fi
+    st_=$(vp_sc 2); [ $st_ -ge 2 ] || st_=2
+    vp_r "$1" "$2" "$3" "$4" BLACK
+    vp_r $(($1 + st_)) $(($2 + st_)) $(($3 - 2 * st_)) $(($4 - 2 * st_)) WHITE
 }
 # 版面（按 1272 宽的 PW6 定，其余按宽度等比；四种屏幕的宽高比都在 0.73–0.75，竖向同样按宽度缩）
 vp_geom() {
-    G_M=$(vp_sc 64); G_BW=$((VP_W - 2 * G_M)); G_SH=$(vp_sc 9); G_ST=$(vp_sc 4); [ $G_ST -ge 2 ] || G_ST=2
-    G_HY=$(vp_sc 100); G_HH=$(vp_sc 240)
-    G_SY=$(vp_sc 380); G_SHH=$(vp_sc 610)
-    G_LY=$(vp_sc 1030); G_RH=$(vp_sc 60)
+    G_M=$(vp_sc 64); G_BW=$((VP_W - 2 * G_M)); G_SH=0; G_ST=$(vp_sc 2); [ $G_ST -ge 2 ] || G_ST=2
+    G_HY=$(vp_sc 100); G_HH=$(vp_sc 220)
+    G_SY=$(vp_sc 360); G_SHH=$(vp_sc 600)
+    G_LY=$(vp_sc 1000); G_RH=$(vp_sc 60)
     G_PAD=$(vp_sc 36)
-    G_BARY=$((G_SY + $(vp_sc 232))); G_BARH=$(vp_sc 62)
+    G_BARY=$((G_SY + $(vp_sc 224))); G_BARH=$(vp_sc 36)
     G_BX=$((G_M + G_PAD)); G_BARW=$((G_BW - G_SH - 2 * G_PAD))
-    G_GAP=$(vp_sc 8); G_CW=$(( (G_BARW - G_GAP * (VP_N - 1)) / VP_N ))
-    G_PCTX=$((G_M + G_BW - G_SH - G_PAD - $(vp_sc 240))); G_PCTY=$((G_SY + $(vp_sc 104))); G_PCTW=$(vp_sc 240); G_PCTH=$(vp_sc 112)
-    G_I1Y=$((G_SY + $(vp_sc 318))); G_I1H=$(vp_sc 58)
-    G_I2Y=$((G_SY + $(vp_sc 388))); G_I2H=$(vp_sc 190)
+    G_GAP=$(vp_sc 6); G_CW=$(( (G_BARW - G_GAP * (VP_N - 1)) / VP_N ))
+    G_PCTX=$((G_M + G_BW - G_SH - G_PAD - $(vp_sc 240))); G_PCTY=$((G_SY + $(vp_sc 96))); G_PCTW=$(vp_sc 240); G_PCTH=$(vp_sc 108)
+    G_I1Y=$((G_SY + $(vp_sc 296))); G_I1H=$(vp_sc 58)
+    G_I2Y=$((G_SY + $(vp_sc 368))); G_I2H=$(vp_sc 196)
     G_IX=$G_BX; G_IW=$G_BARW
 }
 vp_cell() { # i filled(0/1)
-    x=$((G_BX + $1 * (G_CW + G_GAP))); b=$(vp_sc 4); [ $b -ge 2 ] || b=2
+    x=$((G_BX + $1 * (G_CW + G_GAP))); b=$(vp_sc 2); [ $b -ge 1 ] || b=1
     vp_r $x $G_BARY $G_CW $G_BARH BLACK
     [ "$2" = 1 ] || vp_r $((x + b)) $((G_BARY + b)) $((G_CW - 2 * b)) $((G_BARH - 2 * b)) WHITE
 }
@@ -123,33 +127,64 @@ vp_row() {
     fi
 }
 vp_rows() { past=1; [ "$(vp_idx "$VP_CUR")" -gt 0 ] || past=; for s in $VP_STEPS; do if [ "$s" = "$VP_CUR" ]; then vp_row $s cur; past=; elif [ -n "$past" ]; then vp_row $s done; else vp_row $s todo; fi; done; }
-# 步骤框（标题条 + 英文小字 + 步骤名 + 百分比 + 方格 + 两块说明文字）
+# 步骤框（极简细线标题条 + 步骤名 + 百分比 + 纤细方格进度条 + 两块说明文字）
 vp_stepbox() {
     bx=$G_M; by=$G_SY; bw=$G_BW
     vp_r $((bx + G_ST)) $((by + G_ST)) $((bw - G_SH - 2 * G_ST)) $((G_SHH - G_SH - 2 * G_ST)) WHITE
     n=$(vp_nsteps); i=$(vp_idx "$VP_CUR")
     hd="第 $i 步 / 共 $n 步"; [ "$i" = 0 ] && hd="${VP_HEAD:-请稍候}"
-    vp_t $((bx + G_ST)) $((by + G_ST)) $((bw - G_SH - 2 * G_ST)) $(vp_sc 62) $(vp_sc 32) "$VP_FZB" WHITE BLACK 1 "$hd"
-    vp_t $G_BX $((by + $(vp_sc 92))) $(vp_sc 700) $(vp_sc 34) $(vp_sc 24) "$VP_FEN" BLACK WHITE 0 "$(vp_caps "$VP_CUR")"
-    vp_t $G_BX $((by + $(vp_sc 126))) $((G_PCTX - G_BX)) $(vp_sc 90) $(vp_sc 66) "$VP_FZB" BLACK WHITE 0 "$VP_CUR_LABEL"
+    vp_t $G_BX $((by + $(vp_sc 22))) $G_BARW $(vp_sc 44) $(vp_sc 28) "$VP_FZB" BLACK WHITE 0 "$hd"
+    vp_r $G_BX $((by + $(vp_sc 72))) $G_BARW $G_ST BLACK
+    vp_t $G_BX $((by + $(vp_sc 108))) $((G_PCTX - G_BX)) $(vp_sc 90) $(vp_sc 60) "$VP_FTITLE" BLACK WHITE 0 "$VP_CUR_LABEL"
     VP_CELLS=-1; VP_PCT=-1; VP_DL1=; VP_DL2=
 }
 # 整屏画一次（第一次出现 / 步骤变了而画面可能被别人盖掉时）：闪刷一次
+# 整屏画面的缓存（调用方设了 VP_CACHE_DIR 才用；现在只有“正在恢复 Kindle 界面”那一屏）：一整屏要启动几十次 fbink、每次都加载
+# 中文字体，PW3 真机上约 10 秒，而且正赶上 Kindle 的框架在冷启动（单核）。内容固定的一屏第一次画完把帧缓冲原样存下来，以后
+# 一模一样的一屏（文字、步骤、字体、屏幕尺寸 / 位深 / 方向都相同）直接写回去、只刷新一次。只在 8 位灰度、不超过 8 MB 的帧缓冲上用
+# （就是这些慢的老机型）；存不下、读不回、对不上都照旧一笔一笔画。最多留 4 份。
+vp_cache_key() {
+    VP_CKEY=
+    [ -n "${VP_CACHE_DIR:-}" ] || return 1
+    _vc_fb=${VP_FBDEV:-/dev/fb0}; _vc_sys=${VP_FBSYS:-/sys/class/graphics/fb0}
+    [ -e "$_vc_fb" ] || return 1
+    _vc_bpp=; read -r _vc_bpp 2>/dev/null < $_vc_sys/bits_per_pixel
+    [ "$_vc_bpp" = 8 ] || return 1
+    _vc_geo="$(cat $_vc_sys/virtual_size $_vc_sys/rotate $_vc_sys/stride 2>/dev/null | tr '\n' ' ')"
+    VP_CKEY=$( { echo "v1 $_vc_bpp $_vc_geo"; set | grep -E '^(VP_|G_)' | grep -v -E '^(VP_T0|VP_LASTDRAW|VP_LASTST|VP_ST0|VP_REF|VP_TICK|VP_STATUS|VP_KV|VP_CKEY|VP_NODRAW|VP_ON|VP_CACHE_HIT|VP_CACHE_DIR|VP_CELLS|VP_PCT|VP_DL1|VP_DL2|VP_L1|VP_L2)='; } 2>/dev/null | md5sum 2>/dev/null | cut -c1-16)
+    [ -n "$VP_CKEY" ]
+}
+vp_cache_save() {
+    [ -n "${VP_CKEY:-}" ] && mkdir -p "$VP_CACHE_DIR" 2>/dev/null || return 0
+    _vc_f=$VP_CACHE_DIR/$VP_CKEY.fb
+    cat "${VP_FBDEV:-/dev/fb0}" > "$_vc_f.t" 2>/dev/null
+    _vc_n=$(wc -c < "$_vc_f.t" 2>/dev/null)
+    if [ "${_vc_n:-0}" -gt 0 ] 2>/dev/null && [ "$_vc_n" -le 8388608 ] 2>/dev/null; then mv -f "$_vc_f.t" "$_vc_f" 2>/dev/null
+    else rm -f "$_vc_f.t"; return 0; fi
+    for _vc_o in $(ls -t "$VP_CACHE_DIR"/*.fb 2>/dev/null | tail -n +5); do rm -f "$_vc_o"; done
+    vp_log "progress: screen cached ($VP_CKEY, $_vc_n bytes)"
+    return 0
+}
 vp_screen() {
     [ "$VP_MODE" = fb ] || return 0
     vp_geom
+    VP_CACHE_HIT=
+    if vp_cache_key && [ -s "$VP_CACHE_DIR/$VP_CKEY.fb" ]; then
+        # 画过一模一样的一屏：照常走一遍（只更新状态，不调 fbink），再把存下的帧缓冲写回去
+        VP_NODRAW=1; VP_CACHE_HIT=1
+    fi
     vp_r 0 0 "$VP_W" "$VP_H" WHITE
-    vp_frame $G_M $G_HY $G_BW $G_HH 1
-    in_=$(vp_sc 34)
-    vp_t $((G_M + in_)) $((G_HY + $(vp_sc 36))) $((G_BW - 2 * in_ - G_SH)) $(vp_sc 34) $(vp_sc 24) "$VP_FEN" BLACK WHITE 0 "$VP_CAPS"
-    vp_t $((G_M + in_)) $((G_HY + $(vp_sc 72))) $((G_BW - 2 * in_ - G_SH)) $(vp_sc 84) $(vp_sc 60) "$VP_FZB" BLACK WHITE 0 "$VP_TITLE"
-    vp_t $((G_M + in_)) $((G_HY + $(vp_sc 162))) $((G_BW - 2 * in_ - G_SH)) $(vp_sc 44) $(vp_sc 28) "$VP_FZR" BLACK WHITE 0 "$VP_SUB"
+    vp_frame $G_M $G_HY $G_BW $G_HH 0
+    in_=$(vp_sc 36)
+    vp_t $((G_M + in_)) $((G_HY + $(vp_sc 42))) $((G_BW - 2 * in_ - G_SH)) $(vp_sc 84) $(vp_sc 62) "$VP_FTITLE" BLACK WHITE 0 "$VP_TITLE"
+    vp_t $((G_M + in_)) $((G_HY + $(vp_sc 138))) $((G_BW - 2 * in_ - G_SH)) $(vp_sc 46) $(vp_sc 28) "$VP_FZR" BLACK WHITE 0 "$VP_SUB"
     vp_frame $G_M $G_SY $G_BW $G_SHH 0
     vp_stepbox
     if [ -n "$VP_STEPS" ]; then
         n=$(vp_nsteps); lh=$(( $(vp_sc 66) + n * G_RH + $(vp_sc 26) ))
         vp_frame $G_M $G_LY $G_BW $lh 0
-        vp_t $((G_M + G_ST)) $((G_LY + G_ST)) $((G_BW - G_SH - 2 * G_ST)) $(vp_sc 56) $(vp_sc 28) "$VP_FZB" WHITE BLACK 1 "步骤"
+        vp_t $G_BX $((G_LY + $(vp_sc 14))) $G_BARW $(vp_sc 40) $(vp_sc 26) "$VP_FZB" BLACK WHITE 0 "$(vp_pick 步骤 Steps 手順)"
+        vp_r $G_BX $((G_LY + $(vp_sc 58))) $G_BARW $G_ST BLACK
         vp_rows
         fy=$((G_LY + lh + $(vp_sc 22)))
     else
@@ -157,14 +192,34 @@ vp_screen() {
     fi
     [ -n "$VP_FOOT" ] && vp_t $G_M $fy $G_BW $(vp_sc 90) $(vp_sc 26) "$VP_FZR" BLACK WHITE 1 "$VP_FOOT"
     VP_REF=$((VP_REF + 1))
+    if [ -n "$VP_CACHE_HIT" ]; then
+        VP_NODRAW=
+        if ! cat "$VP_CACHE_DIR/$VP_CKEY.fb" > "${VP_FBDEV:-/dev/fb0}" 2>/dev/null; then
+            # 写不回去：这份不要了，照旧一笔一笔画
+            rm -f "$VP_CACHE_DIR/$VP_CKEY.fb"; VP_CACHE_HIT=; _vc_dir=$VP_CACHE_DIR; VP_CACHE_DIR=; vp_screen; VP_CACHE_DIR=$_vc_dir; return 0
+        fi
+        vp_log "progress: screen from cache ($VP_CKEY)"
+    fi
     if ! "$VP_FB" -q -f -s >/dev/null 2>&1; then
         # 刷新被驱动拒绝（Scribe：FBInk 不认识这台机器，MTK 驱动不收它的刷新）：退回 eips
         VP_MODE=eips; vp_log "progress: fbink refresh rejected, eips fallback"; vp_eips_all; return 0
     fi
     VP_ON=1; VP_LASTDRAW=$(vp_now)
+    [ -z "$VP_CACHE_HIT" ] && [ -n "${VP_CKEY:-}" ] && vp_cache_save
+    return 0
 }
 # ---- eips 退路：几行字（每行先补空格盖掉上一次的字） ----
-vp_eips() { command -v eips >/dev/null 2>&1 && { eips 1 "$1" "$(printf '%-46s' "$2")" >/dev/null 2>&1 || true; }; return 0; }
+# 老固件（3.0 / 4.1 内核，kv-5136 / pw3-5162 / pw4-5181 模拟器逐个字符实测）的 eips 没有 ! # $ % ' ; \ ^ ` { } 的字形，碰到就停，
+# 后面的字和补的空格都不画（进度条 “45% [####----]” 只剩 “45”，盖不掉上一行的尾巴）：% 写成 /100，# 写成 >，其余换掉或去掉
+vp_eg() { sed 's/%/\/100/g; s/#/>/g; s/!/./g; s/;/,/g' | tr -d "\$'\\\\^\`{}"; }
+# 新固件（5.15 内核：PW6 / Colorsoft / 入门款 2026，pw6-5202 / pw6-517104 / cs-5192 / kt7 模拟器实测）的 eips 只是转接 eips_v2 的外壳，
+# 转接时不加引号：行尾的空格丢掉、中间连续的空格压成一个，所以“补空格盖掉上一行更长的尾巴”在这些机器上没用
+# （“(last: curl 28)8)”、“VERADROID SETUPoading the installer...”）。有 eips_v2 就直接调它（带引号的整串，空格照画；18x24 的格子和外壳
+# 换算的一样：第 3 行 = -x 18 -y 72），调不成或没有就照旧用 eips。vp_eline 行 文字 [补到多少列，默认 46]
+vp_eline() { if command -v eips_v2 >/dev/null 2>&1 && eips_v2 text -x 18 -y $(($1 * 24)) "$(printf "%-${3:-46}s" "$2")" >/dev/null 2>&1; then :; elif command -v eips >/dev/null 2>&1; then eips 1 "$1" "$(printf "%-${3:-46}s" "$2")" >/dev/null 2>&1 || true; fi; return 0; }
+vp_eips() { # 行首的 - 会被 eips 当成参数（行号印到左上角）：补一个空格
+    ve_=$2; case "$ve_" in -*) ve_=" $ve_" ;; esac
+    vp_eline "$1" "$(printf '%s' "$ve_" | vp_eg)" 46; return 0; }
 vp_ebar() { n=$(( ${1:-0} * 20 / 100 )); b=$(printf '%*s' $n '' | tr ' ' '#'); p=$(printf '%*s' $((20 - n)) '' | tr ' ' '-'); echo "[$b$p] ${1:-0}%"; }
 vp_eips_all() {
     # eips 只有 ASCII 字形（中文字符它画不出来：“paint_char> character not available”），这里全用英文
@@ -176,8 +231,10 @@ vp_eips_all() {
     if [ -n "${VP_EN2:-}" ]; then vp_eips 7 "$VP_EN2"; else vp_eips 7 "$(vp_ascii "$VP_L2" | head -c 46)"; fi
     VP_LASTDRAW=$(vp_now)
 }
-vp_ascii() { printf '%s' "$1" | head -1 | sed 's/剩余/left/g; s/已用/elapsed/g; s/·/|/g; s/速度/speed/g; s/正常/ok/g; s/很慢/slow/g; s/一般要/usually/g; s/左右//g' | tr -cd ' -~' | sed 's/  */ /g'; }
+# 全角标点先换成半角：否则去掉中文后两段英文粘在一起（“0 KB/sslow”）
+vp_ascii() { printf '%s' "$1" | head -1 | sed 's/剩余/left/g; s/已用/elapsed/g; s/·/|/g; s/速度/speed/g; s/正常/ok/g; s/很慢/slow/g; s/一般要/usually/g; s/左右//g; s/，/, /g; s/、/, /g; s/：/: /g; s/（/ (/g; s/）/)/g' | tr -cd ' -~' | sed 's/  */ /g; s/^[ :,|]*//; s/[ :,|]*$//'; }
 vp_en_err() {
+    [ -z "${VP_ERR_EN:-}" ] || { echo "$VP_ERR_EN"; return 0; }      # 出错的地方说得更具体（还差多少空间）
     case "$1" in 11|12|13) [ -n "${NC_EN:-}" ] && { echo "$NC_EN"; return 0; } ;; esac   # vp_netcheck 说得更具体
     case "$1" in
         11) echo "No Wi-Fi. Connect in Kindle settings, then tap install again." ;;
@@ -232,7 +289,7 @@ vp_status() { # 写状态文件（KEY=value…）；VP_KV 里是这一步固定�
 # vp_step id [第一行说明]：进入新的一步。整屏画面在：只重画步骤框和列表里变了的两行
 vp_step() {
     type vlog >/dev/null 2>&1 && vlog "step $1: up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null) memavail=$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo 2>/dev/null)MB boot=$(cut -c1-8 /proc/sys/kernel/random/boot_id 2>/dev/null)"
-    prev=$VP_CUR; VP_CUR=$1; VP_CUR_LABEL=$(vp_label "$1"); VP_ST0=$(vp_now); VP_L1=${2:-}; VP_L2=${3:-}; VP_PCT=-1
+    prev=$VP_CUR; VP_CUR=$1; VP_CUR_LABEL=$(vp_label "$1"); VP_ST0=$(vp_now); VP_L1=${2:-}; VP_L2=${3:-}; VP_PCT=-1; VP_CELLS=-1
     vp_status "state=$(vp_state "$1")" "step=$1" "label=$VP_CUR_LABEL" "index=$(vp_idx "$1")" "steps=$(echo $VP_STEPS | tr ' ' ',')"
     [ -n "$VP_ON" ] || return 0
     case "$VP_MODE" in
@@ -295,7 +352,7 @@ vp_watch() {
     wp=$1; wf=$2; wt=${3:-0}; wl2=${4:-}; wo=${5:-}; rp=; rfd=; tries=0
     while kill -0 "$wp" 2>/dev/null; do
         pos=
-        if [ -n "$wo" ]; then pos=$( { wc -c < "$wf"; } 2>/dev/null | tr -d " ")
+        if [ -n "$wo" ]; then pos=$(stat -Lc %s "$wf" 2>/dev/null || wc -c < "$wf" 2>/dev/null | tr -d " ")
         else
             [ -n "$rp" ] && [ ! -e /proc/$rp/fdinfo/$rfd ] && rp=     # 读文件的进程换了（tar 的 gzip 子进程之类）：重新找
             if [ -z "$rp" ] && [ $tries -lt 60 ]; then
@@ -328,7 +385,7 @@ vp_ticker_start() {
       while [ -d /proc/$$ ]; do
           e=$(( $(vp_now) - VP_ST0 )); p=$((e * 100 / exp)); [ $p -gt 95 ] && p=95
           l2=$2; [ -n "${3:-}" ] && [ $e -gt $((exp * 2)) ] && l2=$3
-          vp_progress $p "已用 $(vp_mmss $e) · 一般要 $(vp_mmss $exp) 左右" "$l2"
+          vp_progress $p "$(vp_pick "已用 $(vp_mmss $e) · 一般要 $(vp_mmss $exp) 左右" "$(vp_mmss $e) elapsed · usually about $(vp_mmss $exp)" "経過 $(vp_mmss $e) · 通常は約 $(vp_mmss $exp)")" "$l2"
           sleep 5
       done ) </dev/null >/dev/null 2>&1 &
     VP_TICK=$!
@@ -441,7 +498,7 @@ vp_netdiag() { # 输出文件 [服务器根地址]
     sp=0
     [ -n "$u" ] && sp=$(curl_do -s -o /dev/null --connect-timeout 10 --max-time 6 -w '%{speed_download}' "$u" 2>/dev/null | cut -d. -f1)
     case "$sp" in ''|*[!0-9]*) sp=0 ;; esac
-    min=$(( 141557760 / (sp + 1) / 60 ))
+    min=$(( ${VD_PKG_BYTES:-170000000} / (sp + 1) / 60 ))   # 整包现在约 162 MB（以前写死 135 MB）
     if [ -z "$u" ]; then v=noserver; c="服务器连得上，但查不到安装包"; l="□ 查不到安装包信息"
     elif [ "$sp" -ge 204800 ]; then v=ok; c="网络正常"; l="■ 速度 $(vp_rate $sp)（整包约 $((min + 1)) 分钟）"
     elif [ "$sp" -ge 51200 ]; then v=slow; c="网络慢"; l="□ 速度 $(vp_rate $sp)（整包约 $((min + 1)) 分钟）"

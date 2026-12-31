@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.veradroid.home"
-    android:versionCode="327"
-    android:versionName="2.0.98">
+    android:versionCode="398"
+    android:versionName="2.0.161">
     <uses-sdk android:minSdkVersion="25" android:targetSdkVersion="25" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.MANAGE_ACTIVITY_STACKS" />
@@ -56,13 +56,25 @@
             android:stateNotNeeded="true"
             android:excludeFromRecents="true"
             android:screenOrientation="nosensor"
-            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale">
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale|locale|layoutDirection">
+            <!-- locale|layoutDirection（12-23）：换界面语言会改系统语言；桌面不声明自己处理的话，系统把它整页重建，重建期间盖一张
+                 “冻结画面”的截图，这套软件渲染下那张截图是全黑的——选完语言后先黑 2.8–4.3 秒。桌面随后本来就整个重启。 -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+        <!-- 换界面语言时的“正在切换语言…”页：单独进程，桌面主进程重启期间一直显示（走查 12-23：以前全黑约 10 秒） -->
+        <activity
+            android:name=".LangSwitchActivity"
+            android:process=":lang"
+            android:directBootAware="true"
+            android:taskAffinity="com.veradroid.home.lang"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:screenOrientation="nosensor"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale|locale|layoutDirection" />
         <!-- 盖在当前应用上面的设置（下拉面板 / 宿主的“设置”）：自己的任务，返回 / ✕ 回到原来的应用 -->
         <activity
             android:name=".SettingsActivity"
@@ -88,6 +100,49 @@
             android:windowSoftInputMode="adjustResize"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale" />
         <activity
+            android:name=".ImportActivity"
+            android:theme="@android:style/Theme.Holo.Light.NoActionBar"
+            android:excludeFromRecents="true"
+            android:screenOrientation="nosensor"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale" />
+        <activity
+            android:name=".RemoteBrowserActivity"
+            android:theme="@android:style/Theme.Holo.Light.NoActionBar"
+            android:excludeFromRecents="true"
+            android:screenOrientation="nosensor"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale" />
+        <activity
+            android:name=".CalibreLinkActivity"
+            android:theme="@android:style/Theme.Holo.Light.NoActionBar"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:screenOrientation="nosensor"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale" />
+        <activity
+            android:name=".RssActivity"
+            android:theme="@android:style/Theme.Holo.Light.NoActionBar"
+            android:excludeFromRecents="true"
+            android:screenOrientation="nosensor"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale" />
+        <activity
+            android:name=".DlQueueActivity"
+            android:theme="@android:style/Theme.Holo.Light.NoActionBar"
+            android:excludeFromRecents="true"
+            android:screenOrientation="nosensor"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale" />
+        <activity
+            android:name=".AlistGuideActivity"
+            android:theme="@android:style/Theme.Holo.Light.NoActionBar"
+            android:excludeFromRecents="true"
+            android:screenOrientation="nosensor"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale" />
+        <activity
             android:name=".InboxActivity"
             android:theme="@android:style/Theme.Holo.Light.NoActionBar"
             android:excludeFromRecents="true"
@@ -101,6 +156,12 @@
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale" />
         <activity
             android:name=".JournalActivity"
+            android:theme="@android:style/Theme.Holo.Light.NoActionBar"
+            android:excludeFromRecents="true"
+            android:screenOrientation="nosensor"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale" />
+        <activity
+            android:name=".ReadStatsActivity"
             android:theme="@android:style/Theme.Holo.Light.NoActionBar"
             android:excludeFromRecents="true"
             android:screenOrientation="nosensor"
@@ -216,6 +277,30 @@
             android:taskAffinity="com.veradroid.home.kids"
             android:screenOrientation="nosensor"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale" />
+        <!-- 读书专注时段（R27）：提示页 + 设置页；自己一个任务，盖在被拦的应用上面 -->
+        <activity
+            android:name=".ReadFocusActivity"
+            android:theme="@android:style/Theme.Holo.Light.NoActionBar"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.veradroid.home.focus"
+            android:screenOrientation="nosensor"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale" />
+        <!-- KOReader 进度同步（R32）设置页 -->
+        <activity
+            android:name=".KoSyncActivity"
+            android:theme="@android:style/Theme.Holo.Light.NoActionBar"
+            android:excludeFromRecents="true"
+            android:screenOrientation="nosensor"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale" />
+        <activity
+            android:name=".NotesActivity"
+            android:theme="@android:style/Theme.Holo.Light.NoActionBar"
+            android:excludeFromRecents="true"
+            android:screenOrientation="nosensor"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale" />
         <activity
             android:name=".VocabActivity"
             android:theme="@android:style/Theme.Holo.Light.NoActionBar"
@@ -241,12 +326,30 @@
             android:excludeFromRecents="true"
             android:screenOrientation="nosensor"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale" />
+        <!-- 单独一个任务（#732）：回桌面时书还开着，再点“继续阅读”直接回到原来那页；切换应用里也有它。
+             以前和桌面同一个任务，按主页键时系统会把它销毁，每次都要重新加载 -->
         <activity
             android:name=".ReaderActivity"
+            android:label="本地阅读器"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
-            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.veradroid.home.reader"
+            android:autoRemoveFromRecents="true"
             android:screenOrientation="nosensor"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale" />
+        <!-- 在任何应用里划词查词：系统选择菜单里的“查词”（ACTION_PROCESS_TEXT） -->
+        <activity
+            android:name=".ProcessTextActivity"
+            android:label="查词"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
         <activity
             android:name=".ReceiptActivity"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
@@ -304,9 +407,13 @@
             android:screenOrientation="nosensor"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale" />
         <service android:name=".HostService" android:exported="false" />
+        <service android:name=".RssJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".StatusBarService" android:exported="false" />
         <service android:name=".MiniStatusService" android:exported="false" />
         <service android:name=".NavBarService" android:exported="false" />
+        <service android:name=".NavBallService" android:exported="false" />
+        <!-- 横屏时别让“只竖屏”的应用把画面转回去（#310 / #542）：屏幕外的 1 像素窗口要求 NOSENSOR -->
+        <service android:name=".RotLockService" android:exported="false" />
         <service
             android:name=".NotifService"
             android:label="VeraDroid"

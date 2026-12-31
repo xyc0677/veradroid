@@ -42,18 +42,34 @@ async function renameOver(from, to) {
   }
 }
 
+function rootPrefix(rootAbs, pathMod = path) {
+  return rootAbs.endsWith(pathMod.sep) ? rootAbs : rootAbs + pathMod.sep;
+}
+
 class FsDevice {
-  constructor(root) { this.kind = 'usb'; this.root = root; }
+  constructor(root, pathMod) { this.kind = 'usb'; this.root = root; this._path = pathMod || path; }
   p(rel) {
-    const full = path.resolve(this.root, ...String(rel || '').split('/').filter(Boolean));
-    if (full !== path.resolve(this.root) && !full.startsWith(path.resolve(this.root) + path.sep)) throw new Error('路径不对');
+    const P = this._path;
+    const rootAbs = P.resolve(this.root);
+    const prefix = rootPrefix(rootAbs, P);
+    const parts = String(rel || '').split(/[\\/]/).filter(Boolean);
+    if (parts.some((x) => x === '..')) throw new Error('路径不对');
+    const full = P.resolve(rootAbs, ...parts);
+    if (full !== rootAbs && !full.startsWith(prefix)) throw new Error('路径不对');
     return full;
   }
   /** 删掉这条路径上每一级的 ._ 文件（mkdir -p 新建的文件夹也会带） */
   cleanAD(file) {
     if (process.platform !== 'darwin') return;
-    const rootAbs = path.resolve(this.root);
-    for (let f = file; f.startsWith(rootAbs + path.sep); f = path.dirname(f)) dropAppleDouble(f);
+    const P = this._path;
+    const rootAbs = P.resolve(this.root);
+    const prefix = rootPrefix(rootAbs, P);
+    for (let f = file; f !== rootAbs && f.startsWith(prefix); ) {
+      dropAppleDouble(f);
+      const next = P.dirname(f);
+      if (next === f) break;
+      f = next;
+    }
   }
   async list(dir) {
     const d = this.p(dir);
@@ -315,4 +331,4 @@ class WinMtpDevice {
   }
 }
 
-module.exports = { renameOver, FsDevice, MacMtpDevice, WinMtpDevice, runVdmtp, runPs, abortPs, vdmtpPath, ps1Path, tmpFile, cleanTmp, safeName };
+module.exports = { renameOver, rootPrefix, FsDevice, MacMtpDevice, WinMtpDevice, runVdmtp, runPs, abortPs, vdmtpPath, ps1Path, tmpFile, cleanTmp, safeName };

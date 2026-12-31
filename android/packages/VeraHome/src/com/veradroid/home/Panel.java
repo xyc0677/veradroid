@@ -50,20 +50,48 @@ final class Panel {
         if (openedOver != null && !act.equals(openedOver) && isOpen()) { android.util.Log.i("VeraHome", "panel: foreground " + act + " (opened over " + openedOver + ") - closing"); close(); }
     }
 
+    /** #511：开机空闲期预构建面板对象树（不 addView，不占窗口/焦点），消除首次下拉冷建卡顿。 */
+    static void prewarm(Context c) {
+        if (c == null || LockScreen.showing() || isOpen()) return;
+        if (Blocks.on(c)) { BlocksPanel.prewarm(c); return; }
+        Context app = c.getApplicationContext();
+        String sig = conf(app);
+        if (instance == null) {
+            instance = new Panel(new android.view.ContextThemeWrapper(app, android.R.style.Theme_Holo_Light_NoActionBar), sig);
+        }
+    }
+
     static void open(Context c) {
         if (LockScreen.showing()) return;
-        // 当场查一次前台：HostService.fgAct 要等它下一次前台检查才更新（刚从统计页、设置页回到桌面时还是旧页面），
-        // 拿旧值当“打开时在前台的页面”，下一次检查一看前台“变了”就把刚打开的面板收起（Voyage 模拟器：打开 2.5 秒自己收起）
-        String top = HostService.topActivity(c);
-        openedOver = top != null && !top.endsWith("/com.veradroid.home.PanelActivity") ? top : HostService.fgAct;
-        if (Blocks.on(c)) { if (instance != null && instance.showing) instance.finish(); BlocksPanel.open(c); return; }
+        // #511：优先用 HostService.fgAct 避免在面板呈现前同步阻塞一次 AMS getRunningTasks(1) IPC；
+        // 窗口可见后立刻异步校准 openedOver，兼顾“打开后 2.5 秒不误收起”与首帧零阻塞。
+        final Context app = c.getApplicationContext();
+        String curFg = HostService.fgAct;
+        if (curFg != null && !curFg.endsWith("/com.veradroid.home.PanelActivity")) {
+            openedOver = curFg;
+        } else {
+            String top = HostService.topActivity(c);
+            openedOver = top != null && !top.endsWith("/com.veradroid.home.PanelActivity") ? top : curFg;
+        }
+        if (Blocks.on(c)) {
+            if (instance != null && instance.showing) instance.finish();
+            BlocksPanel.open(c);
+            BlocksPanel.syncOpenedOverAsync(app);
+            return;
+        }
         BlocksPanel.close();
-        Context app = c.getApplicationContext();
         String sig = conf(app);
         // 设置或显示配置变化（快捷按钮 / 面板名称 / 蓝牙能力 / 密度 / 字号 / 屏幕尺寸）：常驻的那份是按旧配置搭的，丢掉重搭
         if (instance != null && !sig.equals(instance.builtConf)) { instance.destroy(); instance = null; }
         if (instance == null) instance = new Panel(new android.view.ContextThemeWrapper(app, android.R.style.Theme_Holo_Light_NoActionBar), sig);
         instance.open();
+        instance.handler.post(new Runnable() {
+            @Override public void run() {
+                if (!isOpen()) return;
+                String top = HostService.topActivity(app);
+                if (top != null && !top.endsWith("/com.veradroid.home.PanelActivity")) openedOver = top;
+            }
+        });
     }
 
     private static String conf(Context app) {
@@ -107,23 +135,23 @@ final class Panel {
 
     private final Handler handler = new Handler();
     private LinearLayout root, notes;
-    private TextView clock, info, title, contrastValue, xferLine, cleanLabel, offLabel;
+    private TextView clock, info, mem, title, contrastValue, xferLine, cleanLabel, offLabel;
     private View backBtn, bellBtn, clearNotesBtn;
     private LevelBar light, warm;
     private View lightRow, warmRow, sleepRow;
     private Check autoLight;
-    private final LinearLayout[] pages = new LinearLayout[4];
-    private final View[] pageContainers = new View[4];
-    private final ScrollView[] pageScrolls = new ScrollView[4];
-    private static final int P_MAIN = 0, P_DISPLAY = 1, P_MORE = 2, P_NOTES = 3;
-    private static final String[] PAGE_TITLE = { "", "显示", "更多", "通知" };
+    private final LinearLayout[] pages = new LinearLayout[5];
+    private final View[] pageContainers = new View[5];
+    private final ScrollView[] pageScrolls = new ScrollView[5];
+    private static final int P_MAIN = 0, P_DISPLAY = 1, P_MORE = 2, P_NOTES = 3, P_XFER = 4;
+    private static final String[] PAGE_TITLE = { "", "显示", "更多", "通知", "手机管理" };
     private int current = P_MAIN;
-    private final boolean[] built = new boolean[4];
+    private final boolean[] built = new boolean[5];
 
-    // 第一屏的圆形开关（设置里可以自己挑 3 到 6 个、排顺序，键 quick）：id -> 开关
+    // 第一屏的圆形开关（设置里可以自己挑 3 到 12 个、排顺序，键 quick；超过一排的放第二排，#733）：id -> 开关
     private final java.util.Map<String, Round> quick = new java.util.LinkedHashMap<String, Round>();
-    static final String[] QUICK_ID = { "wifi", "bt", "invert", "clear", "settings", "clean", "xfer", "shot", "kindle", "anim", "switch", "restart", "stop", "lightf", "home", "rotate", "tlock" };
-    static final String[] QUICK_NAME = { "Wi-Fi", "蓝牙", "反色", "清残影", "全部设置", "清后台", "手机管理", "截图", "回 Kindle", "翻页动画", "切换应用", "重启安卓", "关闭安卓", "浅色过滤", "回桌面", "旋转", "触摸锁" };
+    static final String[] QUICK_ID = { "wifi", "bt", "invert", "clear", "settings", "clean", "xfer", "shot", "kindle", "anim", "switch", "restart", "stop", "lightf", "home", "rotate", "tlock", "sleep", "lightoff" };
+    static final String[] QUICK_NAME = { "Wi-Fi", "蓝牙", "反色", "清残影", "全部设置", "清后台", "手机管理", "截图", "回 Kindle", "翻页动画", "切换应用", "重启安卓", "关闭安卓", "浅色过滤", "回桌面", "旋转", "触摸锁", "息屏", "前光开关" };
     /** 浅色过滤（宿主 KFB_LIGHTF）：比阈值浅的颜色变纯白（epd.c build_lut）；深色加深（KFB_DARKEN）：其余部分再压深一档 */
     static final String[] LIGHTF_L = { "关", "弱", "中", "强" };
     static final String[] LIGHTF_V = { "0", "1", "2", "3" };
@@ -132,7 +160,28 @@ final class Panel {
     static final String DARKEN_DESC = "没有被滤成白的部分再压深一档：浅灰的字变黑，更清楚；图片会偏暗。";
     static int lightfLast = 2;       // 快捷开关重新打开时用的档位（上次用过的，默认“中”）
     /** 默认这一排和 Kindle 的一样是五个：联网、蓝牙、深色、（同步换成）清残影、全部设置。没有蓝牙的机型不显示蓝牙。 */
-    static final String QUICK_DEFAULT = "wifi,bt,invert,clear,settings,clean";   // 两种面板都最多 6 个
+    static final String QUICK_DEFAULT = "wifi,bt,invert,clear,settings,clean";
+    /** #733：两种面板都最多 12 个。6 个以内一排；再多分成两排，两排个数一样或上面多一个，按钮不会挤得比 6 个一排更窄。 */
+    static final int QUICK_MAX = 12, QUICK_ROW = 6;
+    static int quickPerRow(int n) { return n <= QUICK_ROW ? n : (n + 1) / 2; }
+
+    /** 把按钮按排数放进 box（竖着的）；第二排不满时补空位，上下两排对齐。 */
+    static void quickRows(Context c, LinearLayout box, java.util.Collection<? extends View> items, int rowGap) {
+        int per = quickPerRow(items.size()), i = 0;
+        LinearLayout row = null;
+        for (View v : items) {
+            if (i % per == 0) {
+                row = new LinearLayout(c);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (i > 0) lp.topMargin = rowGap;
+                box.addView(row, lp);
+            }
+            row.addView(v, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            i++;
+        }
+        for (; per > 0 && i % per != 0; i++) row.addView(new View(c), new LinearLayout.LayoutParams(0, 1, 1));
+    }
 
     private String panelName = "", builtConf = "";
     private boolean btOk;            // 宿主说这台机器有 Kindle 的蓝牙栈（status 里 btsupported=1）
@@ -151,6 +200,7 @@ final class Panel {
     private final Runnable guardRecheck = new Runnable() { @Override public void run() { if (showing) readStatus(); } };
     private final Runnable statusReq = new Runnable() { @Override public void run() { if (showing) HostLink.cmd("status"); } };
     private final Runnable statusReqLate = new Runnable() { @Override public void run() { if (showing) HostLink.cmd("status"); } };
+    private final Runnable statusOpenReq = new Runnable() { @Override public void run() { if (showing) HostLink.cmd("status"); } };
     private final CtlWatch.Listener statusWatch = new CtlWatch.Listener() {
         @Override public void onCtl(String name) {
             if ("status".equals(name)) {
@@ -217,6 +267,11 @@ final class Panel {
             @Override public void onClick(View v) { finish(); }
         }));
         root.addView(top);
+        // #449：下拉面板里看得到还剩多少内存（MemAvailable，容器里的 /proc/meminfo 就是 Kindle 整机的）；打开面板、清完后台时更新
+        mem = Ui.text(ctx, "", 14, false);
+        mem.setPadding(dp(18), 0, dp(18), dp(2));
+        mem.setSingleLine(true);
+        root.addView(mem);
 
         LinearLayout content = new LinearLayout(ctx);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -254,7 +309,9 @@ final class Panel {
         android.util.DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
         boolean compact = dm.heightPixels < dm.widthPixels || dm.heightPixels < dp(640);
         float ratio = compact ? 0.80f : 0.56f;
+        if (!compact && quick.size() > QUICK_ROW) ratio = 0.67f;   // #733：快捷按钮两排时加高一排，“更多”那行不会被挤到下面看不见
         int panelH = Math.min((int) (dm.heightPixels * ratio), Math.max(dp(240), dm.heightPixels - dp(64)));
+        panelH = Math.max(panelH, Math.min(contentHeight(dm.widthPixels), dm.heightPixels));   // #739：第一屏放不下就加高，最多铺满，不用再往上划才看到“更多”
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, panelH,
             WindowManager.LayoutParams.TYPE_SYSTEM_ALERT,      // 比状态栏那条（TYPE_PHONE）高一层，盖在它上面，不用先把它撤掉
@@ -266,44 +323,62 @@ final class Panel {
         return lp;
     }
 
+    /** 第一屏全部露出来要多高（顶栏 + 内容 + 底边）；正显示着别的页时不量，返回 0。 */
+    private int contentHeight(int width) {
+        if (current != P_MAIN) return 0;
+        try {
+            root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+            return root.getMeasuredHeight();
+        } catch (Throwable t) { return 0; }
+    }
+
     // 面板打开 / 收起时的一次性显示提示（epd.c HINT）：这段时间里变化超过屏幕 PANEL_HINT_PCT % 的帧用 REAGL，不用 DU
     static final int PANEL_HINT_MS = 1200, PANEL_HINT_PCT = 20;
 
     private void open() {
         if (showing) return;
         showing = true;
+        TapZones.cover("panel", true);   // 点屏翻页区：面板两侧的按钮不能变成翻页键
         HostLink.epdHint(PANEL_HINT_MS, PANEL_HINT_PCT);
         // #200：面板打开时让开全局状态栏（面板顶上自己有时间和电量）；以前状态栏盖在面板的时钟那一行上
         StatusBarService.suppress(StatusBarService.PANEL_OWNER_TOKEN, true); StatusBarService.refresh(ctx);
         if (attached) Perf.measure(root, "panel (reused)");
         if (pageScrolls[current] != null) pageScrolls[current].scrollTo(0, 0);
         paintClock();
+        paintMem();
         readStatus();
         if (!attached) {
             Perf.measure(root, "panel");
             try { wm.addView(frame, params()); attached = true; }
-            catch (Throwable t) { android.util.Log.w("VeraHome", "panel: " + t); showing = false; return; }
+            catch (Throwable t) { android.util.Log.w("VeraHome", "panel: " + t); showing = false; TapZones.cover("panel", false); return; }
         } else {
+            // 上次打开以后多了暖光条之类：趁还没显示换成新的高度
+            WindowManager.LayoutParams lp = params(), cur = (WindowManager.LayoutParams) frame.getLayoutParams();
+            if (cur != null && lp.height != cur.height) try { wm.updateViewLayout(frame, lp); } catch (Throwable ignored) { }
             frame.setVisibility(View.VISIBLE);
         }
         CtlWatch.add(statusWatch);
-        HostLink.cmd("status");   // 只是请宿主把状态文件写新（电量、亮度），不改任何设置
+        // #511：延后 250ms 再请求宿主刷新 status，避免首帧软件渲染黄金窗口内宿主 status_write fork LIPC 抢 CPU
+        handler.removeCallbacks(statusOpenReq);
+        handler.postDelayed(statusOpenReq, 250L);
         handler.removeCallbacks(recheck);
-        handler.postDelayed(recheck, 700);
+        handler.postDelayed(recheck, 950L);
         // 宿主写状态文件要读十来个 lipc 属性，慢的机器上（KT6 模拟器）超过 700 ms：再看一次，不然亮度条要到下次打开才出来
-        handler.postDelayed(recheck, 2500);
+        handler.postDelayed(recheck, 2600L);
     }
 
     /** 收起：窗口留着，只是不可见；趁这时换回第一屏，下次出来第一帧就是对的。 */
     private void finish() {
         if (!showing) return;
         showing = false;
+        TapZones.cover("panel", false);
         CtlWatch.remove(statusWatch);
         handler.removeCallbacks(recheck);
         handler.removeCallbacks(liveSync);
         handler.removeCallbacks(guardRecheck);
         handler.removeCallbacks(statusReq);
         handler.removeCallbacks(statusReqLate);
+        handler.removeCallbacks(statusOpenReq);
         HostLink.epdHint(PANEL_HINT_MS, PANEL_HINT_PCT);
         frame.setVisibility(View.GONE);
         if (current != P_MAIN) show(P_MAIN);
@@ -315,6 +390,7 @@ final class Panel {
         CtlWatch.remove(statusWatch);
         handler.removeCallbacksAndMessages(null);
         showing = false;
+        TapZones.cover("panel", false);
         if (attached) { try { wm.removeViewImmediate(frame); } catch (Throwable ignored) { } attached = false; }
     }
 
@@ -352,13 +428,14 @@ final class Panel {
             TextView t = Ui.text(ctx, caption, 13, false);
             t.setGravity(Gravity.CENTER);
             t.setSingleLine(true);
+            t.setEllipsize(android.text.TextUtils.TruncateAt.END);
             t.setPadding(0, dp(4), 0, 0);
             addView(t);
             label = t;
             paint();
             setClickable(true);
             setOnClickListener(l);
-            Ui.fast(this);
+            Ui.fast(this, true);
         }
 
         private void paint() {
@@ -439,28 +516,41 @@ final class Panel {
                 long now = android.os.SystemClock.uptimeMillis();
                 if ("light".equals(cmd)) lastLightSetAt = now; else if ("warmth".equals(cmd)) lastWarmSetAt = now;
                 HostLink.cmd(cmd + " " + v);
+                paintToggles();   // “前光开关”跟着亮度条变
             }
         });
-        // 两端的小 / 大图标就是 − / +：点一下走一格
-        r.addView(Icons.bar(ctx, lo, 26, new View.OnClickListener() {
+        // 两端的小 / 大图标就是 − / +：点一下走一格（扩大点按区并阻止外层 ScrollView 误拦截）
+        View loBtn = Icons.bar(ctx, lo, 26, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 bar.setValue(bar.getValue() - 1);
                 long now = android.os.SystemClock.uptimeMillis();
                 if ("light".equals(cmd)) lastLightSetAt = now; else if ("warmth".equals(cmd)) lastWarmSetAt = now;
                 HostLink.cmd(cmd + " " + bar.getValue());
+                paintToggles();
             }
-        }));
+        });
+        loBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
+        loBtn.setMinimumWidth(dp(52));
+        loBtn.setMinimumHeight(dp(48));
+        Ui.fast(loBtn, true);
+        r.addView(loBtn);
         LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, dp(34), 1);
-        bp.leftMargin = dp(4); bp.rightMargin = dp(4);
+        bp.leftMargin = dp(2); bp.rightMargin = dp(2);
         r.addView(bar, bp);
-        r.addView(Icons.bar(ctx, hi, 30, new View.OnClickListener() {
+        View hiBtn = Icons.bar(ctx, hi, 30, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 bar.setValue(bar.getValue() + 1);
                 long now = android.os.SystemClock.uptimeMillis();
                 if ("light".equals(cmd)) lastLightSetAt = now; else if ("warmth".equals(cmd)) lastWarmSetAt = now;
                 HostLink.cmd(cmd + " " + bar.getValue());
+                paintToggles();
             }
-        }));
+        });
+        hiBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
+        hiBtn.setMinimumWidth(dp(52));
+        hiBtn.setMinimumHeight(dp(48));
+        Ui.fast(hiBtn, true);
+        r.addView(hiBtn);
         parent.addView(r);
         return bar;
     }
@@ -494,7 +584,7 @@ final class Panel {
         c.addView(t);
         c.setClickable(true);
         c.setOnClickListener(l);
-        Ui.fast(c);
+        Ui.fast(c, true);
         return c;
     }
 
@@ -522,6 +612,7 @@ final class Panel {
         case P_MAIN: buildMain(pages[i]); break;
         case P_DISPLAY: buildDisplay(pages[i]); break;
         case P_MORE: buildMore(pages[i]); break;
+        case P_XFER: buildXfer(pages[i]); break;
         default: buildNotes(pages[i]); break;
         }
     }
@@ -561,7 +652,7 @@ final class Panel {
         }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         go.addView(navSep());
         go.addView(navItem(Icons.Kind.BOOK, "回到 Kindle", new View.OnClickListener() {
-            @Override public void onClick(View v) { HostLink.cmd("exit"); finish(); }
+            @Override public void onClick(View v) { confirmExitKindle(ctx, new Runnable() { @Override public void run() { finish(); } }); }
         }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         glp.topMargin = dp(8);
@@ -574,15 +665,16 @@ final class Panel {
             panelName = sp.getString("panelname", "");
         } catch (Throwable ignored) { }
         LinearLayout r = new LinearLayout(ctx);
-        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setOrientation(LinearLayout.VERTICAL);
         r.setPadding(0, dp(10), 0, dp(8));
         int n = 0;
         for (String raw : conf.split(",")) {
             final String id = raw.trim();
             int k = -1;
             for (int i = 0; i < QUICK_ID.length; i++) if (QUICK_ID[i].equals(id)) k = i;
-            if (k < 0 || quick.containsKey(id) || n >= 6) continue;
+            if (k < 0 || quick.containsKey(id) || n >= QUICK_MAX) continue;
             if ("bt".equals(id) && !btOk) continue;   // 这台机器没有蓝牙（或宿主太旧，不能在这里配对）
+            if (LightOff.ID.equals(id) && !LightOff.supported()) continue;   // #577：没有前光的机型不放“前光开关”
             Round t = new Round(quickIcon(id), QUICK_NAME[k], new View.OnClickListener() {
                 @Override public void onClick(View v) { quickAction(id); }
             });
@@ -605,11 +697,10 @@ final class Panel {
                 }
             });
             quick.put(id, t);
-            r.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             n++;
         }
+        quickRows(ctx, r, quick.values(), dp(8));
         if (n > 0) p.addView(r);
-
         light = slider(p, Icons.Kind.SUN_S, Icons.Kind.SUN_L, "light");
         lightRow = (View) light.getParent();
         // 自动亮度：有光线传感器的机型（宿主状态里 haslightauto=1）才显示，挂在亮度条那一行的最右边
@@ -637,11 +728,17 @@ final class Panel {
         LinearLayout.LayoutParams navTop = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1);
         navTop.topMargin = dp(12);
         p.addView(Ui.rule(ctx, 1, Color.BLACK), navTop);
+        View xn = nav("手机管理", "手机扫码传书、装应用", new View.OnClickListener() {
+            @Override public void onClick(View v) { show(P_XFER); }
+        });
+        xferLine = (TextView) ((LinearLayout) xn).getChildAt(1);
+        p.addView(xn);
+        p.addView(Ui.rule(ctx, 1, Color.BLACK));
         p.addView(nav("显示", "刷新方式、对比度、翻页动画、字号", new View.OnClickListener() {
             @Override public void onClick(View v) { show(P_DISPLAY); }
         }));
         p.addView(Ui.rule(ctx, 1, Color.BLACK));
-        p.addView(nav("更多", "手机管理、休眠、切换应用、关闭安卓", new View.OnClickListener() {
+        p.addView(nav("更多", "休眠、切换应用、关闭安卓", new View.OnClickListener() {
             @Override public void onClick(View v) { show(P_MORE); }
         }));
         p.addView(new View(ctx), new LinearLayout.LayoutParams(1, 0, 1));
@@ -661,9 +758,11 @@ final class Panel {
         if ("lightf".equals(id)) return Icons.Kind.EYE;
         if ("settings".equals(id)) return Icons.Kind.GEAR;
         if ("switch".equals(id)) return Icons.Kind.GRID;
-        if ("restart".equals(id)) return Icons.Kind.REFRESH;
-        if ("rotate".equals(id)) return Icons.Kind.REFRESH;
+        if ("restart".equals(id)) return Icons.Kind.RESTART;
+        if ("rotate".equals(id)) return Icons.Kind.ROTATE;
         if ("tlock".equals(id)) return Icons.Kind.LOCK;
+        if ("sleep".equals(id)) return Icons.Kind.SLEEP;
+        if (LightOff.ID.equals(id)) return Icons.Kind.SUN_L;
         return Icons.Kind.POWER;
     }
 
@@ -689,6 +788,15 @@ final class Panel {
         }
         else if ("bt".equals(id)) toggleBt();
         else if ("invert".equals(id)) { invertOn = invertOn == 1 ? 0 : 1; HostLink.cmd("invert"); paintToggles(); }
+        else if (LightOff.ID.equals(id)) {
+            // #577：关到 0 / 恢复到关之前的亮度；亮度条当场跟着变，1.5 秒内不让宿主的旧状态把它改回去
+            boolean hw = hasWarm();
+            int[] r = LightOff.toggle(ctx, light.getValue(), hw ? warm.getValue() : 0, hw, light.getMax());
+            lastLightSetAt = lastWarmSetAt = android.os.SystemClock.uptimeMillis();
+            light.setValue(r[0]);
+            if (hw) warm.setValue(r[1]);
+            paintToggles();
+        }
         else if ("rotate".equals(id)) {
             int curDeg = HostLink.num(HostLink.kv(HostLink.KFB + "settings"), "KFB_ROTATE", 0);
             String cur = String.valueOf(curDeg);
@@ -696,20 +804,12 @@ final class Panel {
             final int fIdx = BlocksSettings.quickRotateNext(ctx, cur);   // 竖屏 ↔ 上次用的横屏（#259）
             int newDeg = Integer.parseInt(order[fIdx]);
             if (newDeg % 180 != curDeg % 180) {
-                android.app.AlertDialog d = new android.app.AlertDialog.Builder(ctx, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
-                    .setTitle("切换横竖屏")
-                    .setMessage("切换横竖屏需要重启安卓容器（约 20 秒），确定切换吗？")
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton("确定", new android.content.DialogInterface.OnClickListener() {
-                        @Override public void onClick(android.content.DialogInterface dialog, int which) {
-                            BlocksSettings.applyRotation(ctx, order[fIdx]);
-                            finish();
-                            VeraToast.show(ctx, "正在切换为" + BlocksSettings.ROTATE_L[fIdx] + "（约 20 秒）…");
-                        }
-                    }).create();
-                android.view.Window w = d.getWindow();
-                if (w != null) w.setType(WindowManager.LayoutParams.TYPE_SYSTEM_ERROR);
-                d.show();
+                showSystemConfirm(ctx, "切换横竖屏", "切换横竖屏需要重启安卓（约 1 分钟），确定切换吗？", "确定", new Runnable() {
+                    @Override public void run() {
+                        finish();
+                        BlocksSettings.applyRotation(ctx, order[fIdx]);   // 横竖互换：先盖上“正在切换横竖屏”再重启
+                    }
+                });
             } else {
                 BlocksSettings.applyRotation(ctx, order[fIdx]);
                 Round rot = quick.get("rotate");
@@ -724,22 +824,144 @@ final class Panel {
         }
         else if ("xfer".equals(id)) toggleXfer();
         else if ("shot".equals(id)) screenshot();
-        else if ("kindle".equals(id)) { HostLink.cmd("exit"); finish(); }
+        else if ("kindle".equals(id)) confirmExitKindle(ctx, new Runnable() { @Override public void run() { finish(); } });
         else if ("home".equals(id)) openHome(false);
         else if ("anim".equals(id)) toggleAnim();
         else if ("lightf".equals(id)) { lightfOn = lightfOn > 0 ? 0 : lightfLast; HostLink.settings("KFB_LIGHTF=" + lightfOn + "\n"); paintToggles(); }
         else if ("settings".equals(id)) { finish(); SettingsActivity.open(ctx); }   // 盖在当前应用上面，返回回到它
         else if ("switch".equals(id)) { startActivity(new Intent(ctx, SwitcherActivity.class)); finish(); }
-        else if ("restart".equals(id)) { HostLink.cmd("restart"); finish(); }
+        else if ("restart".equals(id)) { finish(); RestartCover.restart(ctx); }
         else if ("stop".equals(id)) HostLink.cmd("stop");
         else if ("clean".equals(id)) { final String prev = Cleaner.foregroundApp(ctx); finish(); cleanNow(ctx, prev); }
         else if ("tlock".equals(id)) { finish(); touchLock(ctx); }
+        else if ("sleep".equals(id)) { finish(); sleepNow(handler); }
     }
 
-    /** 面板的“清后台”：除了前台那个，后台的用户应用都停掉，在屏幕下方提示清了几个、多出多少内存。 */
+    /**
+     * #488 面板“回到 Kindle”防误触：遵循与主页相同的“回到 Kindle 前确认”开关（默认开），
+     * 避免下拉面板点“回到桌面”附近时一碰即退出安卓。
+     */
+    static void confirmExitKindle(final Context ctx, final Runnable onConfirmed) {
+        boolean ask = true;
+        try { ask = Store.prefs(ctx, "home").getBoolean(HomeActivity.EXIT_CONFIRM_KEY, true); } catch (Throwable ignored) { }
+        if (!ask) {
+            HostLink.cmd("exit");
+            if (onConfirmed != null) onConfirmed.run();
+            return;
+        }
+        showSystemConfirm(ctx, "回到 Kindle？", "将退出 VeraDroid 回到 Kindle 原生界面。", "回到 Kindle", new Runnable() {
+            @Override public void run() {
+                HostLink.cmd("exit");
+                if (onConfirmed != null) onConfirmed.run();
+            }
+        });
+    }
+
+    /**
+     * #476 面板“重启 Kindle”二次确认：经宿主受信任命令 reboot_kindle 先安全执行 stop.sh 停容器卸系统盘，再重启 Kindle。
+     */
+    static void confirmRebootKindle(final Context ctx, final Runnable onConfirmed) {
+        showSystemConfirm(ctx, "重启 Kindle？", "将先安全停止安卓并卸载系统盘，然后重启整台 Kindle 设备。确定重启吗？", "重启 Kindle", new Runnable() {
+            @Override public void run() {
+                HostLink.cmd("reboot_kindle");
+                if (onConfirmed != null) onConfirmed.run();
+            }
+        });
+    }
+
+    /** 系统自带的对话框主题在这套精简过的系统里画不出白底和边框，按钮文字还会被转成全大写（实测找 bug 支线 12-22）：
+     *  显示以后自己补上白底黑框、黑字，按钮不转大写。失败不影响对话框本身。 */
+    private static void styleSystemConfirm(android.app.AlertDialog d, Context c) {
+        try {
+            android.view.Window w = d.getWindow();
+            if (w != null) {
+                android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+                bg.setColor(android.graphics.Color.WHITE);
+                bg.setStroke(Blocks.stroke(c), android.graphics.Color.BLACK);   // 和方块风格同一套框线、圆角（dp(2) 在 PW6 上是 4 像素，比别的框粗一倍）
+                bg.setCornerRadius(Blocks.radius(c));
+                // 窗口是方的：圆角外面的透明像素在这套系统里显示成黑色（四个角各一个小黑角）。底下垫一层方的白底。
+                w.setBackgroundDrawable(new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[] {
+                    new android.graphics.drawable.ColorDrawable(android.graphics.Color.WHITE), bg }));
+            }
+            // Holo 对话框标题是亮蓝字、下面一条亮蓝分隔线，墨水屏上是一条灰带：改成黑字、细黑线
+            android.content.res.Resources rs = c.getResources();
+            android.view.View tt = d.findViewById(rs.getIdentifier("alertTitle", "id", "android"));
+            if (tt instanceof android.widget.TextView) ((android.widget.TextView) tt).setTextColor(android.graphics.Color.BLACK);
+            android.view.View dv = d.findViewById(rs.getIdentifier("titleDivider", "id", "android"));
+            if (dv != null) {
+                dv.setBackgroundColor(android.graphics.Color.BLACK);
+                android.view.ViewGroup.LayoutParams lp = dv.getLayoutParams();
+                if (lp != null) { lp.height = Blocks.hairline(c); dv.setLayoutParams(lp); }
+            }
+            for (int which : new int[] { android.content.DialogInterface.BUTTON_POSITIVE, android.content.DialogInterface.BUTTON_NEGATIVE }) {
+                android.widget.Button b = d.getButton(which);
+                if (b == null) continue;
+                b.setAllCaps(false);
+                b.setTextColor(android.graphics.Color.BLACK);
+                b.setTextSize(16);
+            }
+            android.view.View m = d.findViewById(android.R.id.message);
+            if (m instanceof android.widget.TextView) ((android.widget.TextView) m).setTextColor(android.graphics.Color.BLACK);
+        } catch (Throwable t) { android.util.Log.w("VeraHome", "panel confirm style: " + t); }
+    }
+
+    static void showSystemConfirm(Context ctx, String title, String msg, String okLabel, final Runnable onOk) {
+        final Context c = ctx instanceof android.view.ContextThemeWrapper
+            ? ctx : new android.view.ContextThemeWrapper(ctx.getApplicationContext(), android.R.style.Theme_Holo_Light_NoActionBar);
+        int[] types = new int[] {
+            WindowManager.LayoutParams.TYPE_SYSTEM_ERROR,
+            WindowManager.LayoutParams.TYPE_SYSTEM_ALERT
+        };
+        for (int i = 0; i < types.length; i++) {
+            try {
+                android.app.AlertDialog d = new android.app.AlertDialog.Builder(c, android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+                    .setTitle(L.t(title))
+                    .setMessage(L.t(msg))
+                    .setNegativeButton(L.t("取消"), null)
+                    .setPositiveButton(L.t(okLabel), new android.content.DialogInterface.OnClickListener() {
+                        @Override public void onClick(android.content.DialogInterface dialog, int which) {
+                            if (onOk != null) onOk.run();
+                        }
+                    }).create();
+                d.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+                    @Override public void onDismiss(android.content.DialogInterface dialog) {
+                        TapZones.cover("dialog", false);
+                    }
+                });
+                android.view.Window w = d.getWindow();
+                if (w != null) {
+                    w.setType(types[i]);
+                    w.setWindowAnimations(0);
+                    w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+                    // Material 对话框带 30px 阴影高度，窗口表面四周各多出 60px 画阴影（surfaceInsets）；这套系统画不出半透明阴影，
+                    // 那一圈成了贯通全宽的一条黑带，补的黑框也淹在里面看不见（12-22 模拟器：面板“回到 Kindle？”）。显示前去掉阴影。
+                    try { w.setElevation(0f); w.getDecorView().setElevation(0f); } catch (Throwable ignored) { }
+                }
+                TapZones.cover("dialog", true);
+                d.show();
+                styleSystemConfirm(d, c);
+                return;
+            } catch (Throwable t) {
+                TapZones.cover("dialog", false);
+                android.util.Log.w("VeraHome", "panel confirm dialog (type=" + types[i] + "): " + t);
+            }
+        }
+    }
+
+    /**
+     * #410 快捷按钮“息屏”：马上让 Kindle 进休眠 / 屏保，和按一下电源键一样（宿主 cmd.sh sleepnow：powerd powerButton，
+     * 不行再 powerd_test -p；之后照常走 sleep.sh 的 goingToScreenSaver 画屏保、冻结）。和“更多”页里的“息屏”是同一条路。
+     * 先收起面板再等 150 毫秒发命令：面板还没从屏幕上下去就休眠，屏保前最后一帧会带着面板。
+     */
+    static void sleepNow(Handler h) {
+        h.postDelayed(new Runnable() { @Override public void run() { HostLink.cmd("sleepnow"); } }, 150);
+    }
+
+    /** 面板的“清后台”：除了前台那个，后台的用户应用都停掉（判断见 BgRule），在屏幕下方提示清了几个、多出多少内存、现在可用多少。 */
     static void cleanNow(final Context c, String front) {
-        Cleaner.run(c, front, new Cleaner.Done() { @Override public void done(int stopped, long freedMb) {
-            VeraToast.show(c, stopped == 0 ? "后台没有可以清理的应用" : "已清理 " + stopped + " 个应用，释放约 " + freedMb + " MB");
+        Cleaner.run(c, front, new Cleaner.Done() { @Override public void done(int stopped, int left, long freedMb) {
+            String m = Cleaner.memLine();   // 两句分开翻（L.t 按整句查表）
+            VeraToast.show(c, L.t(BgRule.cleanMsg(stopped, left, freedMb)) + (m.length() > 0 ? "\n" + L.t(m) : ""));
         } });
     }
 
@@ -767,14 +989,64 @@ final class Panel {
     }
 
     private void toggleXfer() {
-        // 打开后直接进手机管理页（地址、PIN、二维码）：以前只悄悄开 / 关，看起来像“点了没反应”
+        // 开着时主屏“手机管理”那一行直接写地址和 PIN（#739）；以前在开关下面弹一张 10 秒后收起的小卡片
         Transfer t = Transfer.get(ctx);
-        if (t.running()) { t.stop(); VeraToast.show(ctx, "已关闭手机管理"); }
+        if (t.running()) t.stop();
         else if (!t.start()) VeraToast.show(ctx, "手机管理没打开：" + t.lastError());
-        else { HostLink.cmd("status"); finish(); startActivity(new Intent(ctx, TransferActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return; }
         HostLink.cmd("status");
         paintToggles();
         handler.postDelayed(new Runnable() { @Override public void run() { paintToggles(); } }, 900);
+    }
+
+    /** “手机管理”页（#739）：开关、地址、PIN、二维码，和“显示”“更多”一样是面板里的一页。 */
+    private void buildXfer(LinearLayout p) {
+        LinearLayout xr = row();
+        xferState = Ui.text(ctx, "", 16, false);
+        xr.addView(xferState, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        xferToggle = new Icons.Toggle(ctx, Transfer.get(ctx).running(), new Icons.Toggle.Listener() {
+            @Override public void onToggle(boolean on) { toggleXfer(); }
+        });
+        xr.addView(xferToggle);
+        p.addView(xr);
+        xferUrl = Ui.text(ctx, "", 20, false);
+        p.addView(xferUrl);
+        xferPin = Ui.text(ctx, "", 28, true);
+        xferPin.setPadding(0, dp(2), 0, dp(6));
+        p.addView(xferPin);
+        xferQr = new android.widget.ImageView(ctx);
+        xferQr.setBackgroundColor(Color.WHITE);
+        LinearLayout.LayoutParams q = new LinearLayout.LayoutParams(dp(QR_DP), dp(QR_DP));
+        q.gravity = Gravity.CENTER_HORIZONTAL;
+        p.addView(xferQr, q);
+        xferHint = Ui.text(ctx, "手机扫码免输 PIN，直接打开管理网页", 14, false);
+        xferHint.setGravity(Gravity.CENTER_HORIZONTAL);
+        xferHint.setPadding(0, dp(4), 0, dp(8));
+        p.addView(xferHint);
+        p.addView(Ui.rule(ctx, 1, Color.BLACK));
+        p.addView(nav("完整页面", "已收到几本、复制地址", new View.OnClickListener() {
+            @Override public void onClick(View v) { finish(); XferPop.openPage(ctx); }
+        }));
+    }
+
+    private static final int QR_DP = 168;
+    private TextView xferState, xferUrl, xferPin, xferHint;
+    private android.widget.ImageView xferQr;
+    private String xferQrUrl = "";
+
+    private void paintXfer(boolean on, String url, String pin) {
+        if (xferLine != null) set(xferLine, !on ? L.t("手机扫码传书、装应用") : (url.length() == 0 ? L.t("（先连上 Wi-Fi）") : url) + "  PIN " + pin);
+        if (xferState == null) return;
+        xferToggle.set(on);
+        set(xferState, L.t(on ? "传输已打开" : "传输已关闭"));
+        set(xferUrl, !on ? L.t("打开后，手机和 Kindle 连同一个 Wi-Fi 就能传书、装应用") : url.length() == 0 ? L.t("正在获取 Wi-Fi 地址…（先连上 Wi-Fi）") : url);
+        set(xferPin, on ? "PIN  " + pin : "");
+        String u = on && url.length() > 0 ? url + "/?pin=" + pin : "";
+        if (u.equals(xferQrUrl) && u.length() > 0) return;
+        android.graphics.Bitmap bm = u.length() == 0 ? null : QrGen.make(u, dp(QR_DP));
+        xferQrUrl = bm == null ? "" : u;
+        if (bm != null) xferQr.setImageBitmap(bm);
+        int vis = bm == null ? View.INVISIBLE : View.VISIBLE;   // 占着位置：开、关时下面那行不跳
+        xferQr.setVisibility(vis); xferHint.setVisibility(vis);
     }
 
     private void screenshot() {
@@ -848,9 +1120,11 @@ final class Panel {
         p.addView(nav("当前应用的优化", "刷新、全刷、对比度、字号，只对这一个应用生效", new View.OnClickListener() {
             @Override public void onClick(View v) {
                 String pkg = Cleaner.foregroundApp(ctx);
-                if (pkg == null) { hint("现在前台是桌面：长按桌面上的应用图标，选“应用优化”"); return; }
                 String label = pkg;
-                try { label = String.valueOf(ctx.getPackageManager().getApplicationLabel(ctx.getPackageManager().getApplicationInfo(pkg, 0))); } catch (Throwable ignored) { }
+                // 本地书库的阅读器在前台：它是我们自己的包，foregroundApp 不算它；宿主那边它单独算一个应用（#398）
+                if (pkg == null && AppProf.READER.equals(HostService.profPkg)) { pkg = AppProf.READER; label = L.t("本地书库阅读器"); }
+                else if (pkg == null) { hint("现在前台是桌面：长按桌面上的应用图标，选“应用优化”"); return; }
+                else try { label = String.valueOf(ctx.getPackageManager().getApplicationLabel(ctx.getPackageManager().getApplicationInfo(pkg, 0))); } catch (Throwable ignored) { }
                 Intent i = new Intent(ctx, AppDisplayActivity.class);
                 i.putExtra("pkg", pkg);
                 i.putExtra("label", label);
@@ -862,17 +1136,6 @@ final class Panel {
     }
 
     private void buildMore(LinearLayout p) {
-        LinearLayout xr = row();
-        xr.addView(Ui.text(ctx, "手机管理", 16, false));
-        xferLine = Ui.text(ctx, "", 14, true);
-        xferLine.setPadding(dp(12), 0, dp(8), 0);
-        xferLine.setSingleLine(true);
-        xr.addView(xferLine, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        xferToggle = new Icons.Toggle(ctx, Transfer.get(ctx).running(), new Icons.Toggle.Listener() {
-            @Override public void onToggle(boolean on) { toggleXfer(); }
-        });
-        xr.addView(xferToggle);
-        p.addView(xr);
         sleep = new Seg(ctx, new String[] { "5 分", "10 分", "30 分", "1 小时" }, 15, new Seg.Listener() {
             @Override public void onPick(int i) { HostLink.cmd("sleeptime " + SLEEP_S[i]); }
         });
@@ -892,8 +1155,9 @@ final class Panel {
                 cleanLabel.setText(L.t("清理中…"));
                 String prev = Cleaner.foregroundApp(ctx);   // 打开面板前正在用的应用，清理时保留
                 Cleaner.run(ctx, prev, new Cleaner.Done() {
-                    @Override public void done(int stopped, long freedMb) {
-                        cleanLabel.setText(L.t(stopped == 0 ? "没有后台应用" : "已清理 " + stopped + " 个"));
+                    @Override public void done(int stopped, int left, long freedMb) {
+                        cleanLabel.setText(L.t(stopped == 0 ? (left == 0 ? "没有后台应用" : left + " 个正在使用") : "已清理 " + stopped + " 个"));
+                        paintMem();
                     }
                 });
             }
@@ -902,10 +1166,12 @@ final class Panel {
         addCell(go2, bigButton("息屏", new View.OnClickListener() {
             @Override public void onClick(View v) {
                 finish();
-                handler.postDelayed(new Runnable() { @Override public void run() { HostLink.cmd("sleepnow"); } }, 150);
+                sleepNow(handler);
             }
         }));
-        addCell(go2, bigButton("回 Kindle", new View.OnClickListener() { @Override public void onClick(View v) { HostLink.cmd("exit"); finish(); } }));
+        addCell(go2, bigButton("回 Kindle", new View.OnClickListener() {
+            @Override public void onClick(View v) { confirmExitKindle(ctx, new Runnable() { @Override public void run() { finish(); } }); }
+        }));
         offLabel = (TextView) bigButton("关闭安卓", new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (!offArmed) { offArmed = true; offLabel.setText(L.t("再点一次关闭安卓")); return; }
@@ -914,6 +1180,11 @@ final class Panel {
         });
         addCell(go2, offLabel);
         p.addView(go2);
+        LinearLayout goPower = row();
+        addCell(goPower, bigButton("重启 Kindle", new View.OnClickListener() {
+            @Override public void onClick(View v) { confirmRebootKindle(ctx, new Runnable() { @Override public void run() { finish(); } }); }
+        }));
+        p.addView(goPower);
         // 优化机器状态（和方块面板同一套：清后台 → 提速 → 省电）；结果写在按钮上
         final TextView opt = (TextView) bigButton("优化机器状态（清后台 · 提速 · 省电）", null);
         opt.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
@@ -961,6 +1232,9 @@ final class Panel {
     private static void vis(View v, boolean on) { if (v != null && (v.getVisibility() == View.VISIBLE) != on) v.setVisibility(on ? View.VISIBLE : View.GONE); }
 
     private void paintClock() { set(clock, Ui.clock(ctx)); }
+
+    /** 可用内存那一行；读不出 /proc/meminfo 就整行不显示。 */
+    private void paintMem() { String m = Cleaner.memLine(); vis(mem, m.length() > 0); set(mem, m); }
 
     /** 应用字号是 Android 这边的设置，进“显示”页时才读（读用户全局字号，不把单应用临时 FONT_SCALE 错当全局值）。 */
     private void readLocal() {
@@ -1059,8 +1333,16 @@ final class Panel {
 
     private void on(String id, boolean v) { Round r = quick.get(id); if (r != null) r.set(v); }
 
+    private boolean hasWarm() { return warmRow != null && warmRow.getVisibility() == View.VISIBLE; }
+
     private void paintToggles() {
         Transfer t = Transfer.get(ctx);
+        Round lo = quick.get(LightOff.ID);
+        if (lo != null && light != null) {   // 亮着 = 实心；名字写“前光 开 / 关”，一眼看得出现在的状态
+            boolean lit = LightOff.on(light.getValue(), warm == null ? 0 : warm.getValue(), hasWarm());
+            lo.set(lit);
+            lo.setLabel(lit ? "前光 开" : "前光 关");
+        }
         on("wifi", wifiOn == 1);
         on("bt", btOn == 1);
         on("invert", invertOn == 1);
@@ -1073,15 +1355,8 @@ final class Panel {
             rot.setLabel("旋转 " + curDeg + "°");
         }
         if (animToggle != null) animToggle.set(animOn > 0);
-        if (xferToggle != null) xferToggle.set(t.running());
-        if (xferLine != null) {
-            String line = "";
-            if (t.running()) {
-                String ip = HostLink.kv(HostLink.CTL + "status").get("lanip");
-                line = (ip == null || ip.isEmpty() ? "（先连上 Wi-Fi）" : "http://" + ip + ":" + t.port()) + "  PIN " + t.pin();
-            }
-            set(xferLine, line);
-        }
+        java.util.Map<String, String> st = t.running() ? HostLink.kv(HostLink.CTL + "status") : null;
+        paintXfer(t.running(), st == null ? "" : XferPop.address(st.get("lanip"), st.get("ip"), t.port()), t.running() ? t.pin() : "");
     }
 
     private void loadNotes() {

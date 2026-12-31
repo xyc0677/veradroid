@@ -4,10 +4,8 @@
 # 只在电池 uevent 时更新，平时靠看门狗每 3 分钟写一次 change（bat_poke_tick）。看门狗不在时（Scribe 诊断 2026-11-25：SAVER_EXIT_H
 # 的自杀 bug 把看门狗杀了，Android 留着，电量停在 83 %，Kindle 已经 62 %）就一直不动。桌面 / 面板每次要状态时这里也写一次
 # change：healthd 马上重读，面板 700 ms / 2.5 s 的复查就拿到新值。冻结时不写；uevent 属性太多的驱动（max77796，见 watchdog.sh）不写。
-status_bat_poke() {
-    { [ -f "$W/saver_frozen" ] || [ -f "$W/frozen" ]; } && return 0
-    type batmirror_update >/dev/null 2>&1 && batmirror_update
-    _sbp_st=
+bat_uevent_poke() {
+    _sbp_st=; _sbp_poked=
     for sbp_d in ${BAT_PS_DIR:-/sys/class/power_supply}/*; do
         _sbp_tp=; [ -r "$sbp_d/type" ] && read -r _sbp_tp < "$sbp_d/type" 2>/dev/null
         [ "$_sbp_tp" = Battery ] && [ -r "$sbp_d/status" ] && { _sbp_st=1; break; }
@@ -20,8 +18,27 @@ status_bat_poke() {
         case "$_sbp_c" in ''|*[!0-9]*) _sbp_c= ;; esac
         [ -n "$_sbp_c" ] && [ "$_sbp_c" -gt 100 ] 2>/dev/null && continue
         [ -n "$_sbp_st" ] && [ ! -r "$sbp_d/status" ] && continue
-        echo change > "$sbp_d/uevent" 2>/dev/null
+        echo change > "$sbp_d/uevent" 2>/dev/null && _sbp_poked=1
     done
+    # #535：KO2/KO3/KPW4 的 max77796-battery/uevent 有 31 行属性（>=28），为避开 Kindle powerd parse_uevent 32 槽越界被跳过；
+    # 若所有 Battery 节点均被跳过，则改向安全的非 Battery power_supply 节点（如 USB/Mains/max77796-charger，uevent < 24 行）写 change，
+    # 既不触发 powerd 越界，又能经 SUBSYSTEM=power_supply 唤醒容器内 healthd 重读 batmirror 镜像电量！
+    if [ -z "$_sbp_poked" ]; then
+        for sbp_d in ${BAT_PS_DIR:-/sys/class/power_supply}/*; do
+            _sbp_tp=; [ -r "$sbp_d/type" ] && read -r _sbp_tp < "$sbp_d/type" 2>/dev/null
+            case "$_sbp_tp" in Mains|USB|USB_DCP|USB_CDP|USB_ACA|Wireless) ;; *) continue ;; esac
+            [ -w "$sbp_d/uevent" ] || continue
+            [ "$(wc -l < "$sbp_d/uevent" 2>/dev/null | tr -d " ")" -lt 24 ] 2>/dev/null || continue
+            echo change > "$sbp_d/uevent" 2>/dev/null && { _sbp_poked=1; break; }
+        done
+    fi
+    return 0
+}
+status_bat_poke() {
+    { [ -f "$W/saver_frozen" ] || [ -f "$W/frozen" ]; } && return 0
+    type batmirror_update >/dev/null 2>&1 && batmirror_update
+    [ -n "${_BM_LAST_BAT:-}" ] && status_batt_write "$_BM_LAST_BAT" "${_BM_LAST_CHG:-0}"
+    bat_uevent_poke
     return 0
 }
 # 电量镜像（#263 KV：微信读书等应用里的电量和面板差几格；#246 KV：没在充电，安卓却一直当作在充电，使用统计停在“正在充电”）。
@@ -55,9 +72,11 @@ batmirror_setup() {   # $1 = 容器根
     batmirror_update "$_bm_l" "$(lipc-get-prop com.lab126.powerd isCharging 2>/dev/null)"
 }
 batmirror_update() {  # [$1 电量 $2 是否在充电]，不给就问 powerd
+    _BM_LAST_BAT=; _BM_LAST_CHG=
     [ -s "$W/psy/list" ] || return 0
     _bu_l=$1; _bu_c=$2
     [ -n "$_bu_l" ] || { _bu_l=$(lipc-get-prop com.lab126.powerd battLevel 2>/dev/null); _bu_c=$(lipc-get-prop com.lab126.powerd isCharging 2>/dev/null); }
+    _BM_LAST_BAT=$_bu_l; _BM_LAST_CHG=$_bu_c
     case "$_bu_l" in ''|*[!0-9]*) return 0 ;; esac
     [ "$_bu_l" -le 100 ] 2>/dev/null || return 0
     _bu_st=Discharging; [ "$_bu_c" = 1 ] && { _bu_st=Charging; [ "$_bu_l" -ge 100 ] && _bu_st=Full; }
@@ -74,6 +93,28 @@ batmirror_update() {  # [$1 电量 $2 是否在充电]，不给就问 powerd
     done < "$W/psy/list"
     return 0
 }
+_st_ip_valid() {
+    case "$1" in
+        ''|0.*|127.*|169.254.*) return 1 ;;
+        *.*.*.*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+_st_iface_ok() { # 校验无线网卡确实已连接且有默认路由，避免待机唤醒后残留旧 IP 报假在线（#367）
+    _sio_d=$1
+    if [ -r "${NET_SYS:-/sys/class/net}/$_sio_d/operstate" ]; then
+        _sio_op=; read -r _sio_op < "${NET_SYS:-/sys/class/net}/$_sio_d/operstate" 2>/dev/null
+        case "$_sio_op" in down|dormant|notpresent) return 1 ;; esac
+    fi
+    if [ -r "${NET_ROUTE:-/proc/net/route}" ]; then
+        _sio_rt=0
+        while read -r _sio_i _sio_dst _sio_gw _sio_fl _; do
+            [ "$_sio_i" = "$_sio_d" ] && [ "$_sio_dst" = 00000000 ] && [ "$_sio_gw" != 00000000 ] && { _sio_rt=1; break; }
+        done < "${NET_ROUTE:-/proc/net/route}" 2>/dev/null
+        [ "$_sio_rt" = 1 ] || return 1
+    fi
+    return 0
+}
 _st_ip() {
     _si_out=$(ifconfig "$1" 2>/dev/null) || return 1
     case "$_si_out" in
@@ -81,14 +122,28 @@ _st_ip() {
         *"inet "*) _si_t=${_si_out#*inet }; _si_t=${_si_t%%[!0-9.]*} ;;
         *) return 1 ;;
     esac
-    case "$_si_t" in *.*.*.*) printf '%s\n' "$_si_t" ;; *) return 1 ;; esac
+    _st_ip_valid "$_si_t" && printf '%s\n' "$_si_t"
+}
+# R65 / #468：Oasis 1 的充电皮套有自己的电池（sysfs soda_fg，docs/prior-art.md）。桌面“电量”卡片要画主机 / 皮套两根条；
+# 容器里那份 soda_fg/capacity 被电量镜像（batmirror_setup）盖成了主机电量，所以在宿主这边读原始值，写进 ctl/batt 的 cover=。
+# 没有 soda_fg、读不到、不是 0–100 的数（或驱动报 present=0：皮套没装上）就不写，卡片只画一根条。
+status_cover_lines() {
+    _sc_d=${BAT_PS_DIR:-/sys/class/power_supply}/soda_fg
+    [ -r "$_sc_d/capacity" ] || return 0
+    _sc_p=; [ -r "$_sc_d/present" ] && read -r _sc_p < "$_sc_d/present" 2>/dev/null
+    [ "$_sc_p" = 0 ] && return 0
+    _sc_c=; read -r _sc_c < "$_sc_d/capacity" 2>/dev/null
+    case "$_sc_c" in ''|*[!0-9]*) return 0 ;; esac
+    # 拔下皮套后 soda_fg 可能不给 present、只报 0：当成没接皮套，不显示“皮套 0%”
+    [ "$_sc_c" -ge 1 ] && [ "$_sc_c" -le 100 ] 2>/dev/null || return 0
+    echo "cover=$_sc_c"
 }
 status_batt_write() {
     case "$1" in ''|*[!0-9]*) return 0 ;; esac
     [ "$1" -ge 0 ] && [ "$1" -le 100 ] 2>/dev/null || return 0
     _sb_chg=0; [ "$2" = 1 ] && _sb_chg=1
     _sb_p=$$; [ -r /proc/self/stat ] && read -r _sb_p _ < /proc/self/stat 2>/dev/null || true
-    { echo "battery=$1"; echo "charging=$_sb_chg"; } > "$X/ctl/batt.tmp.$_sb_p" 2>/dev/null \
+    { echo "battery=$1"; echo "charging=$_sb_chg"; status_cover_lines; } > "$X/ctl/batt.tmp.$_sb_p" 2>/dev/null \
         && chmod 0644 "$X/ctl/batt.tmp.$_sb_p" 2>/dev/null \
         && mv -f "$X/ctl/batt.tmp.$_sb_p" "$X/ctl/batt" 2>/dev/null \
         || rm -f "$X/ctl/batt.tmp.$_sb_p" 2>/dev/null
@@ -96,8 +151,9 @@ status_batt_write() {
 status_write() {
     status_bat_poke
     p=com.lab126.powerd
-    bat=$(lipc-get-prop $p battLevel 2>/dev/null)
-    chg=$(lipc-get-prop $p isCharging 2>/dev/null)
+    bat=${_BM_LAST_BAT:-$(lipc-get-prop $p battLevel 2>/dev/null)}
+    chg=${_BM_LAST_CHG:-$(lipc-get-prop $p isCharging 2>/dev/null)}
+    [ -n "$bat" ] && status_batt_write "$bat" "${chg:-0}"
     fl=$(lipc-get-prop $p flIntensity 2>/dev/null)
     flmax=
     if [ -n "${W:-}" ] && [ -r "$W/fl.max" ]; then
@@ -108,20 +164,29 @@ status_write() {
         flmax=$(lipc-get-prop $p flMaxIntensity 2>/dev/null)
         case "${W:-}:$flmax" in *:[1-9]*) [ -d "$W" ] && echo "$flmax" > "$W/fl.max" 2>/dev/null || true ;; esac
     fi
-    if [ "${FL_WARM:-lipc}" != none ]; then warm=$(lipc-get-prop $p currentAmberLevel 2>/dev/null); else warm=; fi
-    [ "${HAS_WARMTH:-1}" = 0 ] && warm=
+    if [ "${HAS_WARMTH:-1}" = 0 ] || [ "${FL_WARM:-lipc}" = none ]; then warm=; else warm=$(lipc-get-prop $p currentAmberLevel 2>/dev/null); fi
     wifi=$(wifi_state)
-    ssid=
-    if [ "$wifi" = 1 ]; then
-        ssid=$(iwgetid -r 2>/dev/null | tr -d '\r\n')
-        [ -n "$ssid" ] || ssid=$(vd_timeout 2 lipc-get-prop com.lab126.wifid currentEssid 2>/dev/null | tr -d '\r\n')
-        case "$ssid" in ''|none|null) ssid= ;; esac
-    fi
     slp=$(lipc-get-prop $p screenSaverTimeout 2>/dev/null)
-    lan=$(_st_ip wlan0)
-    [ -n "$lan" ] || lan=$(_st_ip mlan0)
+    lan=
+    if [ "$wifi" != 0 ]; then
+        _st_iface_ok wlan0 && lan=$(_st_ip wlan0)
+        [ -n "$lan" ] || { _st_iface_ok mlan0 && lan=$(_st_ip mlan0); }
+    fi
     # QEMU/USB-net and some jailbreaks expose eth0 instead of wlan0.
     [ -n "$lan" ] || lan=$(_st_ip eth0)
+    ssid=
+    _st_wconn=0
+    if [ "$wifi" = 1 ] && [ -n "$lan" ]; then
+        _st_wconn=1
+        ssid=$(iwgetid -r 2>/dev/null | tr -d '\r\n')
+        if [ -z "$ssid" ] && command -v lipc-hash-prop >/dev/null 2>&1; then
+            _st_ce=$(vd_timeout 2 lipc-hash-prop -n com.lab126.wifid currentEssid 2>/dev/null)
+            case "$_st_ce" in *'connected = "yes"'*)
+                ssid=$(printf '%s\n' "$_st_ce" | sed -n 's/^[[:space:]]*essid = "\(.*\)"[[:space:]]*$/\1/p' | head -1 | tr -d '\r\n') ;;
+            esac
+        fi
+        case "$ssid" in ''|none|null) ssid= ;; esac
+    fi
     inv=
     if [ -r "$X/settings" ]; then
         while IFS='=' read -r _sk _sv || [ -n "$_sk" ]; do
@@ -151,7 +216,7 @@ status_write() {
     {
         echo "battery=${bat:-0}"; echo "charging=${chg:-0}"
         echo "light=${fl:-0}"; echo "lightmax=${flmax:-24}"; echo "warmth=${warm:-0}"
-        echo "wifi=${wifi:-1}"; echo "ssid=$ssid"; echo "invert=${inv:-0}"; echo "sleep=${slp:-600}"; echo "lanip=$lan"
+        echo "wifi=${wifi:-1}"; echo "wificonn=${_st_wconn:-0}"; echo "ssid=$ssid"; echo "invert=${inv:-0}"; echo "sleep=${slp:-600}"; echo "lanip=$lan"
         # 机型 / 固件能力：有没有暖光看 powerd 有没有 currentAmberLevel（老机型里只有 Oasis 3 有）；5.16 及更老的固件没有
         # screenSaverTimeout，自动休眠时间改不了。桌面据此隐藏色温、自动休眠设置。
         # 低内存模式（lib/settings.sh）：lowmem = 现在是否生效，lowmem_setting = 用户的选择（auto / on / off），
@@ -172,7 +237,11 @@ status_write() {
         [ -n "$slp" ] && echo "hassleeptime=1" || echo "hassleeptime=0"
         type sleep_wifi_eff >/dev/null 2>&1 && echo "sleepwifioff=$(sleep_wifi_eff)"
         [ -n "$fl" ] && echo "haslight=1" || echo "haslight=0"
-        echo "hasanim=0"
+        # #413：i.MX EPDC 屏（/proc/fb 里是 mxc_epdc_fb：PW2–PW4 / Voyage / Oasis / KT4…）桌面才显示“老机型刷新兼容模式”（EPD_IMX_WAITLOCK）
+        _st_fb=$(sed -n '1s/^[0-9]* *//p' /proc/fb 2>/dev/null)
+        case "$_st_fb" in mxc*|*epdc*) echo "imxepd=1" ;; *) echo "imxepd=0" ;; esac
+        # #508：veradroid-epd 已为 i.MX EPDC 实现软件分条滑动翻页动画（imx_swipe_draw），放开设置与翻页方向选项
+        echo "hasanim=1"
         # 自动亮度：powerd 有 flAuto，而且机器上真有光线传感器才显示这个开关。
         # 传感器的判断：iio 设备里有 in_illuminance*，或者输入设备 / sensors 类里有名字带 als / lux / light 的。
         # （PW6 普通版实测没有传感器：flAuto 属性在，但没有任何这类设备。签名版 / Scribe 没有真机验证过。）
@@ -220,6 +289,10 @@ status_write() {
             else echo "directbootwhy=nokaf"; fi
         fi
         if [ -f "$VD/state/direct-boot.on" ] && [ -f /etc/upstart/veradroid-boot.conf ]; then echo "directboot=1"; else echo "directboot=0"; fi
+        # 开机直进不起 Kindle 界面（实验，cmd directboot nogui-on/off）：hasnogui = 固件有 lab126_gui 任务；directbootnogui = 开着且装的是认它的任务
+        echo "tier=${TIER_ACTIVE:-}"     # 自动分档（lib/tier.sh）：T1..T4 / off
+        if [ -f /etc/upstart/lab126_gui.conf ] && [ -f "$VD/boot/direct-boot/veradroid-nogui.conf" ]; then echo "hasnogui=1"; else echo "hasnogui=0"; fi
+        if [ -f "$VD/state/direct-boot.nogui" ] && [ -f /etc/upstart/veradroid-nogui.conf ] && grep -q nogui.arm /etc/upstart/veradroid-boot.conf 2>/dev/null; then echo "directbootnogui=1"; else echo "directbootnogui=0"; fi
     } > "$X/ctl/status.tmp.$_sp" && mv -f "$X/ctl/status.tmp.$_sp" $X/ctl/status
     status_batt_write "$bat" "$chg"
 }

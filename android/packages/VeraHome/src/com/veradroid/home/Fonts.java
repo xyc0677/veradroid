@@ -183,8 +183,8 @@ final class Fonts {
         HostLink.settings("SYSTEM_FONT=" + (path == null ? "default" : path) + "\n");
         String live = HostLink.kv(HostLink.KFB + "settings").get("SYSTEM_FONT_LIVE");
         if ((path == null ? "" : path).equals(live == null ? "" : live)) return true;
-        new VeraDialog.Builder(a).title("重启 Android").message("需要重启 Android 才能让其他应用也用这个字体（约 15 秒）。桌面和阅读器已经换好了。")
-            .negative("稍后", null).positive("现在重启", new Runnable() { @Override public void run() { HostLink.cmd("restart"); } }).show();
+        new VeraDialog.Builder(a).title("重启 Android").message("需要重启 Android 才能让其他应用也用这个字体（约 1 分钟）。桌面和阅读器已经换好了。")
+            .negative("稍后", null).positive("现在重启", new Runnable() { @Override public void run() { RestartCover.restart(a); } }).show();
         return true;
     }
 

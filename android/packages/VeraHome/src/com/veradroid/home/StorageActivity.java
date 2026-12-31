@@ -261,7 +261,7 @@ public class StorageActivity extends Activity {
             row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             final boolean turnOn = btn.equals("开启");
             final boolean cancel = btn.equals("取消");
-            row.addView(Ui.button(this, btn, 16, state.equals("on") || state.equals("missing"), new View.OnClickListener() {
+            row.addView(Ui.button(this, L.t(btn, "开关"), 16, state.equals("on") || state.equals("missing"), new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     if (cancel) { HostLink.cmd("media cancel " + name); refreshMediaSoon(); }
                     else if (turnOn) confirmMedia(name, true, imgFree);
@@ -283,7 +283,7 @@ public class StorageActivity extends Activity {
                     new VeraDialog.Builder(StorageActivity.this).title("现在重启 Android？")
                         .message("Android 会关闭并重新启动，正在运行的应用会被关掉。Kindle 屏幕上显示搬文件的进度，期间请不要关机。")
                         .negative("取消", null)
-                        .positive("重启", new Runnable() { @Override public void run() { HostLink.cmd("restart"); } }).show();
+                        .positive("重启", new Runnable() { @Override public void run() { RestartCover.restart(StorageActivity.this); } }).show();
                 }
             }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             mediaBox.addView(ar);
@@ -354,7 +354,7 @@ public class StorageActivity extends Activity {
         else if (target > image && "1".equals(st.get("st.online"))) hint = "扩大 " + size(target - image) + "：直接完成，不用重启 Android。";
         else if (target > image) hint = "扩大 " + size(target - image) + "：Android 要关闭再重新启动，约几分钟。";
         else hint = "缩小 " + size(image - target) + "，这些空间还给 Kindle：Android 要关闭再重新启动，约几分钟。";
-        hintView.setText(hint);
+        hintView.setText(L.t(hint));
     }
 
     private void confirmResize(final int image) {

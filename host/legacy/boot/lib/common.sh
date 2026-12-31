@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # 公共定义。所有模块都 source 这个文件。
+# 读小文件不起进程（看门狗一轮里七成的外部命令是 $(cat 小文件)，走查 12-25）。每个用到的文件自己带一份定义：有的库会被单独引用。
+# fis <文件> <值>：文件第一行等于这个值（代替 [ "$(cat f 2>/dev/null)" = v ]）；rd <变量> <文件>：第一行读进变量，读不了时变量为空并返回 1。
+fis() { _fi=; [ -r "$1" ] && { read -r _fi < "$1"; } 2>/dev/null; [ "$_fi" = "$2" ]; }
+rd() { eval "$1="; [ -r "$2" ] || return 1; { read -r "$1" < "$2"; } 2>/dev/null; return 0; }
 PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH; export PATH   # 系统自带的 curl/tar 优先：越狱工具或插件装的 curl 可能没有根证书（HTTPS 全部失败）
 # 老机型内核是 2G/2G 分割：默认的自顶向下 mmap 把 libart.so 放在 0x73xxxxxx，压在启动镜像和 ART 堆要的地址上。容器里的进程
 # 由 container.sh 用 ulimit -s unlimited 换成自底向上的布局；宿主进容器跑的 am / pm / settings / input / monkey（app_process）
@@ -97,6 +101,8 @@ img_release_nested() {
             swapoff "$_ir_sw" 2>/dev/null && t "storage: disabled leftover swapfile $_ir_sw"
         done
     fi
+    # 盘已经延迟卸载、交换文件只剩相对路径的（S22，#448/#450）
+    vd_swap_orphan_off "${SYSTEM_IMG##*/}" t
     for _ir_bf in /sys/block/loop*/loop/backing_file; do
         [ -r "$_ir_bf" ] || continue
         _ir_f=
@@ -117,7 +123,7 @@ img_release_nested() {
 # 结束占着系统盘的残留进程、卸掉这些 loop 的残留挂载（只在 Android 没在运行时）。storage_mount 摘 loop 摘不掉时调用。
 img_release() { # loopN...
     [ $# -gt 0 ] || return 0
-    rp=$(cat $W/pid 2>/dev/null)
+    rd rp "$W/pid"
     if [ -n "$rp" ] && kill -0 "$rp" 2>/dev/null; then t "storage: image still attached and android (pid $rp) is running: not touching it"; return 0; fi
     hl=$(img_holders "$@")
     # 书库启动时这一段还在第一阶段，输出接的是启动器的管道：同时记进系统盘外面的 start.log
@@ -137,7 +143,37 @@ img_release() { # loopN...
     [ -n "$hl" ] || t "storage: system image still attached to $* but no process holds it"
     return 0
 }
+# 同一时间只让一个流程检查 / 修 / 扩 / 挂系统盘。以前没有这把锁：连点几下“启动”（KO3 诊断：3 分钟点了 5 次），几个流程同时 e2fsck、
+# 加长、resize2fs 同一个文件，超级块校验都坏了、文件也变短。后来的等前一个做完（最多 SM_WAIT_S 秒），那时多半已经挂好，直接用。
+SM_LOCK=${SM_LOCK:-/tmp/veradroid-mount.lock}
+sm_lock() {
+    sml_i=0
+    until mkdir "$SM_LOCK" 2>/dev/null; do
+        sml_p=$(cat "$SM_LOCK/pid" 2>/dev/null)
+        # 拿锁的进程没了（被杀 / 出错退出）：整个目录改名拿走再删，两个等的人不会都以为是自己接管的。刚建好还没写进程号的给它 3 秒
+        if { [ -n "$sml_p" ] && { [ "$sml_p" = $$ ] || ! kill -0 "$sml_p" 2>/dev/null; }; } || { [ -z "$sml_p" ] && [ $sml_i -ge 3 ]; }; then
+            mv "$SM_LOCK" "$SM_LOCK.$$" 2>/dev/null && { rm -f "$SM_LOCK.$$/pid"; rmdir "$SM_LOCK.$$" 2>/dev/null; }
+            [ $sml_i -lt ${SM_WAIT_S:-300} ] && { sml_i=$((sml_i + 1)); continue; }
+        fi
+        [ $sml_i = 0 ] && t "storage: another start (pid ${sml_p:-?}) is checking / mounting the system disk, waiting"
+        sml_i=$((sml_i + 1)); [ $sml_i -gt ${SM_WAIT_S:-300} ] && return 1
+        sleep 1
+    done
+    echo $$ > "$SM_LOCK/pid" 2>/dev/null
+    return 0
+}
+sm_unlock() { rm -f "$SM_LOCK/pid"; rmdir "$SM_LOCK" 2>/dev/null; return 0; }
 storage_mount() {
+    SM_ERR=; SM_NEED=
+    [ -f "$SYSTEM_IMG" ] || return 0
+    [ -z "$ST_START" ] && grep -q " $SYS " /proc/mounts && { storage_mount_run; return $?; }
+    sm_lock || { SM_ERR=resize; t "storage: the other start did not finish in ${SM_WAIT_S:-300}s, not mounting"; return 1; }
+    storage_mount_run; smr=$?
+    sm_unlock
+    return $smr
+}
+storage_mount_run() {   # 只由 storage_mount 调（拿着锁）
+    SM_ERR=; SM_NEED=
     [ -f "$SYSTEM_IMG" ] || return 0
     type sg_premount >/dev/null 2>&1 && sg_premount     # sysgrow.sh：更新后还挂着、又该扩容时先卸下来（只在启动 Android 时）
     if grep -q " $SYS " /proc/mounts; then
@@ -159,12 +195,12 @@ storage_mount() {
         # （pw5-5192 模拟器用一个占着镜像的 loop 复现）。Android 没在运行时，占着我们自己系统盘的只可能是 VeraDroid 的残留：结束它们再摘。
         [ $i = 3 ] && img_release $(img_loops)
         [ $i = 10 ] && img_release_nested
-        i=$((i + 1)); [ $i -ge 25 ] && { t "storage: system image still attached to $(img_loops | tr '\n' ' ')(previous run not finished; holders: $(img_holders $(img_loops) | tr '\n' ' '))"; return 1; }
+        i=$((i + 1)); [ $i -ge 25 ] && { t "storage: system image still attached to $(img_loops | tr '\n' ' ')(previous run not finished; holders: $(img_holders $(img_loops) | tr '\n' ' '))"; SM_ERR=busy; return 1; }
         usleep 200000
     done
     # 上次调整大小没做完（断电 / 被杀）、或者留了“下次启动时扩容”：先收尾（storage.sh）。别的进程正在调整就不挂。
     if type st_recover >/dev/null 2>&1; then
-        st_recover || { t "storage: a resize is in progress, not mounting"; return 1; }
+        st_recover || { t "storage: a resize is in progress, not mounting"; SM_ERR=resize; return 1; }
     fi
     # 系统盘是 vfat 上的一个镜像文件：没电关机、死机、强制重启都可能让它的 ext4/ext3 元数据不一致
     # （KT5 模拟器实测：“block bitmap corrupt … Data will be lost”，日志都写坏了）。挂载前先自动修：
@@ -173,6 +209,11 @@ storage_mount() {
     if command -v e2fsck >/dev/null 2>&1; then
         mkdir -p /mnt/base-us/veradroid/logs 2>/dev/null
         e2fsck -p "$SYSTEM_IMG" >/mnt/base-us/veradroid/logs/fsck.log 2>&1; rc=$?
+        if [ $rc -ge 4 ] && type st_short >/dev/null 2>&1 && st_short; then
+            echo "-- e2fsck -p rc=$rc, image file shorter than its filesystem" >>/mnt/base-us/veradroid/logs/fsck.log
+            st_unshort || return 1
+            rc=0
+        fi
         if [ $rc -ge 4 ]; then
             echo "-- e2fsck -p rc=$rc, retry with -y" >>/mnt/base-us/veradroid/logs/fsck.log
             e2fsck -y "$SYSTEM_IMG" >>/mnt/base-us/veradroid/logs/fsck.log 2>&1; rc=$?
@@ -186,7 +227,7 @@ storage_mount() {
         for l in $(img_loops); do losetup -d "$(loop_dev $l)" 2>/dev/null; done
         sleep 1
     done
-    [ "$_sm_ok" = 1 ] || return 1
+    [ "$_sm_ok" = 1 ] || { SM_ERR=${SM_ERR:-mount}; t "storage: could not mount the system image: $(dmesg 2>/dev/null | grep -E 'EXT4-fs|EXT3-fs|loop' | grep -v "as ext3" | tail -2 | tr '\n' ' ')"; return 1; }
     # Clean orphaned install temp dirs/APKs & excess crash dumps inside /data ext4 image to prevent false INSTALL_FAILED_INSUFFICIENT_STORAGE
     rm -rf "$SYS/data/app"/vmdl*.tmp "$SYS/data/local/tmp"/*.apk 2>/dev/null || true
     if [ -d "$SYS/data/tombstones" ]; then
@@ -242,6 +283,97 @@ sys_holders_kill() {
     [ -n "$sk_k" ] && t "stop: killed leftover VeraDroid processes holding the system image:$sk_k"
     return 0
 }
+# BEGIN vd_swap_orphan
+# 系统盘被延迟卸载（umount -l）时它上面的交换文件还开着：/proc/swaps 里只剩盘内的相对路径（如 /vdswap.img），按这个路径
+# swapoff 找不到文件，没有任何进程占着盘，loop 却一直摘不掉，下次安装 / 启动报“无法挂载系统镜像”（#448/#450，KPW4 491 MB）。
+# 办法同安装器的 vd_sys_reclaim（S21）：把同一个 loop 再挂到临时目录（内核给的是同一个文件系统），从那里 swapoff，再卸掉临时目录。
+# vd_swap_orphan_off <镜像文件名> [日志命令]：只处理“路径已不存在”的交换文件、只看后备文件名是这个镜像的 loop；
+# 返回 0 = 没有剩下这样的交换文件。独立的一段（不依赖 common.sh），stop / 修复脚本里各有一份一样的（tests 里核对一致）
+vd_swap_orphan_off() {
+    so_img=$1; so_lg=${2:-:}
+    # 同一棵摘下来的树上还有嵌套 loop（S24 / #456：插 USB 时 Kindle 把整个 /mnt/base-us 摘走，system.sqsh 的 loopd1 只剩盘内相对路径
+    # /system.sqsh）：它开着系统盘里的文件（vdloop 模式 1 还直接用着系统盘的块设备），系统盘的 loop 就一直摘不掉、也没有任何进程占着。
+    # 只摘“路径已不存在”的 *.sqsh、上面没挂文件系统的（Kindle 自己的 sqsh 路径都在）。
+    for so_b in /sys/block/loop*/loop/backing_file; do
+        so_f=; read -r so_f < "$so_b" 2>/dev/null || continue
+        case "$so_f" in /*.sqsh|/*.sqsh.new) [ -e "$so_f" ] && continue ;; *) continue ;; esac
+        so_x=${so_b%/loop/backing_file}; so_x=${so_x##*/}
+        so_dv=/dev/$so_x; [ -b "$so_dv" ] || so_dv=/dev/loop/${so_x#loop}
+        grep -q "^$so_dv " /proc/mounts 2>/dev/null && continue
+        losetup -d "$so_dv" 2>/dev/null && $so_lg "swap orphan: detached nested loop $so_x ($so_f: its disk is no longer mounted)"
+    done
+    so_gone=
+    for so_s in $(awk 'NR > 1 && $2 == "file" { print $1 }' /proc/swaps 2>/dev/null); do
+        case "$so_s" in /*) [ -e "$so_s" ] || so_gone="$so_gone $so_s" ;; esac
+    done
+    [ -n "$so_gone" ] || return 0
+    $so_lg "swap orphan: swap files whose disk is no longer mounted:$so_gone"
+    so_tm=/tmp/vd-swap-orphan.$$
+    for so_b in /sys/block/loop*/loop/backing_file; do
+        [ -n "$so_gone" ] || break
+        so_f=; read -r so_f < "$so_b" 2>/dev/null || continue
+        case "$so_f" in */"$so_img") ;; *) continue ;; esac
+        so_x=${so_b%/loop/backing_file}; so_x=${so_x##*/}
+        so_dv=/dev/$so_x; [ -b "$so_dv" ] || so_dv=/dev/loop/${so_x#loop}
+        mkdir -p "$so_tm" 2>/dev/null || break
+        if ! mount "$so_dv" "$so_tm" 2>/dev/null; then rmdir "$so_tm" 2>/dev/null; $so_lg "swap orphan: cannot mount $so_dv again"; continue; fi
+        so_left=
+        for so_s in $so_gone; do
+            if [ -e "$so_tm$so_s" ] && swapoff "$so_tm$so_s" 2>/dev/null; then $so_lg "swap orphan: $so_s on $so_x ($so_f) off"
+            else so_left="$so_left $so_s"; fi
+        done
+        so_gone=$so_left
+        umount "$so_tm" 2>/dev/null || umount -l "$so_tm" 2>/dev/null || true
+        rmdir "$so_tm" 2>/dev/null || true
+    done
+    [ -z "$so_gone" ] && return 0
+    $so_lg "swap orphan: still on:$so_gone"
+    return 1
+}
+# END vd_swap_orphan
+# 系统盘上的交换文件（$SYS/vdswap.img）还开着吗
+sys_swap_active() { [ -n "$SYS" ] && awk -v s="$SYS/" 'NR > 1 && index($1, s) == 1 { f = 1 } END { exit !f }' /proc/swaps 2>/dev/null; }
+# Android 还在吗：容器 init 还活着，或者还有根目录在系统盘上的进程
+android_alive() {
+    rd aa_p "$W/pid"; [ -n "$aa_p" ] && kill -0 "$aa_p" 2>/dev/null && return 0
+    for aa_d in /proc/[0-9]*; do
+        case "$(readlink $aa_d/root 2>/dev/null)" in "$SYS"|"$SYS"/*) return 0 ;; esac
+    done
+    return 1
+}
+# 系统盘上的交换文件一次关不掉（同 Mini S22，#448/#450）：以前接着就延迟卸载系统盘，交换文件就成了只剩相对路径、谁也关不掉的残留，
+# loop 一直摘不掉，下次安装 / 启动报“无法挂载系统镜像”。现在先确认 Android 已经停了（最多等 15 秒），放掉页缓存再关，试 3 次。
+# 返回 0 = 已经没有开着的；1 = 还开着（调用者不要延迟卸载系统盘：挂着的盘下次启动 / 安装还能正常关掉它）
+sys_swap_off_sure() {
+    sys_swap_active || return 0
+    # 这次停止已经认真试过一轮还关不掉：后面的调用只再试一次，不再等、不再重复记日志（停止流程里会调到两三次）
+    if [ -n "${SO_GAVE_UP:-}" ]; then
+        for so_s in $(awk -v s="$SYS/" 'NR > 1 && index($1, s) == 1 { print $1 }' /proc/swaps 2>/dev/null); do swapoff "$so_s" 2>/dev/null; done
+        sys_swap_active && return 1
+        vx_log "swapfile: off on a later try"; rm -f "$W/swapfile.on" 2>/dev/null; return 0
+    fi
+    so_i=0
+    while android_alive && [ $so_i -lt 30 ]; do usleep 500000 2>/dev/null || sleep 1; so_i=$((so_i + 1)); done
+    android_alive && vx_log "swapfile: android still running after 15 s, swap file on $SYS left on" && SO_GAVE_UP=1 && return 1
+    for so_try in 1 2 3; do
+        sync 2>/dev/null; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+        for so_s in $(awk -v s="$SYS/" 'NR > 1 && index($1, s) == 1 { print $1 }' /proc/swaps 2>/dev/null); do
+            if swapoff "$so_s" 2>/dev/null; then vx_log "swapfile: $so_s off (try $so_try, android stopped)"; rm -f "$W/swapfile.on" 2>/dev/null; fi
+        done
+        sys_swap_active || return 0
+        sleep 1
+    done
+    vx_log "swapfile: still on after 3 tries: $(awk 'NR > 1 { printf "%s(%s used) ", $1, $4 }' /proc/swaps) MemFree=$(awk '/^MemFree/ { print $2 }' /proc/meminfo) kB"
+    SO_GAVE_UP=1
+    return 1
+}
+# 停止日志在 /tmp（veradroid.sh 停止前把输出改到 /tmp/veradroid-stop.log：系统盘上的日志会让盘卸不掉）：重启就没了，
+# 诊断包里看不到。stop.sh 结束时复制一份尾巴到用户存储 $VD/logs/stop-run.log（诊断包在 /tmp 那份没有时取它）
+stoplog_keep() {
+    [ -s /tmp/veradroid-stop.log ] && [ -d "$VD/logs" ] || return 0
+    tail -c 65536 /tmp/veradroid-stop.log > "$VD/logs/stop-run.log.tmp" 2>/dev/null && mv -f "$VD/logs/stop-run.log.tmp" "$VD/logs/stop-run.log" 2>/dev/null
+    return 0
+}
 storage_umount() {
     sync 2>/dev/null || true
     img_release_nested
@@ -272,6 +404,194 @@ storage_umount() {
     done
     case "$dev" in /dev/loop*) losetup -d "$dev" 2>/dev/null || true ;; esac
 }
+# ---- 退出清理：结束这一轮留下的 VeraDroid 进程，卸系统盘失败时找占用者再清（反馈 #437）----
+# 以前 stop.sh 只杀“stop.sh 开始之前就在”的、命令行带 $VD/boot/ 的进程（本意是不误杀退出过程中用户又点的启动）。
+# 可退出流程自己（旧一轮的 veradroid.sh 和它的子 shell）在 stop.sh 开始以后还会派出子 shell，它们起得晚，被放过了，
+# 一直开着 $VD/boot 里的脚本和系统盘上的 $LOG：系统盘卸不掉、loop 摘不掉，插 USB 时 volumd 卸不掉 /mnt/base-us，
+# 电脑上是一个打不开的盘，只能强制重启（KPW5 5.19.2 用户自己查出来的）。
+# 现在按“是不是新点的启动”分，不再按起来的早晚分：
+#   新点的启动 = 命令行是 $VD/boot/veradroid.sh 的入口（不是 --exit / --in-ns / --in-chroot），而且（看 /proc/<pid>/environ，
+#   即进程 exec 时的环境，fork 出来的子 shell 和它一样）：
+#     · 有 VD_EXIT_WAIT=1：入口发现回 Kindle 还没做完，脱离出去等它（veradroid.sh 开头）；
+#     · VD_T0（入口脱离时记下的“点下去的时刻”，/proc/uptime 秒）不早于这次 stop.sh 开始的时刻；
+#     · 还没脱离（环境里没有 VERADROID_DETACHED：刚点下，或没有 setsid 的固件）、并且比 stop.sh 起得晚：照旧算新点的。
+#   这些和它们的子孙不动；其余命令行带 $VD/boot/ 的进程连同子孙（sleep、lipc-wait-event、timeout……命令行里没有 $VD/boot/，
+#   父进程一死被 init 收养，照样开着 $LOG）一律结束。
+#   另外不动：调用者自己和祖先（在等这次 stop）、调用者自己派出去的后台任务（framework_start 在后台把 Kindle 的服务起完）。
+# vx_mark：stop.sh 一开始调一次，记下开始的时刻
+vx_mark() {
+    VX_UP=; read -r VX_UP _ < /proc/uptime 2>/dev/null
+    VX_ST=$(awk '{print $22}' /proc/$$/stat 2>/dev/null)
+}
+# 结果同时写进用户存储上的 last-stop.log（系统盘卸了、强制重启以后也看得到；stop.sh 被调用时输出常常是 /dev/null）和内核日志
+vx_log() {
+    t "$*"
+    echo "veradroid: $*" > /dev/kmsg 2>/dev/null
+    [ -d "$VD" ] && echo "[$(date '+%F %T') up=$(cut -d' ' -f1 /proc/uptime)] $*" >> "$VD/last-stop.log" 2>/dev/null
+    return 0
+}
+# 读 /proc 时进程可能刚好退出：2>/dev/null 写在 < 前面（dash / busybox sh 先处理 <，报错就漏进日志）
+# 进程表：VX_PT=" pid:ppid pid:ppid …"（只用 shell 内建的 read，不为每个进程 fork）
+vx_ptab() {
+    VX_PT=
+    for vx_s in /proc/[0-9]*/stat; do
+        { read -r vx_l < "$vx_s"; } 2>/dev/null || continue
+        vx_p=${vx_l%% *}; vx_l=${vx_l##*) }
+        vx_l=${vx_l#* }; vx_l=${vx_l%% *}
+        VX_PT="$VX_PT $vx_p:$vx_l"
+    done
+}
+# $1 的全部子孙（按 VX_PT），追加到 VX_D
+vx_desc() {
+    vx_q=$1
+    while [ -n "$vx_q" ]; do
+        set -- $vx_q; vx_c=$1; shift; vx_q=$*
+        for vx_e in $VX_PT; do
+            [ "${vx_e#*:}" = "$vx_c" ] || continue
+            vx_n=${vx_e%%:*}
+            case "$VX_D " in *" $vx_n "*) continue ;; esac
+            VX_D="$VX_D $vx_n"; vx_q="$vx_q $vx_n"
+        done
+    done
+}
+# 是不是退出过程中新点的启动（规则见上）。$1 = pid，$2 = 命令行（NUL 换成空格）
+vx_newstart() {
+    case "$2" in *"$VD/boot/veradroid.sh"*) ;; *) return 1 ;; esac
+    case "$2" in *" --exit"*|*" --in-ns"*|*" --in-chroot"*) return 1 ;; esac
+    # 不用跨行的 case 模式 / ${x#*换行…}：老机型的 busybox 1.28 ash 解析不了（整个 common.sh 报 missing '}'，0.9.159 门禁起不来）
+    vx_env=$(tr '\000' '\n' 2>/dev/null < /proc/$1/environ)
+    printf '%s\n' "$vx_env" | grep -qx 'VD_EXIT_WAIT=1' && return 0
+    if printf '%s\n' "$vx_env" | grep -qx 'VERADROID_DETACHED=1'; then
+        vx_t=$(printf '%s\n' "$vx_env" | sed -n 's/^VD_T0=//p' | head -n 1)
+        if [ -n "$vx_t" ] && [ -n "$VX_UP" ]; then
+            awk -v a="$vx_t" -v b="$VX_UP" 'BEGIN { exit !(a + 0 >= b + 0) }'
+            return
+        fi
+        return 1
+    fi
+    vx_s=$(awk '{print $22}' /proc/$1/stat 2>/dev/null)
+    [ -n "$vx_s" ] && [ -n "$VX_ST" ] && [ "$vx_s" -gt "$VX_ST" ] 2>/dev/null
+}
+# 不能动的：本进程和祖先、本进程的子孙、新点的启动和它的子孙。结果在 VX_SKIP（前后带空格）
+vx_skipset() {
+    VX_SKIP=" $$ "; vx_a=$$
+    while [ -n "$vx_a" ] && [ "$vx_a" -gt 1 ] 2>/dev/null; do
+        vx_a=$(awk '/^PPid:/ {print $2}' /proc/$vx_a/status 2>/dev/null); [ -n "$vx_a" ] && VX_SKIP="$VX_SKIP$vx_a "
+    done
+    VX_D=; vx_desc $$; VX_SKIP="$VX_SKIP${VX_D# } "
+    VX_NEW=
+    for vx_d in $(grep -l -e "$VD/boot/veradroid.sh" /proc/[0-9]*/cmdline 2>/dev/null); do
+        vx_d=${vx_d%/cmdline}; vx_p=${vx_d#/proc/}
+        case "$VX_SKIP" in *" $vx_p "*) continue ;; esac
+        vx_newstart "$vx_p" "$(tr '\000' ' ' 2>/dev/null < $vx_d/cmdline)" || continue
+        VX_NEW="$VX_NEW $vx_p"
+    done
+    # grep -l 越不过 NUL 的机器（busybox 版本不同）：退回逐个看
+    if [ -z "$VX_NEW" ] && ! printf 'sh\000%s/boot/veradroid.sh\000' "$VD" | grep -q -e "$VD/boot/veradroid.sh" 2>/dev/null; then
+        for vx_d in /proc/[0-9]*; do
+            vx_p=${vx_d#/proc/}
+            case "$VX_SKIP" in *" $vx_p "*) continue ;; esac
+            vx_newstart "$vx_p" "$(tr '\000' ' ' 2>/dev/null < $vx_d/cmdline)" && VX_NEW="$VX_NEW $vx_p"
+        done
+    fi
+    for vx_p in $VX_NEW; do VX_D=; vx_desc $vx_p; VX_SKIP="$VX_SKIP$vx_p ${VX_D# } "; done
+}
+# 结束 $VX_K 里的进程：先 SIGCONT（被冻住 / SIGSTOP 的收不到 TERM），TERM，最多等 1 秒，再 KILL
+vx_kill() {
+    [ -n "$VX_K" ] || return 0
+    for vx_p in $VX_K; do kill -CONT $vx_p 2>/dev/null; kill $vx_p 2>/dev/null; done
+    vx_i=0
+    while [ $vx_i -lt 10 ]; do
+        vx_a=; for vx_p in $VX_K; do kill -0 $vx_p 2>/dev/null && { vx_a=1; break; }; done
+        [ -n "$vx_a" ] || break
+        usleep 100000 2>/dev/null || sleep 1; vx_i=$((vx_i + 1))
+    done
+    for vx_p in $VX_K; do kill -9 $vx_p 2>/dev/null; done
+    return 0
+}
+vx_cmd() { tr '\000' ' ' 2>/dev/null < /proc/$1/cmdline | cut -c1-${2:-70}; }
+# 卸系统盘之前：结束这一轮留下的、命令行带 $VD/boot/ 的进程和它们的子孙（见上）
+exit_sweep() {
+    vx_ptab; vx_skipset
+    VX_K=; vx_root=
+    for vx_d in /proc/[0-9]*; do
+        vx_p=${vx_d#/proc/}
+        case "$VX_SKIP" in *" $vx_p "*) continue ;; esac
+        case "$(tr '\000' ' ' 2>/dev/null < $vx_d/cmdline)" in *"$VD/boot/"*) ;; *) continue ;; esac
+        VX_K="$VX_K $vx_p"
+    done
+    vx_root=$VX_K
+    VX_D=; for vx_p in $vx_root; do vx_desc $vx_p; done
+    for vx_p in $VX_D; do
+        case "$VX_SKIP" in *" $vx_p "*) continue ;; esac
+        case " $VX_K " in *" $vx_p "*) continue ;; esac
+        VX_K="$VX_K $vx_p"
+    done
+    vx_msg=; for vx_p in $VX_K; do vx_msg="$vx_msg $vx_p:$(vx_cmd $vx_p 50)"; done
+    vx_kill
+    [ -n "$VX_K" ] && vx_log "stop: ended leftover VeraDroid processes still holding the user store:$vx_msg"
+    [ -n "$VX_NEW" ] && vx_log "stop: kept a start the user tapped during the exit:$(for vx_p in $VX_NEW; do printf ' %s' $vx_p; done)"
+    return 0
+}
+# 系统盘还挂着 / loop 还在
+# 用户存储（vfat）上我们自己的 loop：$VD/system.sqsh（旧布局，vdloop 模式 2 或普通 loop）、系统盘镜像。stop.sh 刚卸完挂载那一下
+# loop 还忙、摘不掉（kv-5136 模拟器：停止后 loopd0 还挂着 $VD/system.sqsh，过一会儿手动 losetup -d 就好了）。它开着 vfat 上的文件，
+# 插 USB 时 Kindle 卸不下 /mnt/base-us（S24 / #456）。没挂文件系统的就摘，最多再试 2 秒。返回 1 = 还有摘不掉的（记进日志）
+vd_userstore_loops_release() {
+    ul_i=0; ul_left=
+    while [ $ul_i -lt 10 ]; do
+        ul_left=
+        for ul_b in /sys/block/loop*/loop/backing_file; do
+            ul_f=; read -r ul_f < "$ul_b" 2>/dev/null || continue
+            case "$ul_f" in "$VD"/*|"$SYSTEM_IMG") ;; *) continue ;; esac
+            ul_x=${ul_b%/loop/backing_file}; ul_x=${ul_x##*/}; ul_dv=$(loop_dev $ul_x)
+            awk -v d="$ul_dv" -v e="/dev/$ul_x" '$1 == d || $1 == e { f = 1 } END { exit !f }' /proc/mounts 2>/dev/null && { ul_left="$ul_left $ul_x(mounted)"; continue; }
+            losetup -d "$ul_dv" 2>/dev/null
+            [ -n "$(cat "$ul_b" 2>/dev/null)" ] && ul_left="$ul_left $ul_x($ul_f)"
+        done
+        [ -n "$ul_left" ] || return 0
+        ul_i=$((ul_i + 1)); usleep 200000 2>/dev/null || sleep 1
+    done
+    t "storage: loops on the user store still attached after 2 s:$ul_left"
+    return 1
+}
+storage_held() { grep -q " $SYS " /proc/mounts 2>/dev/null || [ -n "$(img_loops)" ]; }
+# 卸系统盘失败以后：找出还开着系统盘或程序目录里文件的进程（cwd / root / 打开的文件 / 映射），记下是谁，是我们的就结束。
+# “我们的”：根目录 / 当前目录在系统盘上（容器进程），命令行带 $VD/ 或是 sleep / usleep，或者祖先里有命令行带 $VD/boot/ 的进程。
+# 别人的（Kindle 自己的进程开着 $VD 里的文件）、不能动的（调用者和祖先、新点的启动）只记下来，不动。
+exit_holders() {
+    vx_ptab; vx_skipset
+    VX_K=; vx_msg=; vx_other=; vx_kept=
+    for vx_d in /proc/[0-9]*; do
+        vx_p=${vx_d#/proc/}
+        [ "$vx_p" = "$$" ] && continue
+        vx_h=$(ls -l $vx_d/cwd $vx_d/root $vx_d/fd 2>/dev/null | grep -- "-> \($SYS\|$VD\)\(/\|\$\)" | head -n 1)
+        [ -n "$vx_h" ] || vx_h=$(grep -e " $SYS/" -e " $VD/" $vx_d/maps 2>/dev/null | head -n 1)
+        [ -n "$vx_h" ] || continue
+        vx_h=${vx_h##*-> }; vx_h=${vx_h##* }
+        vx_c=$(vx_cmd $vx_p 60)
+        # 不能动的（祖先在等这次 stop、新点的启动、本进程的后台任务）：只记下来
+        case "$VX_SKIP" in *" $vx_p "*) vx_kept="$vx_kept $vx_p:$vx_c($vx_h)"; continue ;; esac
+        vx_ours=
+        case "$(ls -l $vx_d/root $vx_d/cwd 2>/dev/null)" in *"-> $SYS"*) vx_ours=1 ;; esac
+        case "$vx_c" in *"$VD/"*|sleep\ *|usleep\ *|/bin/sleep\ *) vx_ours=1 ;; esac
+        if [ -z "$vx_ours" ]; then
+            vx_a=$vx_p; vx_i=0
+            while [ $vx_i -lt 12 ]; do
+                vx_a=$(for vx_e in $VX_PT; do [ "${vx_e%%:*}" = "$vx_a" ] && { echo "${vx_e#*:}"; break; }; done)
+                case "$vx_a" in ''|0|1) break ;; esac
+                case "$(tr '\000' ' ' 2>/dev/null < /proc/$vx_a/cmdline)" in *"$VD/boot/"*) vx_ours=1; break ;; esac
+                vx_i=$((vx_i + 1))
+            done
+        fi
+        if [ -n "$vx_ours" ]; then VX_K="$VX_K $vx_p"; vx_msg="$vx_msg $vx_p:$vx_c($vx_h)"
+        else vx_other="$vx_other $vx_p:$vx_c($vx_h)"; fi
+    done
+    vx_kill
+    vx_log "stop: system image still held after unmounting; holders ended:${vx_msg:- none}${vx_other:+ | not ours, left alone:$vx_other}${vx_kept:+ | caller / new start, not touched:$vx_kept}"
+    return 0
+}
+# ---- 退出清理 结束 ----
 W=/dev/shm/veradroid                       # 运行时状态（tmpfs，重启即消失）
 R=$SYS/rootfs                              # 系统根目录
 X=$W/kfb                                   # 宿主和系统之间的控制通道，容器里是 /dev/kfb
@@ -312,12 +632,78 @@ done
 [ -f "$VD/boot/lib/progress.sh" ] && . "$VD/boot/lib/progress.sh"
 
 t() { echo "[$(date +%H:%M:%S) up=$(cut -d' ' -f1 /proc/uptime)] $*"; }
+# 计时点（tools/bench/vdbench.sh 跑的时候才有 /dev/shm/vdperf；平时只是一次 [ -f ]，什么都不写；同 pw6 / k49）
+perf_mark() { [ -f /dev/shm/vdperf ] && t "perf: $*"; return 0; }
+# 关键耗时（S9）：512 MB 机型开机后为省电停了 logd，诊断包里没有 Android 日志，打开应用 / 切换 / 回 Kindle / 再进入 / 唤醒
+# 各要多久都量不到。宿主在已有的事件点上记一行到 $W/timing.log（tmpfs，只追加，超过 24 KB 截成后 12 KB），诊断包带上它。
+# 不起常驻进程、不加定时器。一行："月-日 时:分:秒 up=开机秒 事件 毫秒ms [说明]"，时间按 /proc/uptime（10 ms 一格）。
+# tm_up2ms <"秒.百分秒">：换成毫秒放进 TM_MS（认不出 = 空）。不 fork
+tm_up2ms() {
+    case "$1" in
+        *[!0-9.]*|.*|*.*.*) TM_MS= ;;
+        *.[0-9][0-9]) TM_MS=$(( ${1%.*} * 1000 + 1${1#*.} * 10 - 1000 )) ;;
+        *) TM_MS= ;;
+    esac
+}
+# TM_NOW = 开机以来的毫秒（读不到 = 空）。不 fork
+tm_now() { _tmu=; read -r _tmu _ 2>/dev/null < /proc/uptime; tm_up2ms "$_tmu"; TM_NOW=$TM_MS; }
+# tm_put 事件 毫秒 [说明]：记一个已经算好的耗时
+tm_put() {
+    case "$2" in ''|*[!0-9]*) return 0 ;; esac
+    [ -n "$W" ] && [ -d "$W" ] || return 0
+    _tmf=$W/timing.log
+    if [ -f "$_tmf" ] && [ "$(wc -c < "$_tmf" 2>/dev/null)" -gt 24576 ] 2>/dev/null; then
+        tail -c 12288 "$_tmf" 2>/dev/null | sed 1d > "$_tmf.t" 2>/dev/null && mv -f "$_tmf.t" "$_tmf"
+    fi
+    _tmu=; read -r _tmu _ 2>/dev/null < /proc/uptime
+    echo "$(date '+%m-%d %H:%M:%S' 2>/dev/null) up=$_tmu $1 $2ms${3:+ $3}" >> "$_tmf" 2>/dev/null
+    return 0
+}
+# tm_log 事件 起点毫秒 [说明]：从起点到现在。起点不对、或者超过 1 小时（中间睡过 / 起点是别的一回的）不记
+tm_log() {
+    case "$2" in ''|*[!0-9]*) return 0 ;; esac
+    tm_now; [ -n "$TM_NOW" ] || return 0
+    [ "$TM_NOW" -ge "$2" ] && [ $((TM_NOW - $2)) -lt 3600000 ] || return 0
+    # 计时区间里 Android 被冻结过（屏保、回 Kindle）：这个数不是真实耗时，行尾标 ~frozen，统计时剔除。exit 本身就包含冻结，不标
+    _tlf=; case "$1" in exit*) ;; *) read -r _tlf 2>/dev/null < $W/tm.frz ;; esac
+    case "$_tlf" in ''|*[!0-9]*) tm_put "$1" $((TM_NOW - $2)) "$3" ;;
+        *) if [ "$_tlf" -ge "$2" ]; then tm_put "$1" $((TM_NOW - $2)) "$3 ~frozen"; else tm_put "$1" $((TM_NOW - $2)) "$3"; fi ;;
+    esac
+}
+# 退出（stop.sh / do_exit）和存诊断时把 timing.log 最后 200 行存到用户存储 $VD/logs/timing.log（覆盖写，约 16 KB）：
+# $W 是内存盘，闪退 / 重启 Kindle 以后就没了，而那正是最想看的。第一行记 boot_id；换了一次开机（中间重启过）时先把上一次的
+# 挪成 timing.prev.log 再写，重启前那一轮不会被新一轮盖掉。这一轮还没有记录（刚重启后的 stop --stale）时什么都不动
+tm_save() {
+    [ -s "$W/timing.log" ] && [ -n "$VD" ] || return 0
+    _tsd=$VD/logs; mkdir -p "$_tsd" 2>/dev/null || return 0
+    _tsb=; read -r _tsb 2>/dev/null < /proc/sys/kernel/random/boot_id
+    _tso=; [ -f "$_tsd/timing.log" ] && read -r _tso 2>/dev/null < "$_tsd/timing.log"
+    [ -n "$_tso" ] && [ "$_tso" != "# boot $_tsb" ] && mv -f "$_tsd/timing.log" "$_tsd/timing.prev.log" 2>/dev/null
+    { echo "# boot $_tsb"; tail -n 200 "$W/timing.log"; } > "$_tsd/timing.log.t" 2>/dev/null && mv -f "$_tsd/timing.log.t" "$_tsd/timing.log" 2>/dev/null
+    rm -f "$_tsd/timing.log.t" 2>/dev/null
+    return 0
+}
+# 打开 / 切换应用的起点：命令监听收到 "fg 包名"（桌面点图标、切换器、任务栈变了）时记一行到 $W/tm.pend，看门狗下一轮
+# 用 ActivityManager 记的 lastVisibleTime 算出这个应用的窗口第一次画好用了多久（watchdog.sh tm_app_check）。
+# 前 3 秒内桌面发过 "appdirs 同一个包"（点图标打开）算 open，否则算 switch。在命令监听里跑：不 fork，一次 read、一次追加
+tm_fg_mark() {
+    case "$1" in ''|home|com.veradroid.home|com.veradroid.home.*|com.veradroid.ime|*[!A-Za-z0-9._]*) _tm_lf=; return 0 ;; esac
+    tm_now; [ -n "$TM_NOW" ] || return 0
+    # 同一个包 20 秒内又来一次（桌面先发的 fg 之后任务栈通知又报一遍）：只算第一次
+    case "$_tm_lf" in *" $1") _tmt=${_tm_lf%% *}; case "$_tmt" in ''|*[!0-9]*) ;; *) [ $((TM_NOW - _tmt)) -lt 20000 ] && return 0 ;; esac ;; esac
+    _tm_lf="$TM_NOW $1"
+    _tmk=switch
+    case "$_tm_ad" in *" $1") _tmt=${_tm_ad%% *}; case "$_tmt" in ''|*[!0-9]*) ;; *) [ $((TM_NOW - _tmt)) -lt 3000 ] && _tmk=open ;; esac ;; esac
+    echo "$TM_NOW $1 $_tmk" >> $W/tm.pend 2>/dev/null
+    return 0
+}
 # 只开关 Wi-Fi 接口、不动飞行模式和蓝牙（支持 disableInterfaces 的固件用它，否则退回 wirelessEnable）
-wifi_dis() { lipc-hash-prop com.lab126.cmd disableInterfaces </dev/null 2>/dev/null | sed -n "s/^[[:space:]]*$1 = (\([0-9]*\)).*/\1/p" | head -1; }
+wifi_dis() { vd_timeout 3 lipc-hash-prop com.lab126.cmd disableInterfaces </dev/null 2>/dev/null | sed -n "s/^[[:space:]]*$1 = (\([0-9]*\)).*/\1/p" | head -1; }
 wifi_state() {
-    wa=$(lipc-get-prop com.lab126.cmd wirelessEnable 2>/dev/null); wd=$(wifi_dis wifi)
+    wa=$(vd_timeout 3 lipc-get-prop com.lab126.cmd wirelessEnable 2>/dev/null)
+    [ "$wa" = 0 ] && { echo 0; return 0; }
+    wd=$(wifi_dis wifi)
     if [ -n "$wd" ]; then [ "$wd" = 0 ] && ww=1 || ww=0; else ww=${wa:-1}; fi
-    [ "$wa" = 0 ] && ww=0
     echo "$ww"
 }
 wifi_set() { # 0|1
@@ -341,6 +727,17 @@ wifi_wifid_heal() {
     vd_timeout 5 lipc-set-prop -i com.lab126.wifid enable 1 >/dev/null 2>&1 || true
     type t >/dev/null 2>&1 && t "wifi: wifid enable was 0 while Kindle Wi-Fi is on, handed back (enable=1)"
     return 0
+}
+# 锁屏 / 闲置时关了 Wi-Fi 接口，这时死机或强制重启：该恢复的标记（$W 在内存盘）没了，而 disableInterfaces 和 wifid enable=0 重启后还在——
+# Kindle 设置里 Wi-Fi 显示开着，网卡却没有，怎么重启都连不上，卸载了 VeraDroid 也一样（#736 Colorsoft，模拟器复现）。启动和卸载时都清掉。
+# 用户这次就是在 VeraDroid 里关的（重启 VeraDroid 时标记还在）不动。
+wifi_stale_heal() {
+    [ -f "$W/wifi.useroff" ] && return 0
+    if [ "$(wifi_dis wifi)" = 1 ]; then
+        wifi_restore_iface
+        type t >/dev/null 2>&1 && t "wifi: the Wi-Fi interface was left disabled by an earlier crash or forced reboot, handed back to Kindle"
+    fi
+    wifi_wifid_heal
 }
 wifi_restore_iface() {
     # Honor user's explicit Wi-Fi OFF inside VeraDroid when returning to Kindle (KT6/5.18+ bug fix)
@@ -375,7 +772,7 @@ wifi_restore_iface() {
         [ "$we" = 1 ] || vd_timeout 5 lipc-set-prop -i com.lab126.wifid enable 1 >/dev/null 2>&1 || true
     fi
 }
-alive() { [ -f "$1" ] && kill -0 "$(cat "$1" 2>/dev/null)" 2>/dev/null; }
+alive() { [ -f "$1" ] || return 1; _ap=; { read -r _ap < "$1"; } 2>/dev/null; [ -n "$_ap" ] && kill -0 "$_ap" 2>/dev/null; }
 # 当前（子）shell 的唯一临时后缀（写入变量 $1）：BusyBox ash / POSIX sh 的子 shell 共享父 $$，
 # 优先读 /proc/self/stat 首字段（当前子 shell 真实 PID，零 fork），无 /proc 时退化为随机字节或子进程 PID，再拼递增序号。
 _vd_uniq() { # out_var
@@ -415,7 +812,7 @@ vd_file_lock() { # target_file
         [ "$_vl_i" -ge "$_vl_max" ] && return 1
         # 陈旧锁清理：仅在 Linux（/proc 存在、能拿到真实子 shell PID）且等待 >= 200ms 后检查持有者是否已死
         if [ -n "$_vl_p" ] && [ "$_vl_i" -ge 10 ]; then
-            _vl_hp=$(cat "$_vl_d/pid" 2>/dev/null)
+            rd _vl_hp "$_vl_d/pid"
             case "$_vl_hp" in
                 '')
                     _vl_empty=$((_vl_empty + 1))
@@ -484,6 +881,14 @@ vd_timeout() {
     case $VD_TMO_STYLE in new) timeout "$vt_s" "$@" ;; old) timeout -t "$vt_s" "$@" ;; *) "$@" ;; esac
 }
 # 显示桥在检查和写之间退出时，打开 FIFO 写会一直等一个读者：限 3 秒，不让调用者（sleep_watch、解冻）卡死
+# 装着的微信读书包名（诊断收集、前台保护用）：墨水屏版 com.tencent.weread.eink 之外，还有手机版 com.tencent.weread、
+# 改过包名的 com.tencent.weread.einl 这类（用户诊断里只认 .eink，别的版本的包信息 / 帧统计都没收到）。
+# 按前缀在 packages.list 里找，最多 4 个；一个都没有（还没开机完成、文件读不到）就还是 com.tencent.weread.eink
+weread_pkgs() {
+    _wpk=$(sed -n 's/^\(com\.tencent\.weread[A-Za-z0-9_.]*\) .*/\1/p' "$SYS/data/system/packages.list" 2>/dev/null | head -4)
+    [ -n "$_wpk" ] || _wpk=com.tencent.weread.eink
+    echo $_wpk
+}
 epd_send() { [ -p $X/epd.fifo ] && alive $W/epd.pid || return 1; vd_timeout 3 sh -c 'echo "$1" > "$2"' sh "$*" $X/epd.fifo; }
 # 在 Android 里执行命令的前缀：平时用 nsenter 进容器的命名空间。3.0 内核（$W/mode=chroot）没有 /proc/PID/ns，
 # nsenter 用不了：chroot 到 /proc/<容器 init>/root——这个特殊链接直接落在容器（另一个挂载命名空间）的根上，
@@ -491,7 +896,7 @@ epd_send() { [ -p $X/epd.fifo ] && alive $W/epd.pid || return 1; vd_timeout 3 sh
 # 重要：after_boot 是后台子 shell，可能比容器活得更久。shell 里的 $P 会过期；必须优先用仍存活的 $W/pid，
 # 否则 nsenter 报 can't open '/proc/<dead>/root'，after_boot: install FAILED（用户日志 73301533302 等）。
 vd_in() {
-    p=$(cat $W/pid 2>/dev/null)
+    rd p "$W/pid"
     if ! { [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }; then
         p=$P
         if ! { [ -n "$p" ] && kill -0 "$p" 2>/dev/null; }; then
@@ -499,7 +904,7 @@ vd_in() {
         fi
     fi
     P=$p
-    if [ "$(cat $W/mode 2>/dev/null)" = chroot ]; then echo "chroot /proc/$p/root"
+    if fis "$W/mode" chroot; then echo "chroot /proc/$p/root"
     else echo "nsenter -t $p -m -u -i -n -p -r -w"; fi
 }
 # 屏幕中间提示一行（启动 / 返回 / 错误），只在界面已暂停时用
@@ -508,7 +913,8 @@ vd_in() {
 [ -f "$VD/boot/lib/usb.sh" ] && . "$VD/boot/lib/usb.sh"             # 插 USB 线时问要不要切换到 USB 传输（cmd usbswitch）
 [ -f "$VD/boot/lib/saver.sh" ] && . "$VD/boot/lib/saver.sh"         # 屏保挑选（桌面写的选择文件）
 case "$0" in */veradroid.sh) ST_START=1 ;; esac                    # 只有真正启动 Android 时才做“下次启动时扩容”
-splash() { [ -x "$FBINK" ] && "$FBINK" -q -c -m -M -t regular=$KFONT,px=${2:-44} "$1" 2>/dev/null; }
+# OWN_PAGE：屏幕上现在是我们自己的提示页。framework_stop 存“Kindle 画面”时看它，免得回 Kindle 时把提示页贴回来
+splash() { OWN_PAGE=1; [ -x "$FBINK" ] && "$FBINK" -q -c -m -M -t regular=$KFONT,px=${2:-44} "$1" 2>/dev/null; }
 # 没能启动 / 不启动时告诉用户为什么。书库点“启动”之后、Kindle 界面停下来之前出的错，屏幕上是书库和启动器的“正在打开”：
 # 以前用 splash 写一行，5 秒后脚本退出、书库重画就盖掉了（pw5-5192 模拟器上一帧都没截到）；中文交给 eips 根本画不出来。
 # 用户看到的就是“点了没反应”。现在：整屏写原因（中文 + 英文）和日志位置，每 5 秒重画、停留约 15 秒（启动器还开着，书库不重画），
@@ -524,11 +930,37 @@ vd_slog() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S') up=$(cut -d' ' -f1 /proc/uptime)] $*" 2>/dev/null >> "$VD_START_LOG"
     return 0
 }
-# 界面语言（docs/i18n.md）：桌面“设置 → 语言”写 settings.conf 的 VD_LANG=zh|en|ja；没有这一项 = auto（中英两段一起显示，老样子）
+# 界面语言（docs/i18n.md 2.6）：桌面“设置 → 语言”写 settings.conf 的 VD_LANG=zh|en|ja；没有这一项（跟随系统）时按桌面实际在用的语言：
+# 桌面是英文 / 日文 → en / ja；桌面是中文或者看不出来 → auto（和以前一样：中文画面，原因提示中英两段一起）
 vd_lang() {
     vl=${VD_LANG:-}
     [ -n "$vl" ] || vl=$(sed -n 's/^VD_LANG=//p' "$SYS/settings.conf" 2>/dev/null | tail -1)
-    case "$vl" in zh|en|ja) echo "$vl" ;; *) echo auto ;; esac
+    case "$vl" in zh|en|ja) echo "$vl"; return 0 ;; esac
+    vl=$(vd_desk_lang 2>/dev/null)
+    case "$vl" in en|ja) echo "$vl" ;; *) echo auto ;; esac
+}
+# 桌面“跟随系统”时用的语言 = Android 的系统语言（L.java resolve 同一套：zh* 中文、ja* 日文、其它英文）。直接读 Android 自己存的那一份：
+# 安装器全新安装时就按 Kindle 的语言写好了，第一次开机也读得到。.bak 在 = Android 正写到一半，旧的那份才是完整的。
+# 系统盘没挂上（还没挂 / 已经卸了）时用 veradroid/state/lang 里的副本。都没有就什么都不输出
+vd_desk_lang() {
+    dl_f=$SYS/data/system/users/0/settings_system.xml
+    [ -s "$dl_f.bak" ] && dl_f=$dl_f.bak
+    dl=$(sed -n 's/.*name="system_locales" value="\([^"]*\)".*/\1/p' "$dl_f" 2>/dev/null | head -1)
+    [ -n "$dl" ] || dl=$(head -c 16 "$SYS/data/property/persist.sys.locale" 2>/dev/null)
+    [ -n "$dl" ] || dl=$(head -c 8 "${VD_LANG_COPY:-/mnt/base-us/veradroid/state/lang}" 2>/dev/null)
+    case "$dl" in ''|auto*) ;; zh*) echo zh ;; ja*) echo ja ;; *) echo en ;; esac
+}
+# 副本：安装器、管理工具和系统盘没挂上时的提示用。设置发布时、停止时（卸系统盘之前）各存一次；内容没变不写，看不出来就留着原来的
+vd_lang_save() {
+    ls_f=${VD_LANG_COPY:-/mnt/base-us/veradroid/state/lang}; ls_l=$(vd_lang)
+    [ "$ls_l" != auto ] || ls_l=$(vd_desk_lang)
+    [ -n "$ls_l" ] && [ "$(cat "$ls_f" 2>/dev/null)" != "$ls_l" ] || return 0
+    { mkdir -p "${ls_f%/*}" && echo "$ls_l" > "$ls_f.tmp" && mv -f "$ls_f.tmp" "$ls_f"; } 2>/dev/null || true
+}
+# Kindle 自己的语言（和安装器 vp_lang 同一套）：桌面选回“跟随系统”、又不记得原来的系统语言时用。读不到 = zh
+vd_kindle_lang() {
+    kl=$(sed -n 's/^[A-Z_]*LANG=//p;s/^LC_ALL=//p' "${VD_KLOCALE:-/var/local/system/locale}" 2>/dev/null | head -1 | tr -d ' "\r')
+    case "$kl" in ja*) echo ja ;; zh*|'') echo zh ;; [a-z][a-z]*) echo en ;; *) echo zh ;; esac
 }
 # 按语言挑一句：vd_tr "中文" "English" ["日本語"]。auto = 中文、空一行、英文；日文没给时查 boot/notice-ja.txt（英文<TAB>日文），再没有用英文
 vd_tr() {
@@ -541,8 +973,8 @@ vd_tr() {
     esac
 }
 vd_notice() { # 中文 英文 [秒数，默认 15] [日文，不给就查 notice-ja.txt]
-    t "notice: $2"
-    vd_slog "NOT STARTED: $2 | $1"
+    t "notice: $2"; OWN_PAGE=1
+    vd_slog "${VN_TAG:-NOT STARTED}: $2 | $1"
     vn_s=${3:-15}; vn_i=0
     vn_msg=$(vd_tr "$1" "$2" "$4"); vn_log=$(vd_tr "日志" "Log" "ログ"); [ "$(vd_lang)" = auto ] && vn_log="日志 log"
     while :; do
@@ -643,7 +1075,19 @@ docs_snapshot() { docs_list > $W/docs.before 2>/dev/null; }
 docs_verify() { # list [why]
     [ -s "$1" ] || return 0
     dv_m=$W/docs.missing; : > $dv_m
-    while IFS= read -r f; do [ -e "$DOCS_DIR/../$f" ] || [ -L "$DOCS_DIR/../$f" ] || printf '%s\n' "$f" >> $dv_m; done < "$1"
+    # 旧名字的书库入口“VeraDroid 启动.sh”（和书库给它建的 .sdr）是安装器自己换成 VeraDroid.sh 的，不是用户的文件：清单里有它
+    #（安装前记的）也不算丢。以前全新安装后第一次开机报 “DOCUMENTS LOSS: 1 of 1”，还把它从备份恢复回来，书库里两个入口（走查 12-23）。
+    while IFS= read -r f; do
+        case "$f" in "documents/VeraDroid 启动.sh"|"documents/VeraDroid 启动.sdr/"*|"documents/VeraDroid 启动.sh.sdr/"*) continue ;; esac   # 老机型的书库建的是 “….sh.sdr/”（走查 0.9.198）
+        # Kindle 自己的崩溃记录（和索引给它建的 .sdr）回到 Kindle 时被 fw_tidy_crash 挪去 kindle-crash/：不是用户的文件，不算丢。
+        # 以前更新后报 “DOCUMENTS LOSS: 24 of 63”，还从备份把它们放回书库（走查 2.0.205 / Mini 0.4.121，PW5）。只有名字里带
+        # _crash_ 的才去核对命名（fw_is_crash_dump 要起一个 grep，书多时不能每个文件都起）
+        case "$f" in *_crash_*)
+            dv_t=${f#documents/}; dv_t=${dv_t%%/*}
+            type fw_is_crash_dump >/dev/null 2>&1 && fw_is_crash_dump "$dv_t" && continue ;;
+        esac
+        [ -e "$DOCS_DIR/../$f" ] || [ -L "$DOCS_DIR/../$f" ] || printf '%s\n' "$f" >> $dv_m
+    done < "$1"
     [ -s $dv_m ] || return 0
     dv_n=$(wc -l < $dv_m | tr -d ' '); dv_all=$(wc -l < "$1" | tr -d ' ')
     dv_msg="!!! DOCUMENTS LOSS: $dv_n of $dv_all files in the Kindle library are gone (${2:-check})"
@@ -671,13 +1115,16 @@ docs_verify() { # list [why]
 # 能当场修的修掉，修不掉的大声记下来：写进 $VD/last-stop.log（USB 里的 veradroid/last-stop.log，系统盘卸了也看得到）和内核日志。
 #   $1 = stop（完全退出：不应该再有任何挂载 / loop / 占用）| freeze（冻结返回：系统盘按设计还挂着，只查 Kindle 自己的进程）
 userstore_check() {
-    uc_mode=${1:-stop}; uc_bad=; uc_fixed=
+    uc_mode=${1:-stop}; uc_bad=; uc_fixed=; uc_pwr=
+    _uc_proc=${UC_PROC:-/proc}
     # 1. volumd（管 USB 连接和用户存储）/ awesome 还停在 SIGSTOP：补发 SIGCONT
     for uc_n in volumd awesome; do
+        # 为 USB 大容量存储按住的 volumd（framework.sh usb_hold_volumd）：负责进程系统盘卸完自己放开，这里不算残留
+        [ "$uc_n" = volumd ] && type usb_hold_active >/dev/null 2>&1 && usb_hold_active && continue
         for uc_p in $(pidof $uc_n 2>/dev/null); do
-            [ "$(awk '/^State:/ {print $2}' /proc/$uc_p/status 2>/dev/null)" = T ] || continue
-            kill -CONT $uc_p 2>/dev/null; usleep 200000 2>/dev/null
-            if [ "$(awk '/^State:/ {print $2}' /proc/$uc_p/status 2>/dev/null)" = T ]; then uc_bad="$uc_bad $uc_n($uc_p)=still-stopped"
+            [ "$(awk '/^State:/ {print $2}' "$_uc_proc/$uc_p/status" 2>/dev/null)" = T ] || continue
+            kill -CONT $uc_p 2>/dev/null; usleep 200000 2>/dev/null || true
+            if [ "$(awk '/^State:/ {print $2}' "$_uc_proc/$uc_p/status" 2>/dev/null)" = T ]; then uc_bad="$uc_bad $uc_n($uc_p)=still-stopped"
             else uc_fixed="$uc_fixed $uc_n($uc_p)=was-stopped"; fi
         done
     done
@@ -689,25 +1136,96 @@ userstore_check() {
     fi
     if [ "$uc_mode" = stop ]; then
         # 3. 系统盘 / 容器的挂载、loop 设备还在：USB 大容量存储模式的机型上 Kindle 卸不掉用户存储，电脑上就是一个打不开的盘
-        uc_m=$(awk -v d="$SYS" '$2 == d || index($2, d "/") == 1 { n++ } END { print n + 0 }' /proc/mounts)
-        [ "$uc_m" -gt 0 ] && uc_bad="$uc_bad mounts-under-system-image=$uc_m($(awk -v d="$SYS" '$2 == d || index($2, d "/") == 1 { printf "%s,", $2 }' /proc/mounts | cut -c1-300))"
+        uc_m=$(awk -v d="$SYS" '$2 == d || index($2, d "/") == 1 { n++ } END { print n + 0 }' "$_uc_proc/mounts" 2>/dev/null)
+        [ "${uc_m:-0}" -gt 0 ] && uc_bad="$uc_bad mounts-under-system-image=$uc_m($(awk -v d="$SYS" '$2 == d || index($2, d "/") == 1 { printf "%s,", $2 }' "$_uc_proc/mounts" 2>/dev/null | cut -c1-300))"
         uc_l=$(img_loops | tr '\n' ' '); [ -n "$uc_l" ] && uc_bad="$uc_bad loop-still-attached=$uc_l"
         # 4. 谁还开着系统盘 / 程序目录里的文件（只在上面发现残留时才扫：要看每个进程的 fd，慢）
         if [ -n "$uc_bad" ]; then
-            for uc_d in /proc/[0-9]*; do
-                uc_p=${uc_d#/proc/}; [ "$uc_p" = "$$" ] && continue
-                uc_h=$(ls -l $uc_d/cwd $uc_d/root $uc_d/fd 2>/dev/null | grep -c -- "-> \($SYS\|$VD\)\(/\|\$\)")
-                [ "${uc_h:-0}" -gt 0 ] && uc_bad="$uc_bad holder=$uc_p:$(tr '\000' ' ' < $uc_d/cmdline 2>/dev/null | cut -c1-70)"
+            for uc_d in "$_uc_proc"/[0-9]*; do
+                uc_p=${uc_d##*/}; [ "$uc_p" = "$$" ] && continue
+                uc_h=$(ls -l "$uc_d/cwd" "$uc_d/root" "$uc_d/fd" 2>/dev/null | grep -c -- "-> \($SYS\|$VD\)\(/\|\$\)")
+                [ "${uc_h:-0}" -gt 0 ] && uc_bad="$uc_bad holder=$uc_p:$(tr '\000' ' ' < "$uc_d/cmdline" 2>/dev/null | cut -c1-70)"
             done
         fi
+        # 5. S26（#471 / #474）：完全退出后的休眠 / 省电自检与兜底修复
+        _uc_ssh=${UC_SSH_KEEPAWAKE:-/var/tmp/veradroid-ssh/keep-awake}
+        if command -v lipc-get-prop >/dev/null 2>&1; then
+            uc_pss=$(vd_timeout 3 lipc-get-prop com.lab126.powerd preventScreenSaver 2>/dev/null | tr -dc '0-9')
+            if [ -n "$uc_pss" ] && [ "$uc_pss" != 0 ]; then
+                if [ -f "$_uc_ssh" ]; then
+                    uc_pwr="$uc_pwr pss=${uc_pss}(ssh)"
+                else
+                    vd_timeout 3 lipc-set-prop -i com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1 \
+                        || vd_timeout 3 lipc-set-prop com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1 || true
+                    uc_pss2=$(vd_timeout 3 lipc-get-prop com.lab126.powerd preventScreenSaver 2>/dev/null | tr -dc '0-9')
+                    if [ "$uc_pss2" = 0 ]; then
+                        uc_fixed="$uc_fixed preventScreenSaver=${uc_pss}->0"
+                        uc_pwr="$uc_pwr pss=0"
+                    else
+                        uc_bad="$uc_bad preventScreenSaver=${uc_pss2:-$uc_pss}"
+                        uc_pwr="$uc_pwr pss=${uc_pss2:-$uc_pss}"
+                    fi
+                fi
+            else
+                uc_pwr="$uc_pwr pss=${uc_pss:-?}"
+            fi
+        fi
+        _uc_wlf=${UC_WAKE_LOCK:-/sys/power/wake_lock}
+        if [ -r "$_uc_wlf" ]; then
+            uc_wl=$(tr '\n\r\t' '   ' < "$_uc_wlf" 2>/dev/null | sed 's/^ *//; s/ *$//; s/  */ /g' | cut -c1-120)
+            uc_pwr="$uc_pwr wake_lock=${uc_wl:-none}"
+        fi
+        uc_vs=
+        for uc_p in $(pidof volumd 2>/dev/null); do
+            _uc_s=$(awk '/^State:/ {print $2}' "$_uc_proc/$uc_p/status" 2>/dev/null)
+            [ -n "$_uc_s" ] && uc_vs="${uc_vs:+$uc_vs,}$_uc_s"
+        done
+        [ -n "$uc_vs" ] && uc_pwr="$uc_pwr volumd=$uc_vs"
+        _uc_cpud=${UC_CPUFREQ_DIR:-/sys/devices/system/cpu}
+        uc_gov0=
+        for uc_gf in "$_uc_cpud"/cpu[0-9]*/cpufreq/scaling_governor; do
+            [ -r "$uc_gf" ] || continue
+            uc_g=$(cat "$uc_gf" 2>/dev/null | tr -d '\r\n ')
+            [ -n "$uc_g" ] || continue
+            if [ "$uc_g" = performance ]; then
+                _uc_af="${uc_gf%scaling_governor}scaling_available_governors"
+                _uc_avail=$(cat "$_uc_af" 2>/dev/null)
+                # 这个内核除了 performance 没有别的调速器可选（有的老固件就是这样，#557 / #560 PW4 5.10.2：硬写一个不存在的
+                # ondemand，写不进去，报成“没恢复”）：那 performance 就是原生状态，不算问题、不去改。读不到可选列表时照旧试 ondemand。
+                uc_def=
+                case " $_uc_avail " in
+                    *" ondemand "*) uc_def=ondemand ;;
+                    *" interactive "*) uc_def=interactive ;;
+                    *" schedutil "*) uc_def=schedutil ;;
+                    *" conservative "*) uc_def=conservative ;;
+                    "  ") uc_def=ondemand ;;
+                esac
+                if [ -z "$uc_def" ]; then
+                    [ -n "$uc_gov0" ] || { uc_gov0=$uc_g; uc_pwr="$uc_pwr gov_avail=$(echo $_uc_avail | tr ' ' ',')"; }
+                    continue
+                fi
+                echo "$uc_def" > "$uc_gf" 2>/dev/null || true
+                uc_g2=$(cat "$uc_gf" 2>/dev/null | tr -d '\r\n ')
+                _uc_cn=${uc_gf%/cpufreq/scaling_governor}; _uc_cn=${_uc_cn##*/}
+                if [ "$uc_g2" != performance ] && [ -n "$uc_g2" ]; then
+                    uc_fixed="$uc_fixed cpufreq($_uc_cn)=performance->$uc_g2"
+                    uc_g=$uc_g2
+                else
+                    uc_bad="$uc_bad cpufreq($_uc_cn)=performance"
+                fi
+            fi
+            [ -n "$uc_gov0" ] || uc_gov0=$uc_g
+        done
+        [ -n "$uc_gov0" ] && uc_pwr="$uc_pwr gov=$uc_gov0"
     fi
-    uc_line="[$(date '+%F %T') up=$(cut -d' ' -f1 /proc/uptime)] after $uc_mode:"
+    uc_line="[$(date '+%F %T') up=$(cut -d' ' -f1 "$_uc_proc/uptime" 2>/dev/null)] after $uc_mode:"
     if [ -n "$uc_bad" ]; then
         uc_line="$uc_line USER STORE / USB NOT CLEAN:$uc_bad${uc_fixed:+ | repaired:$uc_fixed}"
         echo "veradroid: $uc_line" > /dev/kmsg 2>/dev/null
     elif [ -n "$uc_fixed" ]; then uc_line="$uc_line repaired:$uc_fixed"
     elif [ "$uc_mode" = freeze ]; then uc_line="$uc_line kindle processes running (android frozen, system image stays mounted)"
     else uc_line="$uc_line clean (volumd running, nothing of VeraDroid left on the user store)"; fi
+    [ -n "$uc_pwr" ] && uc_line="$uc_line | pwr:$uc_pwr"
     t "$uc_line"
     if [ -d "$VD" ]; then
         _vd_uniq uc_u; uc_t="$VD/last-stop.log.tmp.$uc_u"

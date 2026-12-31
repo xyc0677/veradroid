@@ -99,11 +99,14 @@ done
 [ -f "$T/outside/secret.tgz" ] && [ -f "$B/user-backup-KEEP-20261101.tgz" ] && [ -f "$B/notes.txt" ] && [ -f "$R/vd18-keep/x.tgz" ] || bad "refused deletes touched files"
 [ -L "$B/user-backup-20261119-000000.tgz" ] || bad "symlink removed"
 # 安装进行中：全部不能删
-mkdir -p "$ST/install.lock"; echo $$ > "$ST/install.lock/pid"
+# 锁的持有者要真是安装器（看 /proc/<pid>/cmdline），所以起一个名字像的进程
+echo 'sleep 60 & echo $! > "$1"; wait' > "$T/bootstrap.sh"; sh "$T/bootstrap.sh" "$T/bs.kid" >/dev/null 2>&1 & bs=$!
+mkdir -p "$ST/install.lock"; echo $bs > "$ST/install.lock/pid"
 run vb_info > "$T/info"; grep -q '^busy=1$' "$T/info" || bad "busy not reported during an install"
 [ "$(grep -c '\.lock=install$' "$T/info")" = 6 ] || bad "not every item locked during an install"
 run "vb_del all" > "$T/out"; grep -q '^deleted=0$' "$T/out" && grep -q '^error=inuse$' "$T/out" || bad "delete all during an install: $(tr '\n' ' ' < "$T/out")"
 rm -rf "$ST/install.lock"
+kill $bs "$(cat "$T/bs.kid")" 2>/dev/null
 # 书库核对之前：这次的备份和书库数据库不能删，别的能删
 printf 'stamp=20261118-221500\nmode=full\nkind=full\nresult=ok\nfile=user-backup-20261118-221500.tgz\n' > "$ST/backup.last"
 echo docs/a.epub > "$ST/docs-manifest"

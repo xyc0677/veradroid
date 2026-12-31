@@ -43,6 +43,50 @@ class CoverView extends View {
     @Override protected void onDraw(Canvas c) {
         int w = getWidth(), h = getHeight();
         if (w <= 0 || h <= 0) return;
+        if (book.isStack()) { drawStack(c, w, h); return; }
+        drawBook(c, w, h);
+    }
+
+    /**
+     * R39 一摞：后面两道叠影（白底黑框，往右上错开），前面是第一卷的封面，右上角“已读/总数”角标。
+     * 静态画法，不加动画；整格还是一个 View。
+     */
+    private void drawStack(Canvas c, int w, int h) {
+        int off = Math.max(4, Math.min(w, h) / 26);
+        paint.setStyle(Paint.Style.FILL);
+        for (int k = 2; k >= 1; k--) {
+            // 第 k 层叠影：比封面往右、往上各错开 k 格
+            float l = off * k, t = off * (2 - k), r = w - off * (2 - k), b = h - off * k;
+            paint.setColor(Color.WHITE);
+            c.drawRect(l, t, r, b, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setColor(Color.BLACK);
+            paint.setStrokeWidth(Math.max(1, off / 3));
+            c.drawRect(l + 0.5f, t + 0.5f, r - 0.5f, b - 0.5f, paint);
+            paint.setStyle(Paint.Style.FILL);
+        }
+        int fw = w - off * 2, fh = h - off * 2;
+        c.save();
+        c.translate(0, off * 2);
+        c.clipRect(0, 0, fw, fh);
+        drawBook(c, fw, fh);
+        c.restore();
+        // 角标：已读卷数 / 总卷数
+        String s = book.volsDone + "/" + book.vols.size();
+        float bs = Math.max(20f, w / 11f);
+        text.setTextSize(bs);
+        text.setFakeBoldText(true);
+        float tw = text.measureText(s), px = bs * 0.45f, bh = bs * 1.45f;
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(Color.BLACK);
+        c.drawRect(fw - tw - 2 * px, off * 2, fw, off * 2 + bh, paint);
+        text.setColor(Color.WHITE);
+        c.drawText(s, fw - tw - px, off * 2 + bh - bs * 0.38f, text);
+        text.setColor(Color.BLACK);
+        text.setFakeBoldText(false);
+    }
+
+    private void drawBook(Canvas c, int w, int h) {
         // 方块风格是圆角框：封面也按圆角裁掉四个角，边框画成圆角（#271：方角封面盖住了外框的圆角）
         boolean round = Blocks.on(getContext()) && !(getParent() instanceof Blocks.RoundBox);
         float rad = round ? Math.min(Blocks.radius(getContext()), Math.min(w, h) / 6f) : 0;
@@ -76,7 +120,7 @@ class CoverView extends View {
             if (round) c.drawRoundRect(new android.graphics.RectF(half, half, w - half, h - half), rad, rad, paint);
             else c.drawRect(half, half, w - half, h - half, paint);
         }
-        if (badge && (book.percent > 0 || book.lastRead > 1)) {
+        if (badge && !book.isStack() && (book.percent > 0 || book.lastRead > 1)) {
             String s = book.percent >= 100 ? "已读" : book.percent + "%";
             float bs = Math.max(20f, w / 11f);   // 小封面上也要看得清
             text.setTextSize(bs);
@@ -87,6 +131,19 @@ class CoverView extends View {
             text.setColor(Color.WHITE);
             c.drawText(s, w - tw - px, bh - bs * 0.38f, text);
             text.setColor(Color.BLACK);
+            // 在读的书底边一道细进度条（白底黑条，外面一圈黑线），一眼看出读到哪；读完的只看角标“已读”
+            if (book.percent > 0 && book.percent < 100) {
+                float ph = Math.max(4f, h / 60f), y0 = h - ph - Math.max(2f, ph / 2);
+                float x0 = Math.max(3f, w / 20f), x1 = w - x0;
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(Color.WHITE);
+                c.drawRect(x0, y0, x1, y0 + ph, paint);
+                paint.setColor(Color.BLACK);
+                c.drawRect(x0, y0, x0 + (x1 - x0) * book.percent / 100f, y0 + ph, paint);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(1);
+                c.drawRect(x0, y0, x1, y0 + ph, paint);
+            }
         }
         paint.setStyle(Paint.Style.FILL);
         if (saved >= 0) c.restoreToCount(saved);

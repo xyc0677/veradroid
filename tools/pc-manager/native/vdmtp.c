@@ -13,6 +13,8 @@
  * 失败时输出 {"ok":false,"error":"<代码>","msg":"..."}；代码：nodevice / busy / connect / notfound / io / usage。
  * put / get 进行中在 stderr 输出 "P <已传> <总数>" 行，供界面显示进度。
  */
+#include "config.h"          /* libmtp 源码目录里的，和静态链接的 libmtp.a 是同一份 */
+#include "libusb-glue.h"     /* PTP_USB：libmtp 的内部结构，见 no_reset_on_close() */
 #include <libmtp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,16 +50,29 @@ static int fail(const char *code, const char *msg) {
     return 1;
 }
 
+/*
+ * 关掉设备时不要重置 USB（反馈 #548）。libmtp 1.1.23 把 PW6 的 1949:9981 记成 Kindle Scribe 并带 FORCE_RESET_ON_CLOSE，
+ * 于是每次 LIBMTP_Release_Device 都 libusb_reset_device；在 macOS 上那等于重新枚举，Kindle 不停断开又连上。
+ * 只在打开前清 rawdevice 的标志不够：打开时设备自报 android.com 扩展的话，libmtp 会把 ANDROID_BUGS 整组再加回来，
+ * 所以打开前清一次（打开失败的路上也会关设备），打开后在 libmtp 自己那份里再清一次。
+ */
+#define KINDLE_VID 0x1949
+static void no_reset_on_close(LIBMTP_device_entry_t *e) {
+    if (e->vendor_id == KINDLE_VID) e->device_flags &= ~DEVICE_FLAG_FORCE_RESET_ON_CLOSE;
+}
+
 static int open_dev(void) {
     LIBMTP_raw_device_t *raw = NULL;
     int n = 0, pick = 0;
     LIBMTP_error_number_t e = LIBMTP_Detect_Raw_Devices(&raw, &n);
     if (e == LIBMTP_ERROR_NO_DEVICE_ATTACHED || n <= 0) return fail("nodevice", "没有发现 MTP 设备");
     if (e != LIBMTP_ERROR_NONE) return fail("connect", "扫描 USB 设备出错");
-    for (int i = 0; i < n; i++) if (raw[i].device_entry.vendor_id == 0x1949) { pick = i; break; }
+    for (int i = 0; i < n; i++) if (raw[i].device_entry.vendor_id == KINDLE_VID) { pick = i; break; }
+    no_reset_on_close(&raw[pick].device_entry);
     rawdev = raw[pick];
     dev = LIBMTP_Open_Raw_Device_Uncached(&raw[pick]);
     if (!dev) return fail("busy", "设备被别的程序占用，或打不开");
+    no_reset_on_close(&((PTP_USB *)dev->usbinfo)->rawdevice.device_entry);
     if (LIBMTP_Get_Storage(dev, LIBMTP_STORAGE_SORTBY_NOTSORTED) != 0 || !dev->storage) {
         LIBMTP_Release_Device(dev); dev = NULL;
         return fail("nostorage", "读不到设备存储（Kindle 可能锁屏了，请解锁后重试）");

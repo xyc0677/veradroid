@@ -39,6 +39,32 @@ final class CommunityProf {
         return b.toString();
     }
 
+    /**
+     * 社区那套（只有几个显示键）叠在这个应用现在的内置推荐上再存：用户的一行整体代替内置的一行（appprof.sh），
+     * 以前只存社区的几个键，内置推荐里的 OEC_*（关惯性、黑边弹窗……）、KFB_SCROLLDU 等就跟着没了。
+     * 和内置一样的值宿主照内置推荐处理（用户全局设过就听全局的），不一样的才算这个应用单独的。
+     */
+    static String overBuiltin(String builtin, String community) {
+        Map<String, String> m = AppProf.parse(builtin);
+        Map<String, String> c = AppProf.parse(community);
+        if (c.containsKey("KFB_SMOOTH") || c.containsKey("KFB_MODE")) { m.remove("KFB_SMOOTH"); m.remove("KFB_MODE"); }   // 两套刷新档位不混
+        m.putAll(c);
+        StringBuilder b = new StringBuilder();
+        for (Map.Entry<String, String> e : m.entrySet()) {
+            if (b.length() > 0) b.append(';');
+            b.append(e.getKey()).append('=').append(e.getValue());
+        }
+        return b.toString();
+    }
+
+    /** “应用优化”里点了“恢复默认”：用过社区那套的应用以后不再自动套用（以前 7 天后重试，社区的设置又回来了）。 */
+    static void declined(Context c, String pkg) {
+        if (c == null || pkg == null || pkg.length() == 0) return;
+        SharedPreferences sp = p(c.getApplicationContext());
+        if (!sp.contains("cprof_applied_" + pkg)) return;
+        sp.edit().putLong("cprof_try_" + pkg, Long.MAX_VALUE).remove("cprof_applied_" + pkg).apply();
+    }
+
     static boolean asked(Context c) { return p(c).contains(SHARE_KEY); }
     static boolean sharing(Context c) { return p(c).getBoolean(SHARE_KEY, false); }
     static boolean using(Context c) { return p(c).getBoolean(USE_KEY, true); }
@@ -83,7 +109,8 @@ final class CommunityProf {
         final Context app = c.getApplicationContext();
         if (!AppProf.host() || !using(app) || pkg == null || pkg.length() == 0) return;
         final SharedPreferences sp = p(app);
-        if (System.currentTimeMillis() - sp.getLong("cprof_try_" + pkg, 0) < RETRY) return;
+        long tried = sp.getLong("cprof_try_" + pkg, 0);
+        if (tried == Long.MAX_VALUE || System.currentTimeMillis() - tried < RETRY) return;   // MAX = 用户恢复过默认（declined）
         String[] cur = AppProf.table().get(pkg);
         if (cur != null && cur[0].indexOf('u') >= 0) return;   // 用户自己设过：不动
         sp.edit().putLong("cprof_try_" + pkg, System.currentTimeMillis()).apply();
@@ -104,9 +131,10 @@ final class CommunityProf {
                 final String spec = clean(o.optString("spec", ""));
                 final int n = o.optInt("count", 0);
                 if (spec.length() == 0 || n < 3) return;
-                String[] now = AppProf.table().get(pkg);
+                Map<String, String[]> t = AppProf.table();
+                String[] now = t.get(pkg);
                 if (now != null && now[0].indexOf('u') >= 0) return;   // 这几秒里用户自己设了
-                AppProf.save(pkg, spec);
+                AppProf.save(pkg, overBuiltin(AppProf.lookup(t, pkg)[1], spec));
                 sp.edit().putString("cprof_applied_" + pkg, spec).apply();
                 if (pkg.equals(HostService.profPkg)) AppProf.fg(pkg);   // 已经在前台：马上按新设置刷
                 new Handler(Looper.getMainLooper()).post(new Runnable() { @Override public void run() {

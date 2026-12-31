@@ -3,7 +3,19 @@
 # 停止：先停宿主辅助进程，再 SIGKILL 容器 init（新 PID 命名空间的 1 号，一死内核杀掉整个命名空间），
 # 卸载挂载，最后恢复 Kindle 界面。重复执行没关系。--stale：启动前清上次残留，不恢复 Kindle 界面。
 VD=${VD:-$(cd "$(dirname "$0")/.." && pwd)}
+cd / 2>/dev/null || true
+# 调用方多半把我们的输出丢掉了（看门狗的“回 Kindle / 停止”：sh stop.sh >/dev/null 2>&1）：回 Kindle 这一段写了什么——
+# 等了书库程序多久、有没有等到 load、哪一步超时——诊断包里就看不到（走查 12-23）。输出是 /dev/null 时改写到 /tmp 的停止日志
+#（内存盘，不在系统盘上，不影响卸载；诊断包本来就带这个文件）。超过 256 KB 时先只留最后 64 KB。
+_sl=/tmp/veradroid-stop.log
+if [ "$(readlink /proc/$$/fd/1 2>/dev/null)" = /dev/null ]; then
+    [ "$( { wc -c < $_sl; } 2>/dev/null || echo 0)" -gt 262144 ] 2>/dev/null && { tail -c 65536 $_sl > $_sl.tmp 2>/dev/null && mv -f $_sl.tmp $_sl; }
+    exec >>$_sl 2>&1
+fi
 . "$VD/boot/lib/common.sh"
+type vx_mark >/dev/null 2>&1 && vx_mark   # 这次 stop 开始的时刻：退出清理按它认“退出过程中新点的启动”（exit_sweep，反馈 #437）
+type tm_save >/dev/null 2>&1 && tm_save   # 耗时记录存到用户存储（重启 Kindle 后还在，S9）
+rm -f $W/tm.pend $W/tm.work $W/tm.vis 2>/dev/null   # 没算完的打开计时不带进下一次（起点是上一个 Android 的）
 for m in settings memory memkeep freeze framework container input network; do . "$VD/boot/lib/$m.sh"; done
 # VD_STOP_REASON：调用方说明为什么停（安装器等）。父进程常常已经退出，光看父进程看不出是谁停的（用户诊断）
 [ "$1" = "--stale" ] || echo "[$(date +%H:%M:%S)] stop.sh called (parent $PPID: $(tr '\000' ' ' < /proc/$PPID/cmdline 2>/dev/null | cut -c1-120))${VD_STOP_REASON:+ reason: $VD_STOP_REASON}" >> $LOG
@@ -18,25 +30,15 @@ STALE=; [ "$1" = "--stale" ] && STALE=1
 # 干净时也不卸下系统盘：common.sh 刚挂上，卸下来 veradroid.sh 马上又要再挂一次（再跑一次 e2fsck）。
 # 完整停止以后 $W 里还留着的（PW6 模拟器 1.02 实测；k49 多两个它自己的）：常驻的自动更新和它的 pid、上次的日志、
 # 画面 / 预编译的状态、设置的副本。下面的完整流程不碰它们（input.log 除外：只是删掉一个日志，触摸前端下次启动时重写）
-STALE_KEEP="alarmfix lmk.state appprof.pkg auto-update.sh autoupdate.pid bat.logt bat.start boot.retry bw.released compile.dexmb.* compile.last compile.out docs.before docs.missing gestures idle.net inject input.log memfg.cur poem shutw.log splash.cells splash.last splash.t0 splash.txt stop-shutdown.sh tz.android uiderr.lines submodel vdkaf.log"
-stale_clean() {
-    sc_p=$(cat "${VD_STOP_PIDF:-/tmp/veradroid-stop.pid}" 2>/dev/null); [ -n "$sc_p" ] && kill -0 "$sc_p" 2>/dev/null && return 1
-    for sc_f in $(ls -A $W 2>/dev/null); do
-        for sc_k in starting $STALE_KEEP; do case "$sc_f" in $sc_k) continue 2 ;; esac; done
-        return 1
-    done
-    awk -v r="$R" -v s="$SYS/" '$2 == r || index($2, r "/") == 1 || index($2, s) == 1 { f = 1 } END { exit f }' "${VD_MOUNTS:-/proc/mounts}" || return 1
-    [ -d $FZ ] && return 1
-    [ -e "${VD_ADBKEYS:-$SYS/data/misc/adb/adb_keys}" ] && return 1
-    [ -z "$(pgrep -f "^unshare -m -u -i -n -p -f -- sh .*--in-ns" 2>/dev/null)" ] || return 1
-    [ -z "$(pgrep -f "^[^ ]*slirp4netns .*--api-socket $W/slirp.sock" 2>/dev/null)" ] || return 1
-    if hostns; then [ -z "$(chroot_pids)" ] || return 1; fi
-    return 0
-}
-if [ -n "$STALE" ] && stale_clean; then t "stop --stale: nothing left from the previous run" >> $LOG 2>/dev/null; exit 0; fi
+# STALE_KEEP / stale_clean 在 lib/container.sh：veradroid.sh 冷启动时就在自己进程里判断，干净时不再起本脚本（perf/boot-path-x10）
+# 上一轮为 USB 按住 volumd 的停止流程已经不在了（崩了 / 被杀）：标记作废，不能让它挡着以后唤醒 volumd
+[ -f $W/usb.hold ] && ! usb_hold_active && { rm -f $W/usb.hold; killall -CONT volumd 2>/dev/null; }
+if [ -n "$STALE" ] && stale_clean; then rm -f $W/stop.clean; t "stop --stale: nothing left from the previous run" >> $LOG 2>/dev/null; exit 0; fi
+# 记下的清单只给紧接着的下一次 --stale 用一次：这次往后（启动到一半出错之类）留下的东西不能再靠它算干净
+[ -n "$STALE" ] && rm -f $W/stop.clean
 # 完整的 stop 和下一次启动不能叠在一起：负载高时 stop 可能跑很久，晚到的清理会删掉新一轮的 $W/fw、$W/kfb（kt5 模拟器实测）。
 # veradroid.sh 启动前会等这个 pid 结束。放在 /tmp：$W 里的东西本脚本自己会删。
-if [ -z "$STALE" ]; then echo $$ > /tmp/veradroid-stop.pid; trap 'rm -f /tmp/veradroid-stop.pid' EXIT; fi
+if [ -z "$STALE" ]; then echo $$ > /tmp/veradroid-stop.pid; trap 'rm -f /tmp/veradroid-stop.pid; stoplog_keep' EXIT; fi
 # 启动还没做完就叫停（KT5 用户：点了启动 8 秒左右就退出）：以前这里不管还在跑的 veradroid.sh，它照样往下把 Android 起了
 # （模拟器 kt5-5182：stop.sh 在第 8 秒、容器在第 26 秒起来），而本脚本同时在恢复 Kindle 界面——两边各做一半，回 Kindle 要十几分钟。
 # 先结束那个 veradroid.sh（只结束本脚本开始之前就在启动的那个、而且不是本脚本的祖先：veradroid.sh 自己出错时也调本脚本），
@@ -65,6 +67,8 @@ SHUT=; [ "$1" = "--shutdown" ] && SHUT=1
 kmsg() { [ -n "$SHUT" ] && echo "veradroid-stop: $*" > /dev/kmsg 2>/dev/null; return 0; }
 kmsg "begin"
 RS=; [ -f $W/restarting ] && RS=1
+# 重启 Android 途中，新一轮启动做的 --stale（do_restart 带 VD_RESTART=1，veradroid.sh 用完就 unset）：也算重启，不恢复 Kindle 界面
+[ "${VD_RESTART:-0}" = 1 ] && [ -n "$STALE" ] && RS=1
 
 _vmp=$(cat $W/vdmemd.pid 2>/dev/null)
 if [ -n "$_vmp" ] && kill -0 "$_vmp" 2>/dev/null; then
@@ -87,10 +91,13 @@ while [ $_ai -lt 16 ]; do
 done
 in_anc() { case "$anc" in *" $1 "*) return 0 ;; esac; return 1; }
 ps=
-for f in guard watchdog sleep lipc usb cmd boot afterboot slirp shutw compile aot; do
+for f in guard watchdog sleep lipc usb usbfz cmd boot afterboot slirp shutw compile aot; do
     p=$(cat $W/$f.pid 2>/dev/null)
     [ -n "$p" ] || continue
     # 先杀非祖先子进程（watchdog 的 sleep 20 / sleep_watch 的 lipc-wait-event / after_boot 等）：父进程死了它们还会继承打开的脚本文件
+    # 冻结期间的插电脑监听（usb.sh usb_fz_start）：本次停止就是它发起的（祖先）时它的子进程是本脚本和放开 volumd 的保底计时，不动
+    # 不是祖先：先记下子进程（lipc-wait-event），父进程先结束，免得子进程一退它又去订阅
+    case "$f" in usbfz) in_anc "$p" || { _fzc=$(pgrep -P "$p" 2>/dev/null); kill $p 2>/dev/null && ps="$ps $p"; for c in $_fzc; do kill $c 2>/dev/null && ps="$ps $c"; done; } ;; esac
     case "$f" in guard|watchdog|sleep|lipc|usb|boot|afterboot|compile|aot) for c in $(pgrep -P "$p" 2>/dev/null); do for cc in $(pgrep -P "$c" 2>/dev/null); do in_anc "$cc" && continue; kill $cc 2>/dev/null && ps="$ps $cc"; done; in_anc "$c" && continue; kill $c 2>/dev/null && ps="$ps $c"; done ;; esac
     in_anc "$p" && continue
     kill $p 2>/dev/null && ps="$ps $p"
@@ -124,13 +131,49 @@ fi
 for p in $ps; do kill -9 $p 2>/dev/null; done
 kmsg "helpers and container killed"
 for p in $(pgrep -f "^[^ ]*slirp4netns .*--api-socket $W/slirp.sock" 2>/dev/null); do kill $p 2>/dev/null; done
-for f in guard watchdog sleep lipc usb cmd boot afterboot slirp shutw compile aot; do rm -f $W/$f.pid; done
-# 锁屏编译时关掉的屏保（compile.sh compile_lock_begin）：停的时候改回原值
-[ -f $W/compile.pss ] && { lipc-set-prop -i com.lab126.powerd preventScreenSaver "$(cat $W/compile.pss)" >/dev/null 2>&1 & sleep 1; kill $! 2>/dev/null; rm -f $W/compile.pss; }
+for f in guard watchdog sleep lipc usb usbfz cmd boot afterboot slirp shutw compile aot; do rm -f $W/$f.pid; done
+# 锁屏编译时关掉的屏保（compile.sh compile_lock_begin）：停的时候改回原值；
+# S26（#471 / #474）：即使 compile.pss 不在（被打断的编译 / 安装器残留），非 SSH 调试保活时也兜底检查并恢复为 0
+if [ -f $W/compile.pss ]; then
+    _pss_v=$(cat $W/compile.pss 2>/dev/null)
+    case "$_pss_v" in 0|1) ;; *) _pss_v=0 ;; esac
+    vd_timeout 3 lipc-set-prop -i com.lab126.powerd preventScreenSaver "$_pss_v" >/dev/null 2>&1 \
+        || vd_timeout 3 lipc-set-prop com.lab126.powerd preventScreenSaver "$_pss_v" >/dev/null 2>&1 || true
+    rm -f $W/compile.pss
+elif [ -z "$SHUT" ] && [ -z "$RS" ] && [ ! -f "${UC_SSH_KEEPAWAKE:-/var/tmp/veradroid-ssh/keep-awake}" ] && command -v lipc-get-prop >/dev/null 2>&1; then
+    _pss_cur=$(vd_timeout 3 lipc-get-prop com.lab126.powerd preventScreenSaver 2>/dev/null | tr -dc '0-9')
+    if [ -n "$_pss_cur" ] && [ "$_pss_cur" != 0 ]; then
+        vd_timeout 3 lipc-set-prop -i com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1 \
+            || vd_timeout 3 lipc-set-prop com.lab126.powerd preventScreenSaver 0 >/dev/null 2>&1 || true
+        t "stop: cleared stale powerd preventScreenSaver=$_pss_cur -> 0 (no compile.pss)"
+    fi
+fi
 rm -rf $W/ss.pid $W/prefault.done $W/prefault.d $W/prefault.pid $W/aot.out $W/compile.manual $W/compile.wake $W/compile.mkill.* $W/compile.stale $W/compile.lock $W/compile.queue $W/compile.total $W/compile.index $W/kfb/ctl/compile.lockui $W/booted $W/pkglist.stamp $W/wifi.rx $W/wifi.busy $W/wifi.dl
 [ -n "$STALE" ] || [ "${VD_KEEP_RETRY:-0}" = 1 ] || rm -f $W/boot.retry
+type vd_lang_save >/dev/null 2>&1 && vd_lang_save   # 卸系统盘之前：后面“正在恢复 Kindle 界面”那一屏和下次更新时的安装器读这份
 input_stop
 display_stop
+# 重启 Android / 横竖互换（$W/restarting）：显示桥一停，屏幕上留的是旧画面，新一轮 veradroid.sh 要等下面卸容器、关交换做完
+#（PW5 模拟器十几秒）才画开机画面。先整屏写一行，别让用户对着旧画面（或露出来的 Kindle 主页）等。
+if [ -n "$RS" ] && [ -z "$STALE" ] && type splash >/dev/null 2>&1; then   # --stale 那一遍不再写：屏上已经是这行字
+    case "$(vd_lang 2>/dev/null)" in en) _rs_t="Restarting Android…" ;; ja) _rs_t="Android を再起動しています…" ;; *) _rs_t="正在重启 Android…" ;; esac
+    splash "$_rs_t" 40 || true
+fi
+# perf/kui-freeze：Kindle 界面没停过（park / keep / freeze）时，触摸 / 显示桥一停就把它放回来：framework_start 只是写回画面、
+# 解冻、回主页，不用排在后面卸容器挂载、关交换之后（PW5 模拟器这一段 18 秒）。框架停过（stop）照旧最后起：要等 Android 让出内存。
+# KUI_EARLY=0 回到以前的顺序。
+FW_EARLY=
+if [ -z "$RS" ] && [ -z "$SHUT" ] && [ "${KUI_EARLY:-1}" != 0 ] && framework_paused; then
+    case "$(cat $FWD/mode 2>/dev/null)" in park|keep|freeze)
+        if [ -f "$W/fb0.rotate.orig" ]; then
+            _fbr=$(cat "$W/fb0.rotate.orig" 2>/dev/null)
+            [ -n "$_fbr" ] && [ -w /sys/class/graphics/fb0/rotate ] && echo "$_fbr" > /sys/class/graphics/fb0/rotate 2>/dev/null || true
+            rm -f "$W/fb0.rotate.orig"
+        fi
+        kmsg "kindle ui back before the container mounts are released"
+        framework_start; FW_EARLY=1 ;;
+    esac
+fi
 # 共用网络模式下传书开着时放行过的端口（cmd.sh fwd_on）：撤掉，不让 Kindle 的防火墙一直开着这个口
 case "$(cat $W/fwd.id 2>/dev/null)" in ipt:*) iptables -D INPUT -i "$(cut -d: -f3 $W/fwd.id)" -p tcp --dport "$(cut -d: -f2 $W/fwd.id)" -j ACCEPT 2>/dev/null ;; esac
 # saver_*：屏保期间被停掉时 sleep.sh 来不及删；残留的 saver_frozen 让下一次运行的看门狗一直当作在屏保（不预编译、不应用设置、蓝牙按键全丢；PW6 真机遇到）
@@ -140,8 +183,9 @@ rm -rf $W/wa.lock.* 2>/dev/null
 [ -f $W/fwd.ipt ] && iptables -D INPUT -i "$(cut -d: -f2 $W/fwd.ipt)" -p tcp --dport "$(cut -d: -f1 $W/fwd.ipt)" -j ACCEPT 2>/dev/null
 rm -f $W/netheal.pid $W/net.sig $W/net.last $W/net.fail $W/netheal.sig $W/netheal.again $W/resolv.new
 rm -rf $W/netheal.lock $W/unusable.since
-rm -f $W/fwd.id $W/fwd.ipt $W/fwd.port $W/epd.log $W/pid $W/unshare.pid $W/frozen $W/saver_frozen $W/saver_nofreeze $W/slirp.sock $W/slirp.log $W/resolv.conf $W/input.log $W/input.err
-rm -rf $W/appslim.lock $W/bgfz.lock $W/memfg.bg $W/memfg.bg.tmp* $W/memfg.frozen $W/memfg.frozen.tmp* $W/memfg.stopped $W/wifi.idle $W/net.offline $W/net.sig.cache $W/sleep.wake_up $W/memkeep.t $W/wfp.home $W/wfp.weread $W/idlefz $W/idlefz.t $W/exiting $W/exit.ack $W/alarmfix $W/appprof.pkg $W/bat.start $W/bw.released $W/docs.before $W/docs.missing $W/gestures $W/inject $W/lastinput $W/lasttouch $W/memfg.cur $W/poem $W/shutw.log $W/sleep.cur $W/sleep.ev.* $W/splash.* $W/tz.android $W/uiderr.lines $W/webview.mode $W/fl.max $W/status.noals
+rm -f $W/fwd.id $W/fwd.ipt $W/fwd.port $W/epd.log $W/pid $W/unshare.pid $W/frozen $W/saver_frozen $W/saver_nofreeze $W/saver.idle $W/compile.saver $W/compile.saver.n $W/compile.saver.scan $W/slirp.sock $W/slirp.log $W/resolv.conf $W/input.log $W/input.err
+rm -rf $W/prewarm.done $W/prewarm.pid $W/launch.t $W/lboost.pid $W/appwarm.done $W/appwarm.pid $W/appwarm.tries $W/appwarm.active $W/appwarm.abort $W/appwarm.sleep $W/appwarm.touchlock
+rm -rf $W/appslim.lock $W/bgfz.lock $W/memfg.bg $W/memfg.bg.tmp* $W/memfg.frozen $W/memfg.frozen.tmp* $W/memfg.stopped $W/wifi.idle $W/wifi.psna $W/wifi.quiet $W/wifi.net $W/net.offline $W/net.sig.cache $W/sleep.wake_up $W/memkeep.t $W/wfp.home $W/wfp.weread $W/idlefz $W/idlefz.t $W/exiting $W/exit.ack $W/alarmfix $W/appprof.pkg $W/bat.start $W/bw.released $W/docs.before $W/docs.missing $W/gestures $W/inject $W/lastinput $W/lasttouch $W/memfg.cur $W/poem $W/shutw.log $W/sleep.cur $W/sleep.ev.* $W/splash.* $W/tz.android $W/uiderr.lines $W/webview.mode $W/fl.max $W/status.noals
 [ -n "$SHUT" ] || rm -f $W/stop-shutdown.sh
 
 # chroot 模式（3.0 内核，没有命名空间）：容器进程不会随 init 一起消失，按根目录逐个杀；
@@ -164,6 +208,10 @@ fi
 awk '/\/data\/media\/0\/WeRead\/Fonts\// { m=$2; gsub(/\\040/, " ", m); print length(m), m }' /proc/mounts 2>/dev/null | sort -rn | while read -r _ m; do
     umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true
 done
+for _wf in "$SYS/data/media/0/WeRead/Fonts"/*; do
+    [ -f "$_wf" ] && [ ! -L "$_wf" ] && [ ! -s "$_wf" ] || continue
+    awk -v p="$_wf" '{ m = $2; gsub(/\\040/, " ", m); if (m == p) { f = 1; exit } } END { exit !f }' /proc/mounts 2>/dev/null || rm -f "$_wf" 2>/dev/null || true
+done
 # Unmount ALL WeRead/app tmpfs mounts under $SYS/data/data/com.tencent.weread.eink/* before unmounting $R/$SYS so umount never hits EBUSY
 awk -v wr="$SYS/data/data/com.tencent.weread.eink/" '$3 == "tmpfs" && (index($2, wr) == 1 || $2 ~ /\/files\/xlog$/) { print length($2), $2 }' /proc/mounts | sort -rn | while read -r _ m; do
     umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true
@@ -173,15 +221,16 @@ done
 awk -v d="$SYS" 'index($2, d "/") == 1 {print length($2), $2}' /proc/mounts | sort -rn | while read _ m; do
     umount -l "$m" 2>/dev/null || true
 done
-while grep -q " $R " /proc/mounts; do umount -l $R || break; done
+_ri=0; while [ $_ri -lt 10 ] && grep -q " $R " /proc/mounts; do umount -l $R || break; _ri=$((_ri + 1)); done
 freezer_cleanup
 kmsg "container mounts released"
 # 多看在前台时换过的显示密度会存进 Android 的设置文件：容器已经没了，趁系统盘还挂着把它抹掉（appprof.sh；下次开机前还会再抹一次）
 [ -f "$VD/boot/lib/appprof.sh" ] && . "$VD/boot/lib/appprof.sh" && appprof_density_scrub >> $LOG 2>&1
 # the Kindle's own /mnt/base-us loop back to buffered I/O also on a stale-state stop (a crashed run must not leave it in
 # direct mode: the next start would see dio=1 already, not record it, and never restore it)
-[ -n "$STALE" ] && { rm -f $W/wifi.idleoff; cpu_gov_tune_restore 2>/dev/null || true; loopdio_restore 2>/dev/null || true; lmk_kernel_restore 2>/dev/null || true; ksm_restore 2>/dev/null || true; ktch_boost_restore 2>/dev/null || true; swapfile_off 2>/dev/null || true; rm -rf $W/kfb; storage_umount; exit 0; }
+[ -n "$STALE" ] && { rm -f $W/wifi.idleoff; cpu_gov_tune_restore 2>/dev/null || true; loopdio_restore 2>/dev/null || true; lmk_kernel_restore 2>/dev/null || true; ksm_restore 2>/dev/null || true; ktch_boost_restore 2>/dev/null || true; launch_boost_heal force 2>/dev/null || true; swapfile_off 2>/dev/null || true; rm -rf $W/kfb; storage_umount; stoplog_keep; exit 0; }
 cpu_gov_tune_restore 2>/dev/null || true
+launch_boost_heal force 2>/dev/null || true   # 打开应用加速正好没收尾（memkeep.sh）
 readahead_restore 2>/dev/null || true
 loopdio_restore 2>/dev/null || true
 swapfile_off 2>/dev/null || true
@@ -197,7 +246,7 @@ if [ -z "$RS" ] && [ -f "$W/fb0.rotate.orig" ]; then
     [ -n "$_fbr" ] && [ -w /sys/class/graphics/fb0/rotate ] && echo "$_fbr" > /sys/class/graphics/fb0/rotate 2>/dev/null || true
     rm -f "$W/fb0.rotate.orig"
 fi
-if [ -n "$RS" ]; then rm -f $W/restarting; elif [ -z "$SHUT" ]; then framework_start; fi
+if [ -n "$RS" ]; then rm -f $W/restarting; elif [ -z "$SHUT" ] && [ -z "$FW_EARLY" ]; then framework_start; fi
 rm -f $W/usb.switched
 [ -n "$SHUT" ] && vdkaf_stop 2>/dev/null      # Kindle 在关机：顶替框架的 vdkaf（KINDLE_UI=stop）不用再留
 rm -rf $W/kfb $W/vdkaf.log
@@ -217,29 +266,34 @@ elif [ -z "$RS" ]; then
     # 正常退出也要清：cmd 监听派出去的后台小任务（切换 Wi-Fi 最长等 30 秒、网络诊断、存储信息……）是 veradroid.sh 的子 shell，
     # 一直开着 $VD/boot 里的脚本文件和 $LOG。用户诊断（KT5，USB 大容量存储固件）：退出前 12 秒切过 Wi-Fi，退出以后它还在写
     # ctl/wifi.result。这种机型插上数据线时 volumd 要先卸掉 /mnt/base-us，有任何进程开着里面的文件就卸不掉，电脑上连不上，只能重启 Kindle。
-    # 只杀：stop.sh 开始之前就在的、命令行里带 $VD/boot/ 的进程。不杀自己和祖先（调用方在等本脚本，例如 cmd 监听自己），
-    # 不杀之后才起来的（退出过程中用户又点了启动：它在等这次 stop 结束）。脱离出去的卸载 / 整包更新 / 离线更新跑的是 tmpfs 副本，命令行里没有 $VD/boot/。
-    st0=$(awk '{print $22}' /proc/$$/stat 2>/dev/null)
-    anc=" $$ "; a=$$
-    while [ -n "$a" ] && [ "$a" -gt 1 ] 2>/dev/null; do a=$(awk '/^PPid:/ {print $2}' /proc/$a/status 2>/dev/null); anc="$anc$a "; done
-    kl=
-    for d in /proc/[0-9]*; do
-        pid=${d#/proc/}
-        case "$anc" in *" $pid "*) continue ;; esac
-        case "$(tr '\000' ' ' < $d/cmdline 2>/dev/null)" in *"$VD/boot/"*) ;; *) continue ;; esac
-        ps0=$(awk '{print $22}' $d/stat 2>/dev/null)
-        [ -n "$ps0" ] && [ -n "$st0" ] && [ "$ps0" -le "$st0" ] 2>/dev/null || continue
-        kill "$pid" 2>/dev/null && kl="$kl $pid"
-    done
-    if [ -n "$kl" ]; then
-        i=0; while [ $i -lt 10 ]; do a=; for p in $kl; do kill -0 $p 2>/dev/null && a=1; done; [ -n "$a" ] || break; usleep 100000; i=$((i + 1)); done
-        for p in $kl; do kill -9 $p 2>/dev/null; done
-        t "stop: ended leftover helpers still holding the user store:$kl"
-    fi
+    # 以前只杀 stop.sh 开始之前就在的，退出流程自己在这之后派出的子 shell 被放过（反馈 #437，KPW5）。现在只留新点的启动，
+    # 其余这一轮的进程连同子孙都结束：规则见 common.sh exit_sweep。脱离出去的卸载 / 整包更新 / 离线更新跑的是 tmpfs 副本，命令行里没有 $VD/boot/。
+    exit_sweep
 fi
 kmsg "storage_umount"
-sync 2>/dev/null || true
+vd_timeout 5 sync 2>/dev/null || true
 storage_umount
+# 卸完系统盘 / loop 还在（反馈 #437：开着 $LOG 的残留子 shell 让 umount 一直 busy，插 USB 时 volumd 卸不掉 /mnt/base-us）：
+# 找出谁还开着系统盘 / 程序目录里的文件，记进 last-stop.log，是我们的就结束，再卸一次
+if storage_held; then
+    kmsg "system image still held: looking for holders"
+    exit_holders
+    vd_timeout 5 sync 2>/dev/null || true
+    storage_umount
+    if storage_held; then
+        # 还卸不掉（开着它的是不能杀的祖先之类）：延迟卸载，loop 设成用完自动释放（losetup -d 对还在用的 loop 只置 autoclear），
+        # 等最后一个开着它的进程退出，系统盘和 loop 自己就放掉了，不用等到重启
+        # 但系统盘上的交换文件还开着时不能这样做（S22，#448/#450）：延迟卸载以后它只剩盘内的相对路径，谁也关不掉，loop 照样摘不掉，
+        # 下次安装 / 启动报“无法挂载系统镜像”。先确认 Android 停了再关；还关不掉就让系统盘挂着（下次启动 / 安装能正常关掉它）
+        if sys_swap_active && ! sys_swap_off_sure; then
+            vx_log "stop: system image still held and the swap file on it is still on: leaving $SYS mounted (not detaching lazily)"
+        else
+            vx_log "stop: system image still held after the second try: mounts=$(awk -v d="$SYS" '$2 == d || index($2, d "/") == 1 { printf "%s,", $2 }' /proc/mounts | cut -c1-200) loops=$(img_loops | tr '\n' ' '): detaching lazily"
+            umount -l "$SYS" 2>/dev/null
+            for _l in $(img_loops); do losetup -d "$(loop_dev "$_l")" 2>/dev/null; done
+        fi
+    fi
+fi
 if [ -n "$SHUT" ]; then
     t "shutdown: android stopped, system image released ($(grep -c " $SYS " /proc/mounts) mounts left)"
     kmsg "done; mounts left under $SYS: $(awk -v d="$SYS" '$2 == d || index($2, d "/") == 1 {printf "%s ", $2}' /proc/mounts); loop: $(losetup -a 2>/dev/null | grep -c veradroid)"
@@ -249,6 +303,12 @@ if [ -n "$SHUT" ]; then
         [ "$h" -gt 0 ] && kmsg "holder ${d#/proc/} $(tr '\000' ' ' < $d/cmdline 2>/dev/null | cut -c1-100)"
     done
 fi
+# 用户存储上我们自己的 loop（vfat 上的 system.sqsh 等）刚卸完挂载那一下可能还摘不掉：再试几次，留着的话 Kindle 卸不下 /mnt/base-us
+type vd_userstore_loops_release >/dev/null 2>&1 && vd_userstore_loops_release
+# 为 USB 大容量存储按住的 volumd（S24，framework.sh usb_hold_volumd）：系统盘卸完了才放开，Kindle 接着把用户存储交给电脑
+[ -f $W/usb.hold ] && usb_hold_release "stop done, system image $(storage_held && echo STILL HELD || echo released)"
 # 自检：回到 Kindle 以后不应该再有任何东西占着用户存储、volumd 不应该还停着（common.sh 的 userstore_check）
 [ -z "$SHUT" ] && [ -z "$RS" ] && userstore_check stop
+# 完整退出做完了：记下 $W 里还剩什么，下一次启动的 --stale 看到的只有这些就走快速路径（stale_clean）
+[ -z "$SHUT" ] && [ -z "$RS" ] && [ -z "$STALE" ] && [ -d "$W" ] && { ls -A $W 2>/dev/null | grep -vx -e stop.clean -e stop.clean.tmp > $W/stop.clean.tmp && mv -f $W/stop.clean.tmp $W/stop.clean; } 2>/dev/null
 echo stopped

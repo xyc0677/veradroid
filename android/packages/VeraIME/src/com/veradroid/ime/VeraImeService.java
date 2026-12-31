@@ -62,7 +62,7 @@ public class VeraImeService extends InputMethodService {
     private int lastScreenW, lastScreenH, lastDensityDpi;
     private float lastFontScale;
 
-    private boolean chinese = true, shift = false, caps = false, numeric = false, symbols = false, passwordField = false;
+    private boolean chinese = true, shift = false, caps = false, numeric = false, symbols = false, cnSymbols = false, passwordField = false;
     private long lastShiftTap = 0;
     private boolean uriField = false, emailField = false;
     private boolean userChinese = true;   // 用户自己按“中/英”选的模式；密码 / 网址框临时切英文后要回到它
@@ -278,15 +278,20 @@ public class VeraImeService extends InputMethodService {
         composing = text("", 18, false);
         composing.setLetterSpacing(0.06f);
         composing.setSingleLine(true);
+        composing.setEllipsize(android.text.TextUtils.TruncateAt.START);   // 拼音太长（字号调大时三十来个字母就满一行）：省略前面，最后打的字母总看得见
         top.addView(composing, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         optionsKey = text("选项", 15, false);
         optionsKey.setGravity(Gravity.CENTER);
         optionsKey.setPadding(dp(14), 0, dp(2), 0);
+        optionsKey.setSingleLine(true);
         optionsKey.setSoundEffectsEnabled(false);
         optionsKey.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { openOptions(!optionsMode); }
+            @Override public void onClick(View v) { if (retypeShown()) retype(); else openOptions(!optionsMode); }
         });
-        top.addView(optionsKey, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // 宽度按三种字里最宽的定死：打第一个字母时“选项”换成“重输”，宽度不变就不用把整个键盘窗口重新量一遍
+        float okW = 0;
+        for (String w : new String[] { "选项", "返回", "重输" }) okW = Math.max(okW, optionsKey.getPaint().measureText(Tr.t(this, w)));
+        top.addView(optionsKey, new LinearLayout.LayoutParams((int) Math.ceil(okW) + dp(16) + 2, ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(top, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, topH));
 
         bar = new CandidateBar(this);
@@ -356,6 +361,7 @@ public class VeraImeService extends InputMethodService {
         emailField = false;
         numeric = false;
         symbols = false;
+        cnSymbols = false;
         noLearn = isNoLearnEditor(info);
         if (info != null) {
             int cls = info.inputType & InputType.TYPE_MASK_CLASS;
@@ -614,6 +620,16 @@ public class VeraImeService extends InputMethodService {
 
     private boolean composingNow() { return pinyin.length() > 0 || !picks.isEmpty(); }
 
+    /** 正在打拼音 / 假名：右上角的“选项”变成“重输”（#703：第一个字的拼音打错时，以前只能一个字母一个字母退格）。 */
+    private boolean retypeShown() { return !optionsMode && !editMode && !numeric && !symbols && chinese && composingNow(); }
+    /** 清掉还没上屏的整串拼音和已经选了一半的字，编辑框里的字不动。 */
+    private void retype() {
+        pinyin.setLength(0);
+        picks.clear();
+        predictions = null;
+        updateCandidates();
+    }
+
     private int contextId() {
         if (!picks.isEmpty()) return picks.get(picks.size() - 1).cand.lastId();
         return ctxId;
@@ -621,7 +637,8 @@ public class VeraImeService extends InputMethodService {
 
     private void updateCandidates() {
         if (bar == null || composing == null) return;
-        if (optionsKey != null) optionsKey.setText(Tr.t(this, optionsMode ? "返回" : "选项"));
+        // 每按一个键都走这里：字没变就不 setText（“选项”键是自适应宽度，setText 会让整个键盘窗口重新量一遍、排一遍）
+        if (optionsKey != null) { String ok = Tr.t(this, retypeShown() ? "重输" : optionsMode ? "返回" : "选项"); if (!ok.contentEquals(optionsKey.getText())) optionsKey.setText(ok); }
         if (optionsMode) { composing.setText(Tr.t(this, "输入法选项")); bar.setSource(null); return; }
         if (editMode) {
             composing.setText(Tr.t(this, selecting ? "编辑 · 选择中：用方向键扩大选区" : "编辑"));
@@ -629,7 +646,7 @@ public class VeraImeService extends InputMethodService {
             return;
         }
         if (numeric) { composing.setText(Tr.t(this, "数字")); bar.setSource(null); return; }
-        if (symbols) { composing.setText(Tr.t(this, "符号 / 网址")); bar.setSource(null); return; }
+        if (symbols) { composing.setText(Tr.t(this, cnSymbols ? "中文符号" : "符号 / 网址")); bar.setSource(null); return; }
         if (!chinese) {
             composing.setText("English");
             bar.setSource(null);
@@ -905,7 +922,7 @@ public class VeraImeService extends InputMethodService {
     private String builtPage;
 
     private String page() {
-        return optionsMode ? "options" : editMode ? "edit" : symbols ? "symbols" : numeric ? "numeric" : "letters";
+        return optionsMode ? "options" : editMode ? "edit" : symbols ? (cnSymbols ? "symbols_cn" : "symbols_en") : numeric ? "numeric" : "letters";
     }
 
     private void settleComposing() {
@@ -986,6 +1003,7 @@ public class VeraImeService extends InputMethodService {
         num.setOnLongClickListener(new View.OnLongClickListener() {
             @Override public boolean onLongClick(View v) {
                 settleComposing();
+                cnSymbols = Symbols.defaultChinese(chinese, kana, passwordField, uriField, emailField);
                 symbols = true; numeric = false; buildKeyboard(); updateCandidates(); return true;
             }
         });
@@ -993,6 +1011,7 @@ public class VeraImeService extends InputMethodService {
         row4.addView(key("符", 1.0f, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 settleComposing();
+                cnSymbols = Symbols.defaultChinese(chinese, kana, passwordField, uriField, emailField);
                 symbols = true; numeric = false; buildKeyboard(); updateCandidates();
             }
         }));
@@ -1025,6 +1044,7 @@ public class VeraImeService extends InputMethodService {
         r4.addView(key("符", 1.2f, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 settleComposing();
+                cnSymbols = Symbols.defaultChinese(chinese, kana, passwordField, uriField, emailField);
                 symbols = true; numeric = false; buildKeyboard(); updateCandidates();
             }
         }));
@@ -1034,29 +1054,39 @@ public class VeraImeService extends InputMethodService {
         if (composing != null) composing.setText(Tr.t(this, "数字"));
     }
 
-    /** URL / symbol page: . / : ? = & % and the rest of what a book-source URL needs. */
+    /** Symbol page: Chinese full-width punctuation (CN_ROWS) and URL / ASCII symbols (EN_ROWS), switchable with one tap. */
     private void buildSymbolKeyboard() {
-        LinearLayout r1 = row();
-        for (char c : "1234567890".toCharArray()) addSymbol(r1, String.valueOf(c));
-        keyboard.addView(r1, rowParams());
-        LinearLayout r2 = row();
-        for (String s : new String[] { "-", "/", ":", ";", "(", ")", "$", "&", "@" }) addSymbol(r2, s);
-        keyboard.addView(r2, rowParams());
-        LinearLayout r3 = row();
-        for (String s : new String[] { ".", ",", "?", "!", "'", "\"", "_", "+", "=", "%", "#" }) addSymbol(r3, s);
-        keyboard.addView(r3, rowParams());
+        String[][] rows = Symbols.rows(cnSymbols);
+        for (int r = 0; r < rows.length; r++) {
+            LinearLayout row = row();
+            for (String s : rows[r]) addSymbol(row, s);
+            keyboard.addView(row, rowParams());
+        }
         LinearLayout r4 = row();
-        r4.addView(key("ABC", 1.4f, new View.OnClickListener() {
+        TextView abc = key("ABC", 1.2f, new View.OnClickListener() {
             @Override public void onClick(View v) { symbols = false; numeric = false; buildKeyboard(); updateCandidates(); }
-        }));
-        r4.addView(key("空格", 2.0f, new View.OnClickListener() {
+        });
+        abc.setTextSize(smallKeySp);
+        r4.addView(abc);
+        TextView sw = key(cnSymbols ? "英符" : "中符", 1.3f, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                cnSymbols = !cnSymbols;
+                buildKeyboard();
+                updateCandidates();
+            }
+        });
+        sw.setTextSize(smallKeySp);
+        r4.addView(sw);
+        TextView sp = key("空格", 1.6f, new View.OnClickListener() {
             @Override public void onClick(View v) { space(); }
-        }));
+        });
+        sp.setTextSize(smallKeySp);
+        r4.addView(sp);
         r4.addView(editKey());
-        r4.addView(backKey(1.5f));
-        r4.addView(enterKey(1.6f));
+        r4.addView(backKey(1.3f));
+        r4.addView(enterKey(1.5f));
         keyboard.addView(r4, rowParams());
-        if (composing != null) composing.setText(Tr.t(this, "符号 / 网址"));
+        if (composing != null) composing.setText(Tr.t(this, cnSymbols ? "中文符号" : "符号 / 网址"));
     }
 
 
@@ -1334,7 +1364,8 @@ public class VeraImeService extends InputMethodService {
         TextView b = key(s, 1f, new View.OnClickListener() {
             @Override public void onClick(View v) { commit(s); }
         });
-        b.setTextSize(keySp);
+        b.setSingleLine(true);
+        b.setTextSize(s.length() > 1 ? smallKeySp : keySp);
         row.addView(b);
     }
 

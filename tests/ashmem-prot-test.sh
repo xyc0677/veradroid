@@ -10,7 +10,7 @@ set -eu
 R=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-sed 's/^int ioctl(int fd, int req, \.\.\.)$/int ioctl(int fd, unsigned long req, ...)/' "$R/android/device/veradroid/kindle/shim/vdshim.c" > "$T/vdshim.c"
+sed 's/^int ioctl(int fd, int req, \.\.\.)$/int ioctl(int fd, unsigned long req, ...)/; s/^int setpriority(int which, int who, /int setpriority(__priority_which_t which, id_t who, /' "$R/android/device/veradroid/kindle/shim/vdshim.c" > "$T/vdshim.c"
 grep -q 'unsigned long req' "$T/vdshim.c" || { echo "FAIL: ioctl prototype not found in vdshim.c"; exit 1; }
 gcc -O2 -std=gnu99 -Wall -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -o "$T/run" "$T/vdshim.c" "$R/tests/ashmem/run.c"
 rc=0

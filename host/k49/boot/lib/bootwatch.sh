@@ -121,7 +121,12 @@ bw_fail() {
     echo "$bf_ts boot-fail procs: $(bw_proc_summary)" >> $BW_STATE/boot-fail.log 2>/dev/null
     return 0
 }
-bw_ok() { rm -f $BW_STATE/boot-fail.count $BW_STATE/boot-heal 2>/dev/null; return 0; }
+bw_ok() {
+    rm -f $BW_STATE/boot-fail.count $BW_STATE/boot-heal 2>/dev/null
+    # 这个版本成功开过机了：开机画面据此不再写“第一次开机”（splash.sh sp_info）
+    [ -s "$VD/version" ] && [ "$(cat "$VD/version" 2>/dev/null)" != "$(cat "$SYS/booted.version" 2>/dev/null)" ] && cp "$VD/version" "$SYS/booted.version" 2>/dev/null
+    return 0
+}
 # 卡住时的现场（只读，不改任何东西；整个文件最多 96 KB，只留最近 3 份）。Android 还开着，logcat 读得到
 bw_diag() { # 最后进度% 原因 最后事件 已用秒 没进展秒
     bd_f=$BW_STATE/boot-stall-$(date '+%Y%m%d-%H%M%S').txt

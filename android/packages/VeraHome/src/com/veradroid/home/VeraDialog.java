@@ -41,9 +41,9 @@ final class VeraDialog {
         /** 第十八轮：右上角“⋮”的菜单——贴着右上角往下掉的窄菜单（约半屏宽），不再是屏幕正中的大对话框。 */
         Builder dropdown() { dropdown = true; return this; }
         private boolean dropdown;
-        Builder negative(String label, Runnable action) { negative = L.t(label); negativeAction = action; return this; }
-        Builder positive(String label, Runnable action) { positive = L.t(label); positiveKeepOpen = false; positiveAction = action; return this; }
-        Builder positive(String label, boolean keepOpen, Runnable action) { positive = L.t(label); positiveKeepOpen = keepOpen; positiveAction = action; return this; }
+        Builder negative(String label, Runnable action) { negative = L.t(label, "按钮"); negativeAction = action; return this; }
+        Builder positive(String label, Runnable action) { positive = L.t(label, "按钮"); positiveKeepOpen = false; positiveAction = action; return this; }
+        Builder positive(String label, boolean keepOpen, Runnable action) { positive = L.t(label, "按钮"); positiveKeepOpen = keepOpen; positiveAction = action; return this; }
 
         Dialog show() {
             if (a == null || a.isFinishing() || a.isDestroyed()) return null;
@@ -222,7 +222,8 @@ final class VeraDialog {
             }
 
             d.setContentView(box);
-            d.show();
+            // #523/#524：先配好 Window 位置、宽度、无动画、无灰暗蒙层再 show()，
+            // 避免墨水屏先在屏幕中央带暗背景/进场动画画一帧、再跳到右上角重画造成叠影与卡顿。
             Window w = d.getWindow();
             if (w != null) {
                 View dc = d.findViewById(android.R.id.content);
@@ -249,6 +250,15 @@ final class VeraDialog {
                     w.setGravity(Gravity.CENTER);
                 }
             }
+            if (dropdown) {
+                HostLink.epdHint(600, 15);
+                d.setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+                    @Override public void onDismiss(android.content.DialogInterface dialog) {
+                        HostLink.epdHint(600, 15);
+                    }
+                });
+            }
+            d.show();
             return d;
         }
 
@@ -270,7 +280,16 @@ final class VeraDialog {
     /** 翻页小按钮：方框里一个画出来的箭头（不靠字体里有没有 ▲ ▼）；到头了变灰。 */
     static View pageButton(Context c, Icons.Kind k, boolean blk, View.OnClickListener l) {
         android.widget.FrameLayout f = new android.widget.FrameLayout(c) {
-            @Override public void setEnabled(boolean e) { super.setEnabled(e); View k = getChildAt(0); if (k != null) k.setVisibility(e ? View.VISIBLE : View.INVISIBLE); }   // 到头了不显示箭头（不用半透明灰）
+            android.graphics.drawable.Drawable bg;
+            // 到头了整个按钮都不显示（箭头和外框一起藏，位置照留）：以前只藏箭头，剩一个空的圆角框，像坏了的按钮（走查 12-23 v26）
+            @Override public void setEnabled(boolean e) {
+                super.setEnabled(e);
+                View k = getChildAt(0);
+                if (k != null) k.setVisibility(e ? View.VISIBLE : View.INVISIBLE);
+                if (bg == null && getBackground() != null) bg = getBackground();
+                android.graphics.drawable.Drawable want = e ? bg : null;
+                if (getBackground() != want) setBackground(want);
+            }
         };
         f.setBackground(blk ? Blocks.plain(c) : Ui.frame(c, false));
         int s = Ui.dp(c, 20);

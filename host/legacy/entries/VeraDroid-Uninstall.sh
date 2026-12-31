@@ -18,7 +18,7 @@ screen() { # 多行文字整屏显示：fbink + Kindle 自带中文字体，没�
     ft=; for c in /usr/java/lib/fonts/STHeitiMedium.ttf /usr/java/lib/fonts/STSongMedium.ttf "$VD/fonts/DroidSansFallback.ttf"; do [ -f "$c" ] && ft=$c && break; done
     txt=$(printf '%s\n' "$@")
     if [ -n "$fb" ] && [ -n "$ft" ] && "$fb" -q -c -t regular="$ft",px=26,top=40,left=30,right=30 "$txt" >/dev/null 2>&1; then return 0; fi
-    r=1; for l in "$@"; do eips 1 $r "$l" >/dev/null 2>&1 || true; r=$((r + 2)); done
+    r=1; for l in "$@"; do case "$l" in -*) l=" $l" ;; esac; eips 1 $r "$l" >/dev/null 2>&1 || true; r=$((r + 2)); done   # 行首的 - 会被 eips 当成参数（行号印到左上角），! 没有字形、后面的字也不画
 }
 if [ ! -f $VD/boot/uninstall.sh ]; then screen "VeraDroid 已经卸载了。"; sleep 6; exit 0; fi
 # 一点就卸太危险（Oasis 3 用户：装完回到书库，这个入口排在最前面，点了第一个就被卸掉了）。第一次点只说明；

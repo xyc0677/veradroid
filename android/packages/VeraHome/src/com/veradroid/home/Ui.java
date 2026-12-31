@@ -142,11 +142,25 @@ final class Ui {
         return "所需工具没有执行权限，先更新一次系统";
     }
 
+    /** 列表右边一列按钮的宽度：这几个字样里最宽的那个放得下（日文“インストール”在 104dp 里会截掉最后一个字），最窄 minDp，最宽占屏幕四成。 */
+    static int btnCol(Context c, int minDp, String... labels) {
+        int w = dp(c, minDp);
+        for (String s : labels) {
+            TextView b = Blocks.on(c) ? Blocks.button(c, s, true, null) : button(c, s, 15, true, null);   // 实心的字更粗，按它量
+            b.setSingleLine(true);
+            b.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+            w = Math.max(w, b.getMeasuredWidth() + dp(c, 2));
+        }
+        return Math.min(w, c.getResources().getDisplayMetrics().widthPixels * 2 / 5);
+    }
+
     static Button button(Context c, String label, float sp, boolean filled, View.OnClickListener l) {
         Button b = new Button(c);
-        b.setText(L.t(label));
+        b.setText(L.t(label, "按钮"));
         b.setTextSize(buttonSp(sp) * uiScale(c));   // 和 Ui.text 一样跟着“界面大小”走（以前按钮不放大，字放大了按钮没变）
-        b.setTypeface(Fonts.typeface(c));
+        // 两种样式同一个规矩：实心的主按钮粗体（黑底白字用常规体在墨水屏上发虚），描边按钮常规体。
+        // 以前方块样式下这里一律粗体、经典一律常规，同一个弹窗换个样式字重就不一样（Blocks.button 早就是这个规矩）。
+        Fonts.apply(b, filled);
         b.setAllCaps(false);
         b.setMinWidth(dp(c, 56));
         b.setMinimumWidth(dp(c, 56));
@@ -156,7 +170,7 @@ final class Ui {
         int idle = filled ? Color.WHITE : Color.BLACK, press = filled ? Color.BLACK : Color.WHITE;
         b.setTextColor(new ColorStateList(new int[][] { { android.R.attr.state_pressed }, {} }, new int[] { press, idle }));
         b.setBackground(frame(c, filled));
-        if (Blocks.on(c)) { b.setTextColor(idle); Fonts.apply(b, true); b.setMinHeight(dp(c, 48)); b.setMinimumHeight(dp(c, 48)); }
+        if (Blocks.on(c)) { b.setTextColor(idle); b.setMinHeight(dp(c, 48)); b.setMinimumHeight(dp(c, 48)); }
         if (l != null) b.setOnClickListener(l);
         fast(b);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -170,24 +184,44 @@ final class Ui {
      * 以前的流程是 按下→高亮帧→抬起→（排队）点击→新页面。可以长按的控件不动，仍走系统的处理。
      * 手指移出控件（或被外面的滚动接管）就不算点击。
      */
-    static void fast(View v) {
+    static void fast(View v) { fast(v, false); }
+
+    static void fast(final View v, final boolean disallowParent) {
         final int slop = android.view.ViewConfiguration.get(v.getContext()).getScaledTouchSlop();
+        final int longMs = android.view.ViewConfiguration.getLongPressTimeout();
         v.setOnTouchListener(new View.OnTouchListener() {
-            private boolean armed;
+            private boolean armed, longFired;
+            private final Runnable longRun = new Runnable() {
+                @Override public void run() {
+                    if (armed && v.isAttachedToWindow()) {
+                        longFired = true;
+                        armed = false;
+                        v.performLongClick();
+                    }
+                }
+            };
             @Override public boolean onTouch(View view, android.view.MotionEvent e) {
-                if (view.isLongClickable() || !view.isEnabled()) return false;
+                if (!view.isEnabled()) return false;
                 switch (e.getActionMasked()) {
                 case android.view.MotionEvent.ACTION_DOWN:
+                    if (disallowParent && view.getParent() != null) view.getParent().requestDisallowInterceptTouchEvent(true);
                     armed = true;
+                    longFired = false;
                     Perf.touch(e);
+                    if (view.isLongClickable()) view.postDelayed(longRun, longMs);
                     return true;
                 case android.view.MotionEvent.ACTION_MOVE:
-                    if (e.getX() < -slop || e.getY() < -slop || e.getX() > view.getWidth() + slop || e.getY() > view.getHeight() + slop) armed = false;
+                    if (e.getX() < -slop || e.getY() < -slop || e.getX() > view.getWidth() + slop || e.getY() > view.getHeight() + slop) {
+                        view.removeCallbacks(longRun);
+                        armed = false;
+                    }
                     return true;
                 case android.view.MotionEvent.ACTION_UP:
-                    if (armed) { armed = false; clickAfterDispatch(view); }
+                    view.removeCallbacks(longRun);
+                    if (armed && !longFired) { armed = false; clickAfterDispatch(view); }
                     return true;
                 default:
+                    view.removeCallbacks(longRun);
                     armed = false;
                     return true;
                 }

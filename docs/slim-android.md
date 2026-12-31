@@ -136,7 +136,8 @@ TelecomLoader、CameraService 代理、VrManager、ConsumerIr、SoundTrigger、P
 | keep | 以前的做法：pillow 关、awesome / volumd SIGSTOP、停 mtp stored webreader kfxreader kfxview todo tmd rcm archive scanner (statusbar) | 不变 | 快 |
 | freeze | keep + SIGSTOP `FW_FREEZE_PROCS`（只有 KPPMainApp），返回前 SIGCONT | 不腾内存，CPU 也省不出可见的量 | 快（模拟器 20 秒） |
 | stop | keep + 停 upstart 任务 `framework`（cvm）和 `kppmainapp`；跟着框架停掉的任务回来时逐个起回去；`bin/vdkaf` 顶替 `com.lab126.kaf` | **+60～70 MB**（kt5 / pw5 模拟器） | 模拟器上 stop.sh 102 秒返回、170 秒后书库完全就绪（真机应快得多，按“约一分钟”提示用户）；返回 = 完全退出 Android |
-| auto（默认） | 低内存模式 → stop，否则 → freeze | | |
+| park（perf/kui-freeze） | keep + SIGSTOP 书库程序；框架（cvm）照常跑，和书库程序 / pillowd 一起放进 memory cgroup `vdkui`（swappiness 100、软上限 0），zram 开了以后一次性挤到 16 MB 常驻 | 比 stop 少约 50–60 MB 可用内存（zram 里多 35 MB 左右压缩页，PW5 模拟器 Mini 实测） | 快（PW5 模拟器 Mini：书库能点 7–10 秒，stop 是 161–214 秒）；不强制完全退出 |
+| auto（默认） | 低内存模式 → park（256 MB、没有 memory cgroup、`KUI_PARK=0` 时 → stop），否则 → freeze | | |
 
 - **冻结比想象的危险**（kt5，按一下电源键到 powerd 进屏保）：什么都不冻 0.7 秒；冻 KPPMainApp 0.6 秒；
   **冻 fastmetrics 64 秒**，期间 powerd 自己的 lipc 属性全部 `lipcErrTimedOut`（它同步给 fastmetrics 报指标）；
@@ -264,7 +265,7 @@ TelecomLoader、CameraService 代理、VrManager、ConsumerIr、SoundTrigger、P
 | read_ahead 4 vs 128（4.9 内核） | 上一轮（同一台 pw5，旧树）：启动后 60 s 微信读书 majflt，keep 14818 / 15288 / 15539 → 1083 / 2904；stop 14313 / 14217 / 13795 → 1705 / 1826 / 1884（**约 8 倍少**）。本轮确认 `readahead_on` 在 4.9 上把 mmcblk0 / loop0 / loop1 都改成了 128。模拟器的“磁盘”在宿主机页缓存里，缺页几乎不花时间，所以模拟器上看不出时间差；真机 eMMC 上每次缺页是一次真实读盘（PW6 真机实测冷启动 −30 %） | main 已有，不动 |
 | zram 算法 | 内核只有 lzo / deflate，lzo 已是快的那个 | 不动 |
 | zram 大小 | 已扩到 256 MB；stop 时操作完还空 171 MB，keep 时满 | 不动 |
-| `extra_free_kbytes` | 这个内核没有；对应的是 `watermark_scale_factor`（默认 10） | 加了实验开关 `VM_WATERMARK`（默认不动），没来得及测 |
+| `extra_free_kbytes` | 这个内核没有；对应的是 `watermark_scale_factor`（默认 10） | `VM_WATERMARK`：2026-12-17 起小内存（< 700 MB）默认 100（PW5 真机直接回收占 83–96 %，见 docs/perf-sys.md），>= 700 MB 不动 |
 | swappiness 40 vs 100（kt5，stop，各 3 轮） | 每轮微信读书主缺页 s40：3127 / 3641 / 3284 → s100：2526 / 2557 / 2286（−25 %）；每轮全系统直接回收 817 / 826 / 489 → 388 / 314 / 323；全系统主缺页 5381 / 6761 / 5670 → 4368 / 5443 / 4847 | 见 7.4 |
 | Java 堆（heap_fix 8m/128m/192m） | 微信读书前台时 PSS 83–92 MB，没有碰到上限，也没有 OOM；改它没有依据 | 不动 |
 | 前台阅读时其他进程 | stop 模式下：VeraHome（persistent）15–16 MB、VeraIME 6 MB、android.process.media（cached）5–6 MB、system_server 34–41 MB。VeraHome 是 persistent，宿主没法把它请出内存；改它要动 VeraHome 本身 | 不动（记一笔） |
@@ -280,7 +281,7 @@ TelecomLoader、CameraService 代理、VrManager、ConsumerIr、SoundTrigger、P
   speed 过滤器、电量 / 内存 / 冻结门槛、桌面进度显示），**两者会抢着编同一个应用，所以 slim_aot 删掉了，用 main 的**。
   上面 kt5 的 speed-profile 数据（启动 CPU −40 %）可以作为 compile.sh 在 512 MB 机型上也该开的旁证；speed 和 speed-profile 在 512 MB
   上谁更合适（speed 的 odex 更大、dex2oat 峰值约 200 MB）没有对比测。
-- `VM_WATERMARK` 实验开关（`watermark_scale_factor`，默认不动），没有测。
+- `VM_WATERMARK`（`watermark_scale_factor`）：小内存默认 100，>= 700 MB 不动；0 / off 关掉（docs/perf-sys.md）。
 
 ### 7.5 KINDLE_UI=stop 的边界情况（`guest-edge.sh`，每台 3 轮进出 + 3 次崩溃）
 

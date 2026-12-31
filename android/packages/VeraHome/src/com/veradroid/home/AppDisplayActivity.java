@@ -85,8 +85,9 @@ public class AppDisplayActivity extends Activity {
         }
         k.add(new Knob("KFB_CONTRAST", "对比度", withFollow("1.0", "1.3", "1.6", "1.9", "2.2"), vals("1.0", "1.3", "1.6", "1.9", "2.2")));
         k.add(new Knob("KFB_LIGHTF", "浅色过滤（浅灰底变纯白）", withFollow("关", "弱", "中", "强"), vals("0", "1", "2", "3")));
-        k.add(new Knob("KFB_DARKEN", "深色加深（浅灰字变黑）", withFollow("关", "开"), vals("0", "1")));
-        k.add(new Knob("KFB_ANIM_MODE", "翻页动画", withFollow("开", "关"), vals("1", "0")));
+        k.add(new Knob("KFB_DARKEN", "深色增强（文字加黑）", withFollow("关闭", "轻度", "中度", "强力"), vals("0", "1", "2", "3")));
+        k.add(new Knob("KFB_BLEACH", "背景漂白（去底灰）", withFollow("关闭", "轻度", "中度", "强力"), vals("0", "1", "2", "3")));
+        k.add(new Knob("KFB_ANIM_MODE", "翻页动画（只改动画，不改点哪边翻页）", withFollow("跟随点击", "一律往后", "一律向下", "一律向上", "关"), vals("1", "7", "5", "4", "0")));
         return k;
     }
 
@@ -101,6 +102,20 @@ public class AppDisplayActivity extends Activity {
             if (at >= 0) k.set(at, h); else k.add(h);
         }
         return k;
+    }
+
+    /**
+     * 自带阅读器（AppProf.READER，#398）在宿主那边单独算一个“应用”，可它跑在桌面自己的进程里、/dev/kfb/fg 写的也是桌面的包名：
+     * 只有显示桥的参数（KFB_*）和顶部留白（TOPGAP，宿主按 fg 让）对它管用。系统镜像按进程读的 OEC_*、veradroid-input 按前台包名认的
+     * PKTAP / TAPZONE、保持后台 / 自动停止 / 瘦身（按包名找进程）、每应用字号（AppFont 只认第三方包）放上来都是拨了没反应。
+     */
+    static boolean readerKnob(String key) { return key.startsWith("KFB_") || "TOPGAP".equals(key); }
+
+    static List<Knob> forPkg(List<Knob> ks, String pkg) {
+        if (!TapZoneRules.isSelfPackage(pkg)) return ks;
+        List<Knob> out = new ArrayList<Knob>();
+        for (Knob k : ks) if (readerKnob(k.key)) out.add(k);
+        return out;
     }
 
     /** 把这一页选的值写回 spec：这一页上有的键按选择写（“跟随”= 去掉），这一页不认识的键原样留着。 */
@@ -173,7 +188,8 @@ public class AppDisplayActivity extends Activity {
         if (newHost) table = AppProf.table();
         List<String> hostLines = null;
         if (newHost) { hostLines = readLines(KNOBS); hostLines.addAll(pkgLines(readLines(KNOBS_PKG), pkg)); }
-        knobs = knobs(hasScroll, hostLines);
+        knobs = forPkg(knobs(hasScroll, hostLines), pkg);
+        final boolean reader = TapZoneRules.isSelfPackage(pkg);
         for (Knob k : knobs) if (KEEP_KEY.equals(k.key)) hostKeep = true;
 
         // 顶部固定操作条（翻页时始终可见，不会被挤出屏幕）
@@ -186,7 +202,7 @@ public class AppDisplayActivity extends Activity {
                 Store.prefs(AppDisplayActivity.this, "home").edit().remove("appdisp_" + pkg).remove("bgkeep_" + pkg).commit();
                 AppFont.set(AppDisplayActivity.this, pkg, 0f);
                 if (!hostKeep) Cleaner.setKeepAlive(AppDisplayActivity.this, pkg, false);
-                if (newHost) { AppProf.save(pkg, ""); CommunityProf.share(AppDisplayActivity.this, pkg, ""); } else HostLink.cmd("appdisp home");
+                if (newHost) { AppProf.save(pkg, ""); CommunityProf.share(AppDisplayActivity.this, pkg, ""); CommunityProf.declined(AppDisplayActivity.this, pkg); } else HostLink.cmd("appdisp home");
                 UiMode.guide(AppDisplayActivity.this, label + " 已恢复默认推荐配置");
                 finish();
             }
@@ -204,10 +220,24 @@ public class AppDisplayActivity extends Activity {
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(0, dp(4), 0, dp(10));
+        // 推荐设置（R34，assets/appreco.conf）：这个应用在表里、这台机器上有那几个键时，顶部一行“推荐设置 · 一键套用 / 撤销”
+        recoBox = new LinearLayout(this);
+        recoBox.setOrientation(LinearLayout.VERTICAL);
+        recoBox.setPadding(0, dp(2), 0, dp(6));
+        body.addView(recoBox);
+        if (newHost && !reader) {
+            AppReco.Entry e = AppReco.find(AppReco.parse(assetLines(AppReco.ASSET)), pkg);
+            if (e != null) {
+                java.util.Set<String> have = new java.util.HashSet<String>();
+                for (Knob k : knobs) have.add(k.key);
+                recoOn = AppReco.only(e.spec, have);
+                recoNote = e.note;
+            }
+        }
         String src = newHost ? AppProf.lookup(table, pkg)[0] : "";
         TextView hint = Ui.text(this, (newHost
-            ? (src.startsWith("u") ? "当前已启用独立配置。" : src.equals("b") ? "当前使用内置预设（" + AppProf.summary(AppProf.lookup(table, pkg)[1]) + "）。" : "当前沿用全局默认配置。")
-              + "选择“跟随”即恢复全局配置；点选下方选项可查看效果说明，点击右上角“完成”或直接返回即可自动保存。"
+            ? L.t(src.startsWith("u") ? "当前已启用独立配置。" : src.equals("b") ? "当前使用内置预设（" + AppProf.summary(AppProf.lookup(table, pkg)[1]) + "）。" : "当前沿用全局默认配置。")
+              + L.t("选择“跟随”即恢复全局配置；点选下方选项可查看效果说明，点击右上角“完成”或直接返回即可自动保存。")
             : "选择“跟随”即沿用全局配置，调整完成后点击右上角“完成”或直接返回即可自动保存。"), 13, false);
         hint.setTextColor(Color.BLACK); hint.setPadding(0, dp(2), 0, dp(8)); body.addView(hint);
 
@@ -216,12 +246,13 @@ public class AppDisplayActivity extends Activity {
             section(body, "常用应用优化（小白模式 · 退出自动保存）");
             for (Knob k : knobs) {
                 if ("KFB_SMOOTH".equals(k.key) || "KFB_CONTRAST".equals(k.key)
-                    || "KFB_LIGHTF".equals(k.key) || "KFB_DARKEN".equals(k.key) || "PKTAP".equals(k.key)
-                    || "TOPGAP".equals(k.key)) {
+                    || ("KFB_ANIM_MODE".equals(k.key) && !"0".equals(HostLink.status(this).get("hasanim")))   // #716：左右都往后翻的应用要单独选“单手”
+                    || "KFB_LIGHTF".equals(k.key) || "KFB_DARKEN".equals(k.key) || "KFB_BLEACH".equals(k.key) || "PKTAP".equals(k.key)
+                    || "TOPGAP".equals(k.key) || "TAPZONE".equals(k.key) || k.key.startsWith("TAPZONE_")) {
                     k.seg = segKnob(body, k);
                 }
             }
-            font = seg(body, "应用字号（仅对当前应用生效）", AppFont.LABELS, new Seg.Listener() {
+            if (!reader) font = seg(body, "应用字号（仅对当前应用生效）", AppFont.LABELS, new Seg.Listener() {
                 @Override public void onPick(int idx) {
                     dirty = true;
                     UiMode.guide(AppDisplayActivity.this, idx == 0 ? "字号设为跟随全局" : "该应用字号已选「" + AppFont.LABELS[idx] + "」");
@@ -246,13 +277,13 @@ public class AppDisplayActivity extends Activity {
             for (Knob k : knobs) {
                 if (!newHost && !k.key.startsWith("KFB_")) continue;
                 if (k.key.startsWith("OEC_W") || k.key.equals("KEEPALIVE") || k.key.equals("BGSTOP") || k.key.equals("SLIM")) gBg.add(k);
-                else if (k.key.startsWith("OEC_") || k.key.equals("PKTAP") || k.key.equals("TOPGAP")) gLayout.add(k);
+                else if (k.key.startsWith("OEC_") || k.key.equals("PKTAP") || k.key.equals("TOPGAP") || k.key.startsWith("TAPZONE")) gLayout.add(k);
                 else gRefresh.add(k);
             }
             section(body, "一、刷新与画质");
             for (Knob k : gRefresh) k.seg = segKnob(body, k);
             section(body, "二、排版与交互");
-            font = seg(body, "应用字号（仅对当前应用生效）", AppFont.LABELS, new Seg.Listener() {
+            if (!reader) font = seg(body, "应用字号（仅对当前应用生效）", AppFont.LABELS, new Seg.Listener() {
                 @Override public void onPick(int idx) {
                     dirty = true;
                     UiMode.guide(AppDisplayActivity.this, idx == 0 ? "字号设为跟随全局" : "该应用字号已选「" + AppFont.LABELS[idx] + "」，点“完成”或返回保存");
@@ -289,6 +320,7 @@ public class AppDisplayActivity extends Activity {
         }
         w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         load();
+        renderReco();
         if (pkg.length() > 0) CommunityProf.askOnce(this);   // 第一次进来问一次要不要匿名分享
     }
 
@@ -300,7 +332,21 @@ public class AppDisplayActivity extends Activity {
         root.addView(Ui.rule(this, 2, Color.BLACK));
     }
 
+    /** 点屏翻页的风险提示（R33 / R34）：两侧的短按变成翻页键，应用弹窗贴边的按钮会点不动 */
+    static final String TAPZONE_TIP = "应用弹窗的按钮点不动时，先在这里关掉点屏翻页";
+
     private Seg segKnob(LinearLayout root, final Knob k) {
+        Seg s = segKnob0(root, k);
+        if ("TAPZONE".equals(k.key)) {
+            TextView tip = Ui.text(this, TAPZONE_TIP, 12, false);
+            tip.setTextColor(Color.BLACK);
+            tip.setPadding(0, 0, 0, dp(4));
+            root.addView(tip);
+        }
+        return s;
+    }
+
+    private Seg segKnob0(LinearLayout root, final Knob k) {
         return seg(root, k.title, k.labels, new Seg.Listener() {
             @Override public void onPick(int idx) {
                 dirty = true;
@@ -332,6 +378,108 @@ public class AppDisplayActivity extends Activity {
         return s;
     }
 
+    // ---- 推荐设置（R34）：套用 / 撤销都直接存（appset），套用前的值存在本机偏好 appreco（不在设置云备份的 home / reader 里，不上传）
+    private LinearLayout recoBox;
+    private java.util.Map<String, String> recoOn;
+    private String recoNote;
+
+    private List<String> assetLines(String name) {
+        List<String> out = new ArrayList<String>();
+        try {
+            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(getAssets().open(name), "UTF-8"));
+            try { String l; while ((l = r.readLine()) != null && out.size() < 400) out.add(l); } finally { r.close(); }
+        } catch (Exception ignored) { }
+        return out;
+    }
+
+    private android.content.SharedPreferences recoPrefs() { return Store.prefs(this, "appreco"); }
+
+    private void renderReco() {
+        if (recoBox == null) return;
+        recoBox.removeAllViews();
+        if (recoOn == null || recoOn.isEmpty()) { recoBox.setVisibility(View.GONE); return; }
+        recoBox.setVisibility(View.VISIBLE);
+        java.util.Map<String, String> cur = AppProf.parse(currentSpec());
+        boolean done = AppReco.applied(cur, recoOn);
+        String snap = recoPrefs().getString("snap_" + pkg, null);
+        // 套用以后又在这一页改过这几项：快照不算数了，不再给“撤销”
+        if (snap != null && !done) { recoPrefs().edit().remove("snap_" + pkg).remove("prev_" + pkg).apply(); snap = null; }
+        LinearLayout line = new LinearLayout(this);
+        line.setOrientation(LinearLayout.HORIZONTAL);
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout txt = new LinearLayout(this);
+        txt.setOrientation(LinearLayout.VERTICAL);
+        TextView h = Ui.text(this, done ? (snap != null ? "已套用推荐设置" : "已是推荐设置") : "推荐设置", 14, true);
+        h.setTextColor(Color.BLACK);
+        txt.addView(h);
+        TextView sv = Ui.text(this, AppReco.summary(recoOn), 13, false);
+        sv.setTextColor(Color.BLACK);
+        txt.addView(sv);
+        if (recoNote != null && !done) {
+            TextView nv = Ui.text(this, recoNote, 12, false);
+            nv.setTextColor(Color.BLACK);
+            txt.addView(nv);
+        }
+        line.addView(txt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        if (!done) {
+            line.addView(Ui.button(this, "一键套用", 14, true, new View.OnClickListener() {
+                @Override public void onClick(View v) { applyReco(); }
+            }));
+        } else if (snap != null) {
+            line.addView(Ui.button(this, "撤销", 14, false, new View.OnClickListener() {
+                @Override public void onClick(View v) { undoReco(); }
+            }));
+        }
+        recoBox.addView(line);
+        recoBox.addView(Ui.rule(this, 1, Color.BLACK));
+    }
+
+    private void applyReco() {
+        if (recoOn == null || recoOn.isEmpty()) return;
+        String before = currentSpec();
+        java.util.Map<String, String> cur = AppProf.parse(before);
+        String snap = AppReco.snapshot(AppProf.lookup(table, pkg)[0].startsWith("u"), cur, recoOn.keySet());
+        java.util.Map<String, String> nm = AppReco.apply(cur, recoOn);
+        String spec = AppReco.join(nm);
+        recoPrefs().edit().putString("snap_" + pkg, snap).putString("prev_" + pkg, before).commit();
+        storeSpec(spec);
+        showSpec(nm);
+        renderReco();
+        UiMode.guide(this, "已套用推荐设置，切入该应用立即生效");
+    }
+
+    private void undoReco() {
+        String snap = recoPrefs().getString("snap_" + pkg, null);
+        if (snap == null) { renderReco(); return; }
+        String prev = recoPrefs().getString("prev_" + pkg, "");
+        java.util.Map<String, String> cur = AppProf.parse(currentSpec());
+        String spec = AppReco.undoSpec(cur, snap, prev);
+        recoPrefs().edit().remove("snap_" + pkg).remove("prev_" + pkg).commit();
+        if (spec == null) {
+            // 原来没有用户自己的一行：删掉，回到内置推荐 / 全局
+            AppProf.save(pkg, "");
+            if (AppProf.builtin(table, pkg) && prev.length() > 0) table.put(pkg, new String[] { "b", prev }); else table.remove(pkg);
+            showSpec(AppProf.parse(prev));
+        } else {
+            storeSpec(spec.length() > 0 ? spec : AppProf.builtin(table, pkg) ? "-" : "");
+            showSpec(AppProf.parse(spec));
+        }
+        renderReco();
+        UiMode.guide(this, "已撤销推荐设置，恢复成套用前的样子");
+    }
+
+    /** 存给宿主（不分享：推荐设置不进社区统计），本页的表跟着改 */
+    private void storeSpec(String spec) {
+        AppProf.save(pkg, spec);
+        if (spec.length() == 0) table.remove(pkg);
+        else table.put(pkg, new String[] { AppProf.builtin(table, pkg) ? "ub" : "u", spec });
+    }
+
+    /** 页面上的选项跟着换（不算用户改的：不置 dirty） */
+    private void showSpec(java.util.Map<String, String> m) {
+        for (Knob k : knobs) if (k.seg != null) k.seg.select(k.index(m.get(k.key)));
+    }
+
     private String currentSpec() {
         return newHost ? AppProf.lookup(table, pkg)[1] : Store.prefs(this, "home").getString("appdisp_" + pkg, "");
     }
@@ -346,7 +494,7 @@ public class AppDisplayActivity extends Activity {
             if (KEEP_KEY.equals(k.key) && v == null && localKeep) v = "1";
             k.seg.select(k.index(v));
         }
-        font.select(AppFont.index(AppFont.get(this, pkg)));
+        if (font != null) font.select(AppFont.index(AppFont.get(this, pkg)));
         if (keep != null) keep.select(Cleaner.keepAlive(this, pkg) ? 1 : 0);
     }
 
@@ -360,7 +508,7 @@ public class AppDisplayActivity extends Activity {
         int[] p2 = new int[sp.size()];
         for (int i = 0; i < p2.length; i++) p2[i] = sp.get(i);
         String spec = merge(currentSpec(), shown, p2);
-        AppFont.set(this, pkg, AppFont.VALUES[Math.max(0, font.selected())]);
+        if (font != null) AppFont.set(this, pkg, AppFont.VALUES[Math.max(0, font.selected())]);
         if (keep != null) {
             Cleaner.setKeepAlive(this, pkg, keep.selected() == 1);
         } else if (hostKeep) {

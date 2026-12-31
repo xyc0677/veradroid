@@ -27,10 +27,26 @@ final class MiniLogic {
         return pct / STEP * STEP;
     }
 
-    /** Wi-Fi：宿主 status 里 wifi=0|1 是无线电开关，lanip 有地址才算连上。 */
+    /** 校验是否为有效局域网 IPv4（排除空串、0.x、回环 127.x 与链路本地 169.254.x 假地址，#367）。 */
+    static boolean isValidLanIp(String lanip) {
+        if (lanip == null) return false;
+        String ip = lanip.trim();
+        if (ip.length() < 7 || ip.indexOf('.') < 0) return false;
+        if (ip.startsWith("0.") || ip.startsWith("127.") || ip.startsWith("169.254.")) return false;
+        return true;
+    }
+
+    /** Wi-Fi 是否真实已连上：开关开、wificonn 未报 0、且具备有效局域网 IP（#367）。 */
+    static boolean wifiConnected(String wifi, String lanip, String wificonn) {
+        if ("0".equals(wifi)) return false;
+        if ("0".equals(wificonn)) return false;
+        return isValidLanIp(lanip);
+    }
+
+    /** Wi-Fi：宿主 status 里 wifi=0|1 是无线电开关，lanip 有有效地址才算连上。 */
     static int wifiState(String wifi, String lanip) {
         if ("0".equals(wifi)) return WIFI_OFF;
-        return lanip != null && lanip.trim().length() > 0 ? WIFI_LINK : WIFI_NOLINK;
+        return isValidLanIp(lanip) ? WIFI_LINK : WIFI_NOLINK;
     }
 
     /** 蓝牙：宿主 status 里 bton=1 开着，btdev 非空算已连上设备。 */
