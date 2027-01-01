@@ -94,7 +94,9 @@ function plan(family, variant) {
       tapName: 'VeraDroid Mini 安装',
       latest: SITE + '/static/mini-latest.json',
       twoTap: false,
-      needFreeMB: 1536,
+      // 和 Kindle 上安装器的最低要求一致：最小系统盘 640 + 余量 120 + 安装包 170（小分区由安装器按剩余空间定盘）。
+      // 以前写死 1536：KO1、2 GB 版 PW2 这类只剩约 1 GB 的机器，安装器装得上，却被这里拦住
+      needFreeMB: 930,
       minutes: '3–10',
     };
   }

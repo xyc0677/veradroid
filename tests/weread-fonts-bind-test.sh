@@ -1,6 +1,7 @@
 #!/bin/sh
 # #487: 完整版微信读书直接列出 Kindle 系统原生字体（host/{pw6,k49,legacy}）
 set -eu
+export WEREAD_FONTS_BIND=1     # 默认关（微信读书不读这个目录），这里打开了测
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PASS=0; FAIL=0

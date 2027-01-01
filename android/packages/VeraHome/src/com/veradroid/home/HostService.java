@@ -250,6 +250,9 @@ public class HostService extends Service {
                 cls = l.get(0).topActivity.getClassName();
             }
         } catch (Throwable ignored) { }
+        // 解锁后“碰一下”前台应用的透明页（wakeNudge），0.15 秒就关：不算换了前台。以前它被当成回到桌面，显示参数切到桌面、
+        // 再切回来，显示桥还当成新开应用挡屏最多 5 秒——刚解锁读了十来秒就白屏（#830，九份完整版日志里都有）
+        if (cls.endsWith(".ResumeNudgeActivity")) return;
         // 每个应用单独的字号：前台应用（或我们自己的哪个页面）变了才看一次；AppFont 只在值真的变了时才写设置
         if (!(pkg + "/" + cls).equals(lastFgAct)) {
             lastFgAct = pkg + "/" + cls; AppFont.forForeground(this, pkg, cls);
@@ -535,6 +538,7 @@ public class HostService extends Service {
             if (a[0].equals("grown") && a.length >= 3) return "存储空间快满了，已自动扩大到 " + StorageActivity.size(Integer.parseInt(a[2]));
             if (a[0].equals("pending") && a.length >= 2) return "存储空间快满了，下次启动 VeraDroid 时会扩大到 " + StorageActivity.size(Integer.parseInt(a[1]));
             if (a[0].equals("full")) return "存储空间快满了，已经不能再扩大（" + (a.length > 1 && a[1].equals("fat") ? "FAT 格式单个文件最大 4 GB" : "Kindle 没有剩余空间了") + "）。请删掉不用的应用或书。";
+            if (a[0].equals("fserr")) return "系统盘有损坏，新数据可能存不下来。请返回 Kindle，再打开 VeraDroid，会自动修复。";
             if (a[0].equals("result") && a.length >= 5) {
                 String op = a[2].equals("grow") ? "扩大" : a[2].equals("shrink") ? "缩小" : "调整";
                 if (a[1].equals("ok")) return "存储空间已" + op + "到 " + StorageActivity.size(Integer.parseInt(a[4]));

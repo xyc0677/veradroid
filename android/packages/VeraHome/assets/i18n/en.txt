@@ -1601,6 +1601,7 @@ ok=0\nerror=等了 6 分钟没有结果，可能没有网络	ok=0\nerror=No resu
 存储空间快满了，下次启动 VeraDroid 时会扩大到 {0}	Storage almost full. It will be expanded to {0} the next time VeraDroid starts
 存储空间快满了，已经不能再扩大（	Storage almost full and can't be expanded further (
 存储空间快满了，已经不能再扩大（{0}）。请删掉不用的应用或书。	Storage almost full and can't be expanded further ({0}). Delete apps or books you don't use.
+系统盘有损坏，新数据可能存不下来。请返回 Kindle，再打开 VeraDroid，会自动修复。	The system disk is damaged and new data may not be saved. Return to the Kindle, then open VeraDroid again. It will be repaired automatically.
 存储空间快满了，已自动扩大到 	Storage almost full. Automatically expanded to 
 存储空间快满了，已自动扩大到 {0}	Storage almost full. Automatically expanded to {0}
 存储空间没有	Storage not changed: 

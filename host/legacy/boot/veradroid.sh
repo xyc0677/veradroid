@@ -723,6 +723,7 @@ net_setup
 perf_mark "cold: net_setup"
 netd_hostnet_fix   # chroot（老机型全是）：换上不会在 wlan0 断开时卡死的 netd（network.sh）
 perf_mark "cold: netd_hostnet_fix"
+resolv_opt_setup
 boot_mark_setup    # 开机完成时容器的 init 写 $X/ctl/booted（bootwatch.sh）：boot_watch / after_boot 看文件就知道，不用每轮进容器 getprop
 perf_mark "cold: boot_mark_setup"
 type boot_heal_pre >/dev/null 2>&1 && boot_heal_pre   # 上一轮开机卡住：只清包管理缓存（bootwatch.sh）

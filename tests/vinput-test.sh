@@ -33,5 +33,9 @@ else
     python3 "$R/tests/vinput/run.py" "$T/vinput" "$T/fakeevdev.so" || rc=1
 fi
 wait $pen || rc=1
+# page keys around the lock screen (#816)
+python3 "$R/tests/vinput/ptkeys.py" "$T/vinput" "$T/fakeevdev.so" || rc=1
+# corner long press with a lost lift (#829)
+python3 "$R/tests/vinput/holdreal.py" "$T/vinput" "$T/fakeevdev.so" || rc=1
 cat "$T/pen.out"
 exit $rc

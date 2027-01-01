@@ -287,6 +287,8 @@ test_report() {
         tline "用户存储释放（USB）" ret.userstore "还没返回过"
         if [ -n "$dn" ]; then
             if [ "$dm" = 0 ]; then echo "[PASS] 书库文件：安装前 $dn 个，现在都在"
+            # 首次开机已经逐个核对过（清单改名 .checked）、也没有丢失记录：后来少的是自己删的，不算失败（PW4 日志误报）
+            elif [ "${man%.checked}" != "$man" ] && [ ! -f $VD/DOCUMENTS-LOSS.log ]; then echo "[INFO] 书库文件：装完第一次开机时 $dn 个都在，之后少了 $dm 个（自己删过书就不用管）"
             else echo "[FAIL] 书库文件：安装前 $dn 个，现在少了 $dm 个（安装前的备份在 veradroid/backup/ 里）"; fi
         fi
         [ -f $VD/DOCUMENTS-LOSS.log ] && echo "[FAIL] 有书库丢失记录（veradroid/DOCUMENTS-LOSS.log）"

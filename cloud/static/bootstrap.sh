@@ -3193,6 +3193,15 @@ if [ "${VD_DRY_RUN:-0}" = "1" ]; then
     exit 0
 fi
 [ "$(id -u)" = "0" ] || die "需要 root/越狱环境"
+# 固件太旧：5.10.1.x 及以前带的是 BusyBox 1.17，shell 连 command 都没有，下面会报成“缺少命令 tar”（KO1 反馈 #825，工具其实都在），
+# 就算放过去，建系统盘那步也会失败。5.10.2 起是 1.28.3。这里直接说清楚，什么都不改（和 Mini 安装器同一个判断，只用 1.17 也有的写法）
+case "$(busybox 2>&1 | head -n 1)" in
+    *"BusyBox v1."[0-9]" "*|*"BusyBox v1."[0-9]"."*|*"BusyBox v1.1"[0-9]"."*|*"BusyBox v1.2"[0-7]"."*)
+        eips 1 4 "VeraDroid: Kindle firmware too old." >/dev/null 2>&1 || true
+        eips 1 5 "Please update Kindle to 5.10.2 or newer." >/dev/null 2>&1 || true
+        eips 1 6 "Nothing was changed." >/dev/null 2>&1 || true
+        die "Kindle 固件太旧，需要 5.10.2 或更新的固件，请先更新 Kindle 固件再安装（没有改动你的 Kindle）" ;;
+esac
 for c in tar id; do
     command -v "$c" >/dev/null 2>&1 || die "缺少命令 $c"
 done

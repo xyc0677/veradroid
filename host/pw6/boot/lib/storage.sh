@@ -381,9 +381,19 @@ st_request() {
 }
 
 # 自动扩容：看门狗每个周期调一次。很便宜（一次 df）；真要扩的时候才干活。
+# 系统盘的文件系统记了错误（#819）：每 10 分钟看一眼，说一次（重启 VeraDroid 时会卸下来检查修好，见 common.sh sm_err_remount）
+st_err_tick() {
+    [ -f $W/st.fserr ] && return 0
+    _ste_n=$((${_ste_n:-9} + 1)); [ $_ste_n -ge 10 ] || return 0; _ste_n=0
+    _ste_d=$(awk -v m="$SYS" '$2 == m { print $1 }' /proc/mounts | tail -1); [ -b "$_ste_d" ] || return 0
+    type sm_err_flag >/dev/null 2>&1 && sm_err_flag "$_ste_d" || return 0
+    : > $W/st.fserr; t "storage: the system disk has file system errors, repaired on the next start"
+    st_notify fserr
+}
 st_auto_tick() {
     [ -f "$SYSTEM_IMG" ] || return 0
     st_notify_flush
+    st_err_tick
     st_auto_on || return 0
     st_locked_by_other && return 0
     [ -f $ST_PENDING ] && return 0

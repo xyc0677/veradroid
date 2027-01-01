@@ -180,4 +180,28 @@ final class LibRules {
         }
         return true;
     }
+
+    /** 按书名：里面的数字按数值比（第 2 卷在第 10 卷前面），其余照中文排序。以前数字也按字符比：1、10–19、2、20–29（群反馈 12-31）。 */
+    static int byTitle(java.util.Comparator<Object> zh, String a, String b) {
+        int i = 0, j = 0;
+        while (i < a.length() && j < b.length()) {
+            int si = i, sj = j;
+            boolean da = digit(a.charAt(i)), db = digit(b.charAt(j));
+            if (da != db) break;
+            while (i < a.length() && digit(a.charAt(i)) == da) i++;
+            while (j < b.length() && digit(b.charAt(j)) == da) j++;
+            String x = a.substring(si, i), y = b.substring(sj, j);
+            int r;
+            if (da) {
+                x = x.replaceFirst("^0+(?=.)", ""); y = y.replaceFirst("^0+(?=.)", "");
+                r = x.length() != y.length() ? x.length() - y.length() : x.compareTo(y);
+            } else {
+                // 只有一边到了数字 / 结尾时，整段比较仍然成立：“三体”在“三体全集”前
+                r = zh.compare(x, y);
+            }
+            if (r != 0) return r;
+        }
+        return zh.compare(a.substring(i), b.substring(j));
+    }
+    private static boolean digit(char c) { return c >= '0' && c <= '9'; }
 }

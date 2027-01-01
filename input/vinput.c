@@ -188,6 +188,7 @@ static int G_TZ_MS = 350;
 static int G_TAP = 1, G_TAP_KEY = KEY_VOLUMEDOWN;   /* bezel double tap (gesture_tap) -> this key, see the header */
 static int tapfd = -1;
 static const char *PTDEV = NULL;
+static int host_frozen = 0;   /* 1 from "reset freeze" to "reset thaw": page keys only wake the Kindle */
 static int ptfd = -1, PT_MAP_CLI = 0, PT_SWAP_CLI = 0, PT_MAP = 0, PT_SWAP = 0;   /* --ptkeys / --ptmap (0=volume,1=page,2=dpad) / --ptswap */
 static long long pt_last_ms[256];
 static unsigned char pt_down[256];
@@ -1317,6 +1318,16 @@ static void android_check(void)
     else release_android(1, "touch held or taken by a gesture");
 }
 
+/* A corner hold that ran out on the poll tick (no event arrived): is the finger really still there? The panel or a starved
+   reader can lose a lift, and then a plain tap near a corner turned into the 2 s long press (bottom left = back to the
+   Kindle, #829). Ask the kernel first, the watchdog would only do so at the same moment or later. Lifts what is gone. */
+static int hold_is_real(int as)
+{
+    resync_slots(2);
+    if (as >= 0 && as < MAXSLOT && sl[as].active) return 1;
+    logf_("corner: the finger was already gone, not a long press");
+    return 0;
+}
 static int in_corner(int x, int y, const char **name)
 {
     int l = x < CORNER, r = x > W - CORNER, t = y < CORNER, b = y > H - CORNER;
@@ -1687,6 +1698,7 @@ static void handle_frame(struct input_event *fr, int n)
         }
     }
     (void)down_edge;
+    if (active) host_frozen = 0;      /* the panel is in use again: never leave the keys off if a "reset thaw" got lost */
     if (active && !prev_any) {        /* first finger down: thaw + boost + prime epd before anything else */
         idle_thaw();                  /* the container first: the frame below goes to its input reader */
         if (md != IDLE) gconf_load(); /* rot_frame() already loaded gconf when md == IDLE */
@@ -2395,6 +2407,7 @@ static void inject_cmd(int fd)
         last_hw_ms = now_ms();
         if (!strncmp(line, "reset", 5) && (line[5] == 0 || line[5] == ' ')) {
             touch_reset(line[5] ? line + 6 : "host");
+            host_frozen = line[5] && !strcmp(line + 6, "freeze");   /* until "reset thaw"; "reset idle" (idle freeze) keeps the keys: they thaw and turn */
         } else if (sscanf(line, "accel %d", &deg) == 1) {
             if (deg == 0 || deg == 90 || deg == 180 || deg == 270) {
                 logf_("inject accel %d", deg);
@@ -2864,6 +2877,10 @@ static void ptkeys_read(void)
             if (ev.code == KEY_PAGEUP || ev.code == KEY_VOLUMEUP || ev.code == KEY_UP || ev.code == KEY_LEFT) is_up = 1;
             else if (ev.code == KEY_PAGEDOWN || ev.code == KEY_VOLUMEDOWN || ev.code == KEY_DOWN || ev.code == KEY_RIGHT) is_dn = 1;
             else continue;
+            if (host_frozen) {   /* the press that wakes the Kindle: Android would turn a page with it once thawed (#816) */
+                logf_("ptkey %d: only wakes the Kindle (Android is frozen behind the screen saver)", ev.code);
+                continue;
+            }
             gconf_load();
             int eff_swap = (PT_SWAP ? 1 : 0) ^ (ROT == 180 ? 1 : 0);
             int dir_dn = eff_swap ? is_up : is_dn;
@@ -3132,7 +3149,8 @@ int main(int argc, char **argv)
                 int as = active_slot();
                 const char *cn;
                 int sx = sl[as].sx >= 0 ? sl[as].sx : sl[as].x, sy = sl[as].sy >= 0 ? sl[as].sy : sl[as].y;
-                if (sl[as].active && in_corner(sl[as].x, sl[as].y, &cn) && abs(sl[as].x - sx) < 40 && abs(sl[as].y - sy) < 40) {
+                if (sl[as].active && in_corner(sl[as].x, sl[as].y, &cn) && abs(sl[as].x - sx) < 40 && abs(sl[as].y - sy) < 40 && hold_is_real(as)) {
+                    logf_("corner: %s held %lld ms at %d,%d", cn, now_ms() - t_down, sl[as].x, sl[as].y);
                     cancel_to_android(); action(cn, NULL); md = SWALLOW;
                 }
             }
@@ -3144,7 +3162,8 @@ int main(int argc, char **argv)
                 int as = active_slot();
                 const char *cn;
                 int sx = sl[as].sx >= 0 ? sl[as].sx : sl[as].x, sy = sl[as].sy >= 0 ? sl[as].sy : sl[as].y;
-                if (sl[as].active && in_corner(sl[as].x, sl[as].y, &cn) && abs(sl[as].x - sx) < 40 && abs(sl[as].y - sy) < 40) {
+                if (sl[as].active && in_corner(sl[as].x, sl[as].y, &cn) && abs(sl[as].x - sx) < 40 && abs(sl[as].y - sy) < 40 && hold_is_real(as)) {
+                    logf_("corner: %s held %lld ms at %d,%d", cn, now_ms() - t_down, sl[as].x, sl[as].y);
                     cancel_to_android(); action(cn, NULL); md = SWALLOW;
                 }
             }

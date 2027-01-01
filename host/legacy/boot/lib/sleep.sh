@@ -292,6 +292,11 @@ sleep_wifi_restore() {
                 vd_timeout 5 lipc-set-prop -i com.lab126.wifid enable 1 >/dev/null 2>&1 || true
                 if type wifi_state >/dev/null 2>&1 && [ "$(wifi_state 2>/dev/null)" = 1 ]; then
                     rm -f "$W/wifi.sleepoff"
+                    # 开 Wi-Fi 要几秒，这中间又锁屏了（连按电源键）：锁屏那边看到“已经关过”的记号就跳过，Wi-Fi 会开着睡一整觉。再关一次
+                    if fis "$W/sleep.cur" saver && [ -f "$W/saver_frozen" ]; then
+                        tl "screensaver: locked again while wifi was coming back, turning it off again"
+                        sleep_wifi_off; exit 0
+                    fi
                     type status_write >/dev/null 2>&1 && status_write >/dev/null 2>&1 || true
                     tl "screensaver off: wifi restored"
                     # 长休眠后 wifid 延迟恢复时补踢一次 net_heal_kick，确保 Android 网络与 DNS 同步就绪（#517）
@@ -497,6 +502,12 @@ sleep_apply_body() { # saver | active
         # 错峰到黄金窗口之后，避免唤醒首帧就触发应用重绘与联网风暴（#521 / #483）
         ( [ "$_wk_d_woke" -gt 0 ] 2>/dev/null && sleep "$_wk_d_woke"
           sleep_wake_still_active "$_wk_gen" || exit 0
+          # 正在点按 / 翻页就等手停下来（最多约一分钟，一直没停就不碰了）：碰一下会让应用暂停再恢复，读到一半会顿（#830）
+          _wk_q=0
+          while ! wake_hands_off; do
+              _wk_q=$((_wk_q + 1)); [ $_wk_q -ge 30 ] && exit 0
+              sleep 2; sleep_wake_still_active "$_wk_gen" || exit 0
+          done
           _wk_s0=$(cat $W/saver.t0 2>/dev/null); _wk_n=$(date +%s 2>/dev/null)
           case "$_wk_s0$_wk_n" in ''|*[!0-9]*) exit 0 ;; esac
           [ "$_wk_n" -gt "$_wk_s0" ] && [ $((_wk_n - _wk_s0)) -lt 2592000 ] || exit 0
@@ -650,6 +661,12 @@ saver_tick() {
     saver_tick_woke
 }
 # 刚才拿着锁的时候用户按亮了屏幕：那次 sleep_apply 看到有锁就返回了，这里补做
+# 最近 WAKE_HANDS_S（4）秒没碰过屏幕 / 按键
+wake_hands_off() {
+    _wh_n=$(date +%s); _wh_l=0
+    for _wh_t in $(stat -c %Y "$W/lastinput" "$X/lasttouch" 2>/dev/null); do [ "$_wh_t" -gt "$_wh_l" ] 2>/dev/null && _wh_l=$_wh_t; done
+    [ "$_wh_l" -gt "$_wh_n" ] || [ $((_wh_n - _wh_l)) -ge "${WAKE_HANDS_S:-4}" ]
+}
 saver_tick_woke() { [ "$(sleep_state)" = active ] && fis "$W/sleep.cur" saver && sleep_apply active; return 0; }
 # powerd 的状态和 VeraDroid 记下的（$W/sleep.cur）对不上：漏了一个进 / 出屏保事件。隔 2 秒再看一次（KPW4 刚出屏保时 state
 # 还会短暂停在 screenSaver），两次一样才按 powerd 的状态补做。漏掉 outOfScreenSaver 的后果最重：Android 冻着、显示桥挡着，
@@ -811,6 +828,43 @@ saver_defer() { # powerd 的原始状态；sdf_t0 / sdf_n 每次屏保由 sleep_
     sdf_n=$((sdf_n + 1)); [ $sdf_n = 1 ] && t "screensaver: an install / download / boot / compile is still running, asked powerd to put off the suspend"
     return 0
 }
+# 醒来那几秒里又进了屏保（按电源键亮屏，两三秒内又按了一下）：sleep_apply active 要跑两到五秒，这段时间没人订阅 goingToScreenSaver，
+# 第二次就漏掉了。结果 VeraDroid 以为亮着、屏上是书页，powerd 却在屏保里：触摸被关掉，一分钟后整机休眠，看上去就是死机，要再按
+# 电源键才醒（#815：PW5 内核记录两次短按相隔 2.9 秒，之后屏上停着书页休眠了 7 分钟；核对又因为刚醒的 180 秒宽限不管它）。
+# 做法：处理醒来之前先单独挂一个只等 goingToScreenSaver 的守候，主循环重新订阅 SLEEP_REGAP_S（4）秒后才撤，两边有重叠。SLEEP_REGAP=0 关掉。
+sleep_regap_start() {
+    [ "${SLEEP_REGAP:-1}" = 1 ] && command -v lipc-wait-event >/dev/null 2>&1 || return 0
+    sleep_regap_stop
+    (
+        # 只订一个事件时 lipc-wait-event 只打印数值（“2”），不打印事件名（模拟器 5.16.2.1.1 实测）：有输出就是等到了
+        lipc-wait-event com.lab126.powerd goingToScreenSaver </dev/null >$W/sleep.again.out 2>/dev/null && [ -s $W/sleep.again.out ] && : > $W/sleep.again
+        rm -f $W/sleep.again.out
+    ) </dev/null >/dev/null 2>&1 3>&- &
+    echo $! > $W/sleep.again.pid
+}
+sleep_regap_stop() {
+    if [ -f $W/sleep.again.pid ]; then
+        rd srg_p "$W/sleep.again.pid"; rm -f $W/sleep.again.pid
+        if [ -n "$srg_p" ] && kill -0 "$srg_p" 2>/dev/null; then
+            for srg_c in $(pgrep -P "$srg_p" 2>/dev/null); do kill "$srg_c" 2>/dev/null; done
+            kill "$srg_p" 2>/dev/null
+        fi
+    fi
+    rm -f $W/sleep.again $W/sleep.again.out
+    return 0
+}
+# 守候记下了“又进屏保”：补做。这时已经又醒了（按了第三下）就算了。返回 0 = 进了屏保
+sleep_regap_check() {
+    [ -f $W/sleep.again ] || return 1
+    sleep_regap_stop
+    [ "$(sleep_state)" = active ] && return 1
+    sleep_plog "went back to the saver while waking up -> saver"
+    t "sleep: the Kindle went back to the screen saver while Android was waking up, following it"
+    rm -f $W/sleep.evwake.t
+    sleep_apply saver
+    return 0
+}
+sleep_wake_apply() { sleep_regap_start; sleep_apply active; }
 sleep_poll_saver() {
     sleep_poll_saver_body; sps_rc=$?
     sleep_saver_evw_stop
@@ -847,7 +901,7 @@ sleep_poll_saver_body() {
                 sp_stuck_t0=; sp_to_n=0; sp_unk_n=0; rm -f $W/sleep.powerd_stuck
                 sleep_plog "saver: ${sp_ev:-event} while polling -> wake"
                 sw_now; echo "$sw_n" > $W/sleep.evwake.t
-                sleep_apply active
+                sleep_wake_apply
                 return 0
             fi
         fi
@@ -857,12 +911,12 @@ sleep_poll_saver_body() {
         case "$sp_raw" in
         active|Active)
             sp_stuck_t0=; sp_to_n=0; sp_unk_n=0; rm -f $W/sleep.powerd_stuck
-            sleep_apply active
+            sleep_wake_apply
             return 0 ;;
         charging|Charging)
             sp_stuck_t0=; sp_to_n=0; sp_unk_n=0; rm -f $W/sleep.powerd_stuck
             if [ "$(sleep_charging_state)" = active ]; then
-                sleep_apply active
+                sleep_wake_apply
                 return 0
             fi ;;
         screenSaver|screenSaverOn|readyToSuspend|suspending|suspended|sleeping|t1|t2|preSuspend|readyForSuspend|deferSuspend|deferredSuspend|deepSleep|hibernating|userShutdown|*[Ss]creen*[Ss]aver*|*[Ss]uspend*|*[Ss]leep*|*[Hh]ibernat*)
@@ -885,7 +939,7 @@ sleep_poll_saver_body() {
                         t "sleep: lipc-get-prop timed out (${sp_to_n}x) but isScreenSaver=0; waking"
                         sleep_plog "lipc timeout (${sp_to_n}x) + isScreenSaver=0 -> wake"
                         sp_stuck_t0=; sp_to_n=0; rm -f $W/sleep.powerd_stuck
-                        sleep_apply active
+                        sleep_wake_apply
                         return 0
                     fi
                     # powerd 连 isScreenSaver 也答不上来（KS3 / KSC 根本没有这个属性 = 永远 err）、CPU 醒着、state 连续超时 >= SLEEP_STUCK_WAKE_N 次：
@@ -908,7 +962,7 @@ sleep_poll_saver_body() {
                         t "sleep: powerd unresponsive (${sp_to_n}x lipc timeouts, CPU awake, isScreenSaver=${sp_ss:-err}); forcing wake"
                         sleep_plog "powerd stuck (${sp_to_n}x timeouts, isScreenSaver=${sp_ss:-err}) -> forced wake"
                         sp_stuck_t0=; sp_to_n=0; touch $W/sleep.powerd_stuck
-                        sleep_apply active
+                        sleep_wake_apply
                         return 0
                     fi
                     if [ "$sp_to_n" -eq 2 ] || [ $((sp_to_n % 10)) -eq 0 ]; then
@@ -927,7 +981,7 @@ sleep_poll_saver_body() {
                     t "sleep: unrecognized powerd state '${sp_raw}' (${sp_unk_n}x) and isScreenSaver=0; waking"
                     sleep_plog "unrecognized state '${sp_raw}' (${sp_unk_n}x) + isScreenSaver=0 -> wake"
                     sp_stuck_t0=; sp_unk_n=0; rm -f $W/sleep.powerd_stuck
-                    sleep_apply active
+                    sleep_wake_apply
                     return 0
                 fi
             fi
@@ -954,7 +1008,9 @@ sleep_watch() {
                 sleep_poll_saver || break
                 continue
             fi
+            sleep_regap_check && continue
             sw_to=${SLEEP_RESUB:-60}
+            sw_rg=0; [ -f $W/sleep.again.pid ] && { sw_rg=1; sw_to=${SLEEP_REGAP_S:-4}; }
             rm -f $sw_fifo; mkfifo $sw_fifo 2>/dev/null || break
             exec 3<>$sw_fifo
             sw_now; sw_t0=$sw_n
@@ -984,6 +1040,19 @@ sleep_watch() {
                     done
                     break ;;
                 __TICK__)
+                    if [ "$sw_rg" = 1 ]; then     # 上面的订阅早就生效了：看一眼醒来那几秒漏没漏，撤掉守候，这一轮接着等
+                        sw_rg=0
+                        # 守候起得慢、事件抢在它前面：直接问一次 powerd，隔半秒还在屏保就是漏了
+                        if [ ! -f $W/sleep.again ] && [ "$(sleep_state)" = saver ]; then
+                            usleep 500000 2>/dev/null || sleep 1
+                            [ "$(sleep_state)" = saver ] && : > $W/sleep.again
+                        fi
+                        sleep_regap_check && { sw_got_ev=1; break; }
+                        sleep_regap_stop
+                        ( sleep ${SLEEP_RESUB:-60}; echo __TICK__ >&3 ) </dev/null >/dev/null 2>&1 &
+                        sw_kp=$!
+                        continue
+                    fi
                     break ;;
                 __EOF__)
                     sw_eof=1
@@ -1086,6 +1155,7 @@ sleep_watch_stop() {
         kill $c 2>/dev/null
     done
     kill "$sp" 2>/dev/null
+    sleep_regap_stop
     rm -f $W/sleep.pid $W/sleep.ev.* $W/sleep.evw.pid $W/sleep.evw.out $W/sleep.evwake $W/sleep.evwake.t $W/sleep.nap
     return 0
 }

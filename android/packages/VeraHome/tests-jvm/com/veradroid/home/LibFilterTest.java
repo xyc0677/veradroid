@@ -92,6 +92,7 @@ public class LibFilterTest {
     };
 
     public static void main(String[] a) {
+        titles();
         for (String p : SYS) ok(LibRules.systemFile(p), "system file: " + p);
         for (String p : BOOKS) ok(!LibRules.systemFile(p), "real book: " + p);
         ok(!LibRules.systemFile(null), "null is not a system file");
@@ -261,6 +262,20 @@ public class LibFilterTest {
         // 老索引里 FB2 记成没有封面：升级时重新取
         LibEntry fb = new LibEntry("/data/media/0/Books/x.fb2");
         ok(LibRules.decode(fb, "1\n2\nx\n\n1\n\nm2", true) && !fb.noCover, "retryCovers clears noCover for FB2");
+    }
+
+    /** 书名排序：数字按数值比，其余照中文排序；次序必须自洽（两两比较能排成一条链）。 */
+    static void titles() {
+        String[] want = { "1 起点", "2 起点", "10 起点", "19 起点", "20 起点", "第1卷", "第02卷", "第3卷", "第10卷", "三体", "三体2", "三体10", "三体全集" };
+        final java.text.Collator zh = java.text.Collator.getInstance(java.util.Locale.CHINA);
+        String[][] pairs = { { "1", "2" }, { "2", "10" }, { "19", "20" }, { "第2卷", "第10卷" }, { "第02卷", "第3卷" }, { "三体", "三体2" }, { "三体2", "三体10" }, { "x9", "x10" }, { "12345678901234567890", "12345678901234567891" } };
+        for (String[] x : pairs) ok(LibRules.byTitle(zh, x[0], x[1]) < 0 && LibRules.byTitle(zh, x[1], x[0]) > 0, x[0] + " < " + x[1]);
+        ok(LibRules.byTitle(zh, "三体", "三体") == 0 && LibRules.byTitle(zh, "", "") == 0, "same title");
+        for (String x : want) for (String y : want) for (String z : want)
+            if (LibRules.byTitle(zh, x, y) < 0 && LibRules.byTitle(zh, y, z) < 0 && LibRules.byTitle(zh, x, z) >= 0) ok(false, "order not transitive: " + x + " / " + y + " / " + z);
+        java.util.List<String> l = new java.util.ArrayList<String>(java.util.Arrays.asList("20", "3", "10", "1", "2", "19"));
+        java.util.Collections.sort(l, new java.util.Comparator<String>() { @Override public int compare(String a, String b) { return LibRules.byTitle(zh, a, b); } });
+        eq("[1, 2, 3, 10, 19, 20]", l.toString(), "1 2 3 10 19 20");
     }
 
     static LibEntry withTitle(LibEntry b) { b.title = b.metaTitle; return b; }

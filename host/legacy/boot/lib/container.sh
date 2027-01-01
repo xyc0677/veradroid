@@ -794,6 +794,9 @@ weread_font_bind_one() {
     return 1
 }
 weread_fonts_bind() {   # 把用户字体（/mnt/base-us/fonts 优先，兼容单数 /mnt/base-us/font，FB #325）和 Kindle 系统原生字体（/usr/java/lib/fonts）按文件只读 bind 到 WeRead/Fonts（#487）
+    # 默认不做（12-31 查 1.9.7 / 2.0.4 / 2.1.2 三个安装包）：微信读书的字体列表是写死的加服务器下发的，根本不读这个目录，挂了也不会出现在
+    # 列表里，还在开机路上一个个挂几十个文件。想用自己的字体走“系统字体”（sysfont_*），微信读书里选“系统默认”。以后哪个版本真读了再打开。
+    [ "${WEREAD_FONTS_BIND:-0}" = 1 ] || return 0
     _wuser=${VD_USER_FONTS_DIR:-/mnt/base-us/fonts}
     _wuser2=${VD_USER_FONT_ALT_DIR:-/mnt/base-us/font}
     _wsys=${VD_SYS_FONTS_DIR:-/usr/java/lib/fonts}

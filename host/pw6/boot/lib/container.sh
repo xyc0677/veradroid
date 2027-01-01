@@ -92,6 +92,7 @@ display_prepare() {
     hwc_prepare
     vdshim_prepare
     anrfix_prepare   # ANR 不立刻杀进程（bin/services.jar，#421）
+    ethwifi_prepare  # PW6 镜像：对应用报 Wi-Fi，不报以太网（#837）
     chown 0:0 $X $X/ctl 2>/dev/null || true
     chmod 0755 $X $X/ctl
     : > $X/page
@@ -179,6 +180,37 @@ anrfix_prepare() {
         mv -f "$af_dst.new" "$af_dst" && t "anrfix: $ANRFIX_DST installed (ANRs no longer kill apps right away)" && return 0
     fi
     rm -f "$af_dst.new"; t "anrfix: installing $ANRFIX_DST failed, image copy kept"
+    return 0
+}
+# 网络类型（#837–#840 “正在下载”一直不动，Mini 和完整版的 PW6 镜像都有）：PW6 的系统镜像比 k49 / legacy 早两天编，里面的以太网服务还
+# 对应用报“以太网”。微信读书的自动下载、京东读书等只认 Wi-Fi，就一直排队或当成没网。不重编镜像：镜像里那份是认得的版本时，换成带补丁的
+# 一份（字节码和 k49 / legacy 镜像里的相同，按 PW6 自己的 boot 镜像编；源码改动见 android/small-patches.py 的 TYPE_WIFI 一段）。
+# 进容器时根目录是不带子挂载的 --bind，所以这里换文件、不用绑定；原件留作 .vdorig，ETH_WIFI=0（settings.conf）下次开机换回。
+# 5.17 共用网络（hostns）时用的是随包的 jar（没有 odex）：已经装着旧 jar 的换成新 jar，清掉它的编译缓存。
+ETHWIFI_O=system/framework/oat/arm/ethernet-service.odex; ETHWIFI_J=system/framework/ethernet-service.jar
+ETHWIFI_ORIG=7f7ebed7143876963ece87f7429034f6; ETHWIFI_NEW=171482c27b6d033cc0649bdeee54c8b2
+ETHWIFI_HNOLD=d1380b15d804af04ffef5b774748fe44; ETHWIFI_HNNEW=8a3502981accb385e9f9d214084b1387
+ethwifi_md5() { [ -f "$1" ] && md5sum < "$1" 2>/dev/null | cut -c1-32; }
+ethwifi_prepare() {
+    ew_o=$R/$ETHWIFI_O; ew_j=$R/$ETHWIFI_J
+    if [ "${ETH_WIFI:-1}" = 0 ]; then
+        if [ -f "$ew_o" ] && [ "$(ethwifi_md5 "$ew_o")" = $ETHWIFI_NEW ] && [ "$(ethwifi_md5 "$ew_o.vdorig")" = $ETHWIFI_ORIG ]; then
+            mv -f "$ew_o.vdorig" "$ew_o" && t "net type: ETH_WIFI=0, original ethernet service restored"
+        fi
+        return 0
+    fi
+    if [ -f "$ew_o" ]; then
+        [ "$(ethwifi_md5 "$ew_o")" = $ETHWIFI_ORIG ] && [ -f "$VD/bin/ethernet-service-wifi.odex.gz" ] || return 0
+        if gunzip -c "$VD/bin/ethernet-service-wifi.odex.gz" > "$ew_o.new" 2>/dev/null && [ "$(ethwifi_md5 "$ew_o.new")" = $ETHWIFI_NEW ] && chmod 644 "$ew_o.new" &&
+           { [ -f "$ew_o.vdorig" ] || ln "$ew_o" "$ew_o.vdorig" 2>/dev/null || cp -p "$ew_o" "$ew_o.vdorig"; } && mv -f "$ew_o.new" "$ew_o"; then
+            t "net type: apps see Wi-Fi (patched ethernet service installed)"
+        else rm -f "$ew_o.new"; t "net type: installing the patched ethernet service failed, image copy kept"; fi
+    elif [ -f "$ew_j" ] && [ "$(ethwifi_md5 "$ew_j")" = $ETHWIFI_HNOLD ] && [ "$(ethwifi_md5 "$VD/bin/ethernet-service-hostnet.jar")" = $ETHWIFI_HNNEW ]; then
+        if cp "$VD/bin/ethernet-service-hostnet.jar" "$ew_j.new" && chmod 644 "$ew_j.new" && mv -f "$ew_j.new" "$ew_j"; then
+            rm -f "$SYS/data/dalvik-cache/arm/system@framework@ethernet-service.jar@classes.dex"
+            t "net type: apps see Wi-Fi (hostnet ethernet service updated)"
+        else rm -f "$ew_j.new"; fi
+    fi
     return 0
 }
 # 系统合成：hwcomposer.kindle.so 随宿主程序发（bin/），开机前装进系统的 /system/lib/hw；
@@ -1013,6 +1045,9 @@ weread_font_bind_one() {
     return 1
 }
 weread_fonts_bind() {   # 把用户字体（/mnt/base-us/fonts 优先，兼容单数 /mnt/base-us/font，FB #325）和 Kindle 系统原生字体（/usr/java/lib/fonts）按文件只读 bind 到 WeRead/Fonts（#487）
+    # 默认不做（12-31 查 1.9.7 / 2.0.4 / 2.1.2 三个安装包）：微信读书的字体列表是写死的加服务器下发的，根本不读这个目录，挂了也不会出现在
+    # 列表里，还在开机路上一个个挂几十个文件。想用自己的字体走“系统字体”（sysfont_*），微信读书里选“系统默认”。以后哪个版本真读了再打开。
+    [ "${WEREAD_FONTS_BIND:-0}" = 1 ] || return 0
     _wuser=${VD_USER_FONTS_DIR:-/mnt/base-us/fonts}
     _wuser2=${VD_USER_FONT_ALT_DIR:-/mnt/base-us/font}
     _wsys=${VD_SYS_FONTS_DIR:-/usr/java/lib/fonts}

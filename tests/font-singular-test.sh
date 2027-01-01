@@ -2,6 +2,7 @@
 # Unit tests for FB #325: singular /mnt/base-us/font compatibility across pw6/k49/legacy
 set -e
 cd "$(dirname "$0")/.." || exit 2
+export WEREAD_FONTS_BIND=1     # 默认关（微信读书不读这个目录），这里打开了测
 
 T=$(mktemp -d) || exit 2
 trap 'rm -rf "$T"' EXIT

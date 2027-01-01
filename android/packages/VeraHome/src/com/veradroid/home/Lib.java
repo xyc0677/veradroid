@@ -1076,9 +1076,9 @@ final class Lib {
             @Override public int compare(Book a, Book b) {
                 int r = 0;
                 switch (sort) {
-                case SORT_TITLE: r = zh.compare(a.title, b.title); break;
+                case SORT_TITLE: r = LibRules.byTitle(zh, a.title, b.title); break;
                 case SORT_AUTHOR: r = zh.compare(a.author == null ? "" : a.author, b.author == null ? "" : b.author);
-                    if (r == 0) r = zh.compare(a.title, b.title); break;
+                    if (r == 0) r = LibRules.byTitle(zh, a.title, b.title); break;
                 case SORT_ADDED: r = Long.compare(b.mtime, a.mtime); break;
                 default: r = Long.compare(b.recent(), a.recent()); break;
                 }

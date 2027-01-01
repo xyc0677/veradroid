@@ -63,6 +63,7 @@ function fakeKindle(opts) {
     assert.strictEqual(models.recommend(models.MODELS.pw3), 'mini');
     assert.strictEqual(models.recommend(models.MODELS.pw6), 'full');
     assert.strictEqual(models.plan('legacy', 'full').twoTap, true);
+    for (const f of ['pw6', 'k49', 'legacy']) assert.strictEqual(models.plan(f, 'mini').needFreeMB, 640 + 120 + 170);
     assert.strictEqual(models.plan('k49', 'full').script, 'VeraDroid-Experimental.sh');
     assert.strictEqual(models.fromId('VeraDroid 2.0.102 (pw6)').id, 'pw6');
     assert.strictEqual(models.fromId('kt5').id, 'kt5');

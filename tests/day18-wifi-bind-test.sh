@@ -74,6 +74,13 @@ EOF
     grep -q '^wificonn=1$' "$T/st/x/ctl/status" || fail "$h Case A: wificonn!=1"
     grep -q '^ssid=HomeWiFi$' "$T/st/x/ctl/status" || fail "$h Case A: ssid missing"
 
+    # Case A2: 没有 iwgetid、wifid 的 connected 字段写 no（KPW5，#841）：有地址有路由就照样给出网络名
+    : > "$T/st/ssid"
+    printf '#!/bin/sh\necho "{"; echo "    essid = \\"CafeWiFi\\""; echo "    connected = \\"no\\""; echo "}"\n' > "$T/st/bin/lipc-hash-prop"; chmod +x "$T/st/bin/lipc-hash-prop"
+    run_status
+    grep -q '^ssid=CafeWiFi$' "$T/st/x/ctl/status" || fail "$h Case A2: ssid missing when wifid says connected=no"
+    rm -f "$T/st/bin/lipc-hash-prop"; echo "HomeWiFi" > "$T/st/ssid"
+
     # Case B: 唤醒后假连接（残留 IP，但 operstate=down）-> 不得报假在线
     echo down > "$T/st/net/wlan0/operstate"
     run_status
