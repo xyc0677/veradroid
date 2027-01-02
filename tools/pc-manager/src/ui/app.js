@@ -541,6 +541,7 @@ function renderJb() {
   const body = $('jbBody');
   if (JB.busy) return;   // 正在写 Kindle：不要重画
   if (JB.step === 'wait') return jbWait(body);
+  if (JB.step === 'device' && JB.scan && DEV.state === 'none') return jbDevice(body);
   if (!connected()) { body.innerHTML = notConnectedHtml('开始越狱向导') + jbHelp(); bindRetry(); JB.scan = null; return; }
   if (!DEV.info) { body.innerHTML = '<div class="card"><span class="spin"></span>正在读取 Kindle 信息…</div>'; return; }
   if (JB.step === 'check' || JB.step === 'after') return JB.step === 'check' ? jbCheck(body) : jbAfter(body);
@@ -721,7 +722,7 @@ function jbDeviceSteps(method) {
   return [unplug, wifi,
     '在书库里打开 <b>「Font Calibration」</b>（fontcal）这本书。点屏幕上方调出菜单 → <b>Aa</b>：字体选 <b>Bookerly</b>，粗细（Bold）选 <b>0</b>，字号调到<b>最大</b>，行距（Spacing）选 <b>2</b>（没有这个选项就在“版式”里选<b>中等</b>）。',
     '还在 Aa 里，切到<b>主题</b> → <b>保存当前设置</b>（存成一个新主题）。',
-    `回到书库，打开 <b>Véra</b> 这本书（文件名 <code>${esc((JB.scan.rec.vera || {}).name || '')}</code>，适用 ${esc(model().name)} 固件 ${esc(fw)}）。几秒后左上角出现文字，然后显示 “RESTARTING GUI”，界面自己重新启动。`,
+    `回到书库，打开 <b>Véra</b> 这本书（文件名 <code>${esc((JB.scan.rec.vera || {}).name || '')}</code>，适用 ${esc((model() || JB.scan.model || {}).name || 'Kindle')} 固件 ${esc(fw)}）。几秒后左上角出现文字，然后显示 “RESTARTING GUI”，界面自己重新启动。`,
     '界面重启完、回到书库后，<b>把数据线插回电脑</b>，这里会自动检查。'];
 }
 function jbDevice(body) {
