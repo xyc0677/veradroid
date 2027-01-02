@@ -21,7 +21,7 @@ for ARCH in arm64 x86_64; do
         HOSTT=$( [ $ARCH = arm64 ] && echo aarch64-apple-darwin || echo x86_64-apple-darwin )
         export CC="clang -arch $ARCH -mmacosx-version-min=$MINOS"
         export CFLAGS="-O2"
-        ( cd libusb-$USBV && ./configure --host=$HOSTT --prefix="$P" --disable-shared --enable-static >/dev/null && make -j8 >/dev/null && make install >/dev/null )
+        ( cd libusb-$USBV && ac_cv_func_pipe2=no ./configure --host=$HOSTT --prefix="$P" --disable-shared --enable-static >/dev/null && make -j8 >/dev/null && make install >/dev/null )
         ( cd libmtp-$MTPV && PKG_CONFIG_PATH="$P/lib/pkgconfig" LIBUSB_CFLAGS="-I$P/include/libusb-1.0" LIBUSB_LIBS="-L$P/lib -lusb-1.0" \
             ./configure --host=$HOSTT --prefix="$P" --disable-shared --enable-static --disable-mtpz --with-udev=no >/dev/null \
             && make -C src -j8 >/dev/null && make -C src install >/dev/null && make install-data-am >/dev/null 2>&1 || true )
