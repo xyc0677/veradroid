@@ -54,8 +54,24 @@ bt_diag() {
     done
     echo "bridge mode=$(bt_mode) pid=$(cat $W/bt.pid 2>/dev/null) alive=$( [ -f $W/bt.pid ] && alive $W/bt.pid && echo 1 || echo 0) restarts=$(cat $W/bt.restarts 2>/dev/null || echo 0)"
     echo "--- bluetooth input devices (Bus=0005) seen by the Kindle kernel: $(grep -c 'Bus=0005' /proc/bus/input/devices 2>/dev/null)"
+    echo "--- bluetooth core device table"; bt_diag_conf
     echo "--- last operation"; bt_redact < $X/ctl/bt.result 2>/dev/null
     echo "--- key bridge log (last 40 lines)"; tail -n 40 $W/bt.log 2>/dev/null | bt_redact
+}
+# 系统蓝牙核心自己的设备表（#845 手柄搜不到）：5.20 只剩向导，向导把手柄丢掉了，但核心（btif_config）其实发现过它。
+# 看表落在哪个文件、有没有没配对的设备；有的话以后可以按地址直接配对。只写路径、个数和设备类别，不写地址、名字、密钥。
+bt_diag_conf() {
+    bd_n=0
+    for bd_f in $(find ${BT_CONF_DIRS:-/var/local /var/lib/bluetooth /data/misc /etc/bluetooth /var/run} -maxdepth 4 -type f \( -name 'bt_config*' -o -name 'btif_config*' -o -name 'bt_*dev*' \) 2>/dev/null | head -8); do
+        bd_n=$((bd_n + 1)); echo "btconf $bd_f size=$(wc -c < "$bd_f" 2>/dev/null | tr -d ' ')"
+        awk 'function out() { if (on) print "  device type=" ty " class=" cl " paired=" pk " hid=" hi }
+            /^\[([0-9A-Fa-f][0-9A-Fa-f]:)+[0-9A-Fa-f][0-9A-Fa-f]\]/ { out(); on = 1; ty = cl = "?"; pk = hi = 0; next }
+            /^\[/ { out(); on = 0; next }
+            on && /^DevType *=/ { ty = $NF } on && /^DevClass *=/ { cl = $NF }
+            on && /^(LinkKey|LE_KEY_[A-Z]+) *=/ { pk = 1 } on && /^(HidAttrMask|HidDescriptor)|00001124-/ { hi = 1 }
+            END { out() }' "$bd_f" 2>/dev/null | head -30
+    done
+    echo "btconf files=$bd_n"
 }
 # 诊断包里不带蓝牙设备的地址和名字（走查 2.0.205：bt.result 的 mac=…、按键桥日志的 name="…" 原样进了包）：
 # 地址只留前三段（厂商号，看得出是哪家的芯片），名字整个去掉。veradroid.log 进诊断包时也过这一遍（watchdog.sh diag_save）。

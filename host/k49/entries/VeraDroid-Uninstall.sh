@@ -45,7 +45,9 @@ PG=0; [ "$(cat $VD/tested 2>/dev/null)" = emulator-only ] && PG=1
 cd / && VD_PURGE=$PG sh /tmp/veradroid-uninstall.sh </dev/null >/dev/null 2>&1
 rm -f /tmp/veradroid-uninstall.sh
 sleep 8
-# 卸载脚本把本入口也删了；书库刷新一下
-lipc-set-prop com.lab126.scanner doFullScan 1 >/dev/null 2>&1 || true
+# 卸载脚本把我们的入口都删了：只让书库重看这几个文件，不整库重扫（会把用户的书从收藏夹里弄出来，#851）
+for e in "VeraDroid.sh" "VeraDroid 启动.sh" "VeraDroid-Uninstall.sh" "VeraDroid-Report.sh" "VeraDroid-Experimental.sh"; do
+    [ -e "/mnt/us/documents/$e" ] || lipc-set-prop com.lab126.scanner reScanFile "/mnt/us/documents/$e" >/dev/null 2>&1 || true
+done
 exit 0
 }

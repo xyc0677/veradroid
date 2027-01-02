@@ -875,31 +875,29 @@ container_start() {
     docs_snapshot         # 开机完成后 after_boot 拿它核对 Kindle 书库（docs_verify）
     type media_snapshot >/dev/null 2>&1 && media_snapshot   # 同样记下 VeraDroid-Media 各目录的文件个数（media_verify）
     if [ -f $SYS/data/system/uiderrors.txt ]; then wc -l < $SYS/data/system/uiderrors.txt | tr -d ' ' > $W/uiderr.lines; else echo 0 > $W/uiderr.lines; fi
+    t "container: starting"     # 卡在启动前时，日志能分清是上面的准备还是下面的启动（#850）
     if hostns; then
         # chroot 模式同样要先进 freezer 组再 fork：以前这里只 freezer_setup，Android 的进程一个都不在组里，屏保 / 返回 Kindle 时
         # “冻结”的是一个空组（日志照样写 android frozen），Android 在屏保期间一直在跑（pw5-516211 模拟器：vd/cgroup.procs 为空，
         # system_server 的 freezer 组是 /）。没有 freezer 的内核 freezer_enter 什么都不做（信号模式按 chroot_pids 发 SIGSTOP）。
-        freezer_setup && freezer_enter
-        setsid sh $VD/boot/veradroid.sh --in-chroot "$KFB_TOUCH" "$KFB_KEYS_VIRT" "$KFB_KEYS" </dev/null >>$LOG 2>&1 &
-        P=$!                                      # exec 链（sh -> chroot -> /init）保持同一个 PID
-        [ -d $FZ ] && freezer_leave
+        freezer_spawn setsid sh $VD/boot/veradroid.sh --in-chroot "$KFB_TOUCH" "$KFB_KEYS_VIRT" "$KFB_KEYS"
+        P=$FZ_PID                                      # exec 链（sh -> chroot -> /init）保持同一个 PID
         echo $P > $W/pid
         echo chroot > $W/mode
         t "container started (host namespaces, chroot): init=$P"
         hostns_selflink </dev/null >>$LOG 2>&1 &
         return 0
     fi
-    # 本进程先进 freezer 组再 fork，容器的进程都在组里；fork 完回到根组
-    freezer_setup && freezer_enter
-    unshare -m -u -i -n -p -f -- sh $VD/boot/veradroid.sh --in-ns "$KFB_TOUCH" "$KFB_KEYS_VIRT" "$KFB_KEYS" </dev/null >>$LOG 2>&1 &
-    UPID=$!
-    [ -d $FZ ] && freezer_leave
+    # 子进程先进 freezer 组再 exec，容器的进程都在组里（freeze.sh freezer_spawn）
+    freezer_spawn unshare -m -u -i -n -p -f -- sh $VD/boot/veradroid.sh --in-ns "$KFB_TOUCH" "$KFB_KEYS_VIRT" "$KFB_KEYS"
+    UPID=$FZ_PID
     P=
     # 每 50 毫秒看一次（以前 200 毫秒），最多仍是 2 秒
     for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40; do
         [ -r /proc/$UPID/task/$UPID/children ] && read -r P _ < /proc/$UPID/task/$UPID/children 2>/dev/null || P=$(pgrep -P "$UPID" 2>/dev/null | head -n 1)
         [ -n "$P" ] && break
         usleep 50000
+        freezer_ready
     done
     [ -n "$P" ] || { t "container did not start"; return 1; }
     echo $P > $W/pid

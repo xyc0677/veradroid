@@ -30,6 +30,10 @@ S
 chmod +x "$T/bin/"*
 echo "state=done op=bond mac=AA:BB:CC:11:22:33 ok=1" > "$T/x/ctl/bt.result"
 printf '%s\n' 'vdbtkeys: started' 'add /dev/input/event7 name="SecretSpeaker Pro" bus=0005 page-turner' 'paired aa-bb-cc-44-55-66 name=X1' > "$T/w/bt.log"
+mkdir -p "$T/conf/bluetooth"
+printf '%s\n' '[Info]' 'FileSource = Empty' '[Adapter]' 'Address = 12:34:56:78:9a:bc' '[aa:bb:cc:11:22:33]' 'Name = SecretSpeaker' 'DevType = 1' 'DevClass = 2360344' 'LinkKey = 00112233445566778899aabbccddeeff' \
+    '[aa:bb:cc:44:55:66]' 'Name = SecretPad' 'DevClass = 9480' 'DevType = 1' 'Service = 00001124-0000-1000-8000-00805f9b34fb' > "$T/conf/bluetooth/bt_config.conf"
+export BT_CONF_DIRS="$T/conf"
 for l in pw6 k49 legacy; do
     out=$(PATH="$T/bin:$PATH" W="$T/w" X="$T/x" VD_BT_FORCE=1 sh -c '
         t() { :; }; alive() { return 1; }; vd_timeout() { shift; "$@"; }
@@ -43,6 +47,11 @@ for l in pw6 k49 legacy; do
     chk '^prop ListLeDiscovered=no$'
     chk '^props_total=5$'
     chk '^ListPaired devices=1$'
+    chk '^btconf .*bt_config.conf size=[0-9]*$'
+    chk '^  device type=1 class=2360344 paired=1 hid=0$'
+    chk '^  device type=1 class=9480 paired=0 hid=1$'
+    chk '^btconf files=1$'
+    echo "$out" | grep -qiE 'SecretPad|11:22:33|44:55:66|00112233|12:34:56:78' && { echo "FAIL($l): 设备表漏出了地址、名字或密钥"; fail=1; }
     chk '^ListDiscovered devices=2$'
     chk '^ListLeDiscovered devices=0$'
     chk 'state=done op=bond mac=AA:BB:CC:xx:xx:xx ok=1'

@@ -2970,7 +2970,7 @@ vd_launch_entry_sync() {
     vd_write_launch_entry "$_ls_out" "$_ls_d" || true
     rm -f "$_ls_out" "$_ls_out.2" 2>/dev/null
     [ -n "$_we_scan" ] && { sync 2>/dev/null; vd_lipc lipc-set-prop com.lab126.scanner reScanFile /mnt/us/documents/VeraDroid.sh 2>/dev/null; } || true   # set -eu
-    [ -n "$_we_retired" ] && vd_lipc lipc-set-prop com.lab126.scanner doFullScan 1 2>/dev/null || true
+    [ -n "$_we_retired" ] && vd_lipc lipc-set-prop com.lab126.scanner reScanFile "$_we_old" 2>/dev/null || true
     return 0
 }
 # 启动入口现在也叫 documents/VeraDroid.sh（#148）：安装器 VeraDroid.sh 装完就被换成了启动入口（vd_write_launch_entry），
@@ -4807,7 +4807,7 @@ vd_retire_uninstall_entry() {
 # END vd_retire_uninstall_entry
 RETIRED=
 vd_retire_uninstall_entry
-[ -n "$RETIRED" ] && vd_lipc lipc-set-prop com.lab126.scanner doFullScan 1 2>/dev/null || true
+[ -n "$RETIRED" ] && vd_lipc lipc-set-prop com.lab126.scanner reScanFile /mnt/us/documents/VeraDroid-Uninstall.sh 2>/dev/null || true
 if [ -f "$TMP/veradroid-pw6/VeraDroid-Launch.sh" ]; then
     # Kindle's home library may use either mount; put the launcher in both so
     # returning to Kindle always finds a "VeraDroid 启动" entry.
@@ -4827,7 +4827,7 @@ if [ -f "$TMP/veradroid-pw6/VeraDroid-Launch.sh" ]; then
         sleep 2
     fi
     # 旧入口删掉后让书库把它的条目拿掉（同上面的卸载入口）
-    [ -n "$_we_retired" ] && vd_lipc lipc-set-prop com.lab126.scanner doFullScan 1 2>/dev/null || true
+    [ -n "$_we_retired" ] && vd_lipc lipc-set-prop com.lab126.scanner reScanFile "$_we_old" 2>/dev/null || true
     rm -f "$_vl_out" "$_vl_out.2" 2>/dev/null || true
 fi
 # KUAL is an alternative for jailbreaks that do not index .sh books (e.g. 5.18/5.19.5 without scriptlet hotfix).

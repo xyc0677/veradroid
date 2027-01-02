@@ -718,7 +718,7 @@ host_oom_protect() {
         case "$ho_p" in ''|*[!0-9]*) continue ;; esac
         [ -r /proc/$ho_p/oom_score_adj ] || continue
         ho_cur=; read -r ho_cur < /proc/$ho_p/oom_score_adj 2>/dev/null || true
-        [ "$ho_cur" = "${HOST_OOM_ADJ--800}" ] || echo "${HOST_OOM_ADJ--800}" > /proc/$ho_p/oom_score_adj 2>/dev/null
+        [ "$ho_cur" = "${HOST_OOM_ADJ--800}" ] || echo "${HOST_OOM_ADJ--800}" 2>/dev/null > /proc/$ho_p/oom_score_adj
     done
     return 0
 }

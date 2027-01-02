@@ -371,6 +371,6 @@ else
 fi
 rm -f /tmp/vd-reclaim.out
 sleep 10
-lipc-set-prop com.lab126.scanner doFullScan 1 >/dev/null 2>&1 || true
+# 这里没动过 documents，不用让 Kindle 重扫书库（整库重扫会把书从收藏夹里弄出来，#851）
 exit 0
 }

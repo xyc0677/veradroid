@@ -2548,5 +2548,15 @@
   "自动下载：Kindle Paperwhite 6 和 Colorsoft：微信读书的书不再一直停在“正在下载”。以前系统把网络报成有线网，只在 Wi-Fi 下自动下载的应用会一直等": "Automatic download: Kindle Paperwhite 6 and Colorsoft: books in WeChat Read no longer stay on “Downloading”. The system reported the network as wired, so apps that download only on Wi-Fi kept waiting",
   "Wi-Fi 名称：下拉面板重新显示 Wi-Fi 名称（部分机型之前只显示“已连接”）": "Wi-Fi name: The pull-down panel shows the Wi-Fi name again (some models only showed “Connected”)",
   "时间电量：打开书时如果时间和电量没有显示出来，会自动补上，不用再拉一下面板": "Clock and battery: if the clock and battery are missing when you open a book, they now come back by themselves",
-  "下拉面板：面板已经打开时再下拉，不再弹出“面板”按钮": "Pull-down panel: pulling down again while the panel is open no longer shows the “Panel” button"
+  "下拉面板：面板已经打开时再下拉，不再弹出“面板”按钮": "Pull-down panel: pulling down again while the panel is open no longer shows the “Panel” button",
+  "修复偶尔启动不了、只能重启的问题": "Fixed: sometimes it would not start until you restarted the Kindle",
+  "修复偶尔启动不了，打开更快": "Fixes a start failure and opens faster",
+  "修复偶尔点启动后一直停在启动画面、只能长按电源重启的问题。多见于 Kindle Paperwhite 6 等新机型，在完整版和 Mini 之间切换之后": "Fixed: sometimes the start screen stayed on and only holding the power button helped. This happened mostly on newer models such as Kindle Paperwhite 6, after switching between the full edition and Mini",
+  "安装、更新、卸载和回到 Kindle 时，只刷新有变化的文件，不再重扫整个 Kindle 书库。以前重扫时，书可能会掉出收藏夹": "Installing, updating, uninstalling and returning to Kindle now refresh only the files that changed instead of rescanning the whole Kindle library. A full rescan could drop books from their collections",
+  "Kindle 开着深色模式时进入安卓，黑白不再颠倒；回到 Kindle 后深色模式照旧": "Entering Android while Kindle dark mode is on no longer inverts black and white. Dark mode is back when you return to Kindle",
+  "启动：修复偶尔点启动后一直停在启动画面、只能长按电源重启的问题。多见于 Kindle Paperwhite 6 等新机型，在完整版和 Mini 之间切换之后": "Starting: Fixed: sometimes the start screen stayed on and only holding the power button helped. This happened mostly on newer models such as Kindle Paperwhite 6, after switching between the full edition and Mini",
+  "打开速度：系统文件改为不压缩读取，第一次进入某个页面时等待更短。首次开机后自动准备，从第二次启动开始生效，需要约 360 MB 空闲空间": "Loading speed: system files are now read uncompressed, so opening a page for the first time takes less waiting. This is prepared after the first start, takes effect from the second start and needs about 360 MB of free space",
+  "内存：不再运行微信读书的分词程序，通常省下约 40 MB 内存。长按会先选中一个字，再拖动选择范围": "Memory: WeChat Read’s word-splitting process no longer runs, which usually saves about 40 MB. A long press now selects one character first; drag to extend the selection",
+  "Kindle 收藏夹：安装、更新、卸载和回到 Kindle 时，只刷新有变化的文件，不再重扫整个 Kindle 书库。以前重扫时，书可能会掉出收藏夹": "Kindle collections: Installing, updating, uninstalling and returning to Kindle now refresh only the files that changed instead of rescanning the whole Kindle library. A full rescan could drop books from their collections",
+  "深色模式：Kindle 开着深色模式时进入安卓，黑白不再颠倒；回到 Kindle 后深色模式照旧": "Dark mode: Entering Android while Kindle dark mode is on no longer inverts black and white. Dark mode is back when you return to Kindle"
 }

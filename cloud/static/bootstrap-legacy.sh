@@ -3229,7 +3229,7 @@ vd_launch_entry_sync() {
     vd_write_launch_entry "$_ls_out" "$_ls_d" || true
     rm -f "$_ls_out" "$_ls_out.2" 2>/dev/null
     [ -n "$_we_scan" ] && { sync 2>/dev/null; vd_lipc lipc-set-prop com.lab126.scanner reScanFile /mnt/us/documents/VeraDroid.sh 2>/dev/null; } || true   # set -eu
-    [ -n "$_we_retired" ] && vd_lipc lipc-set-prop com.lab126.scanner doFullScan 1 2>/dev/null || true
+    [ -n "$_we_retired" ] && vd_lipc lipc-set-prop com.lab126.scanner reScanFile "$_we_old" 2>/dev/null || true
     return 0
 }
 # 启动入口现在也叫 documents/VeraDroid.sh（#148）：安装器 VeraDroid.sh 装完就被换成了启动入口（vd_write_launch_entry），
@@ -4730,7 +4730,7 @@ if [ "$TESTED" = emulator-only ] && [ -d "$TMP/veradroid-pw6/entries" ]; then
     [ -n "${ENTRIES_NEW:-}" ] && sleep 8
 fi
 # 删掉旧的卸载入口后让书库马上把它的条目拿掉（索引服务一会儿也会自己发现，这里不等）
-[ -n "$RETIRED" ] && vd_lipc lipc-set-prop com.lab126.scanner doFullScan 1 2>/dev/null || true
+[ -n "$RETIRED" ] && vd_lipc lipc-set-prop com.lab126.scanner reScanFile /mnt/us/documents/VeraDroid-Uninstall.sh 2>/dev/null || true
 if [ -f "$TMP/veradroid-pw6/VeraDroid-Launch.sh" ]; then
     # 先在临时文件准备好最终带 trap '' PIPE 的启动入口；内容完全一致时不重复覆写，
     # 避免触发 Kindle sh_integration 的“删条目 + 重建”bug 导致重启后启动入口从书库消失。
@@ -4754,7 +4754,7 @@ if [ -f "$TMP/veradroid-pw6/VeraDroid-Launch.sh" ]; then
         sleep 2
     fi
     # 旧入口删掉后让书库把它的条目拿掉（同上面的卸载入口）
-    [ -n "$_we_retired" ] && vd_lipc lipc-set-prop com.lab126.scanner doFullScan 1 2>/dev/null || true
+    [ -n "$_we_retired" ] && vd_lipc lipc-set-prop com.lab126.scanner reScanFile "$_we_old" 2>/dev/null || true
     rm -f "$_vl_out" 2>/dev/null || true
 fi
 # KUAL is an alternative for jailbreaks that do not index .sh books.

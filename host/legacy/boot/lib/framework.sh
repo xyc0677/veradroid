@@ -86,16 +86,40 @@ fw_bar_thaw() {
     ( cd / && _fw_tmo 15 start statusbar ) </dev/null >/dev/null 2>&1 &
     return 0
 }
-# 回到 Kindle 以后让 Kindle 的索引服务（scanner）认识 Android 运行期间 documents 里的变化（QQ 群 / 官网 #146 #147）。
-# 以前只要 documents 目录的修改时间变了（传了一本书、Kindle 自己在里面写了崩溃转储……）就 doFullScan：整个书库重扫一遍。
-# 书多的机器上 Kindle 要在后台扫很久（耗电、发热），重扫时原有条目被重建，用户看到书从收藏夹里掉到“未收藏”、书库里不显示进度。
-# 现在：暂停 Kindle 界面时在内存里记一个时间标记和文件清单（fw_docs_mark，后台做，不拖慢启动）；回来时只对这期间新增 / 改过的
-# 文件逐个 reScanFile（不碰 .sdr 侧边目录、隐藏文件、半截文件和 Kindle 自己的崩溃转储）。只有文件被删了（索引里会留下打不开的
-# 条目）、一次变了很多（> 30 个）或者没有标记可比（老版本暂停的）时才像以前一样整库重扫。没有任何变化就什么都不做。
+# 回到 Kindle 以后让 Kindle 的索引服务（scanner）认识 Android 运行期间 documents 里的变化（QQ 群 / 官网 #146 #147；#851 收藏夹和阅读记录被清空）。
+# 整库重扫（doFullScan）会重建书库条目：书从收藏夹里掉出来、阅读记录没了（12-11 KPW3、12-13 KPW5、01-01 KPW4），书多时还很耗电。
+# 以前目录的修改时间变了（Kindle 自己建一个 .sdr 也会）、或者少了任意一个文件，就整库重扫。
+# 现在和 Mini（#183 #506 #538）一样：暂停 Kindle 界面时在内存里拍一份 修改时间|大小|路径 的清单，回来时再拍一份做差集，
+# 新增 / 改过 / 删掉的合计不超过 100 个就逐个 reScanFile，没有变化什么都不做；只有一次变了 100 个以上才整库重扫。
+fw_docs_snap() { # <base_dir> <out_file>
+    _fds_b=$1; _fds_o=$2
+    [ -d "$_fds_b/documents" ] || { : > "$_fds_o" 2>/dev/null; return 0; }
+    _fds_fmt=
+    if stat -c '%Y|%s|%n' /dev/null >/dev/null 2>&1; then _fds_fmt=gnu
+    elif stat -f '%m|%z|%N' /dev/null >/dev/null 2>&1; then _fds_fmt=bsd; fi
+    (
+        cd "$_fds_b" 2>/dev/null || exit 1
+        if [ "$_fds_fmt" = gnu ]; then
+            find documents -type f -exec stat -c '%Y|%s|%n' {} + 2>/dev/null
+        elif [ "$_fds_fmt" = bsd ]; then
+            find documents -type f -exec stat -f '%m|%z|%N' {} + 2>/dev/null
+        else
+            find documents -type f 2>/dev/null | sed 's/^/0|0|/'
+        fi
+    ) | awk -F'|' '
+        NF >= 3 {
+            p = substr($0, length($1) + length($2) + 3)
+            if (p ~ /\.sdr\// || p ~ /\/\./ || p ~ /\.(part|partial|tmp|lck|lock|bak|journal)$/ || p ~ /\.tmp\./ || p ~ /~$/) next
+            print $1 "|" $2 "|" p
+        }
+    ' > "$_fds_o" 2>/dev/null
+    return 0
+}
 fw_docs_mark() {
-    rm -f $W/docs.list $W/docs.list.t $W/docs.rescanned
-    : > $W/docs.mark 2>/dev/null || return 0
-    ( cd /mnt/base-us 2>/dev/null && find documents -type f 2>/dev/null | grep -v -e '\.sdr/' -e '/\.' > $W/docs.list.t && mv -f $W/docs.list.t $W/docs.list ) </dev/null >/dev/null 2>&1 &
+    _fdm_base=${FW_DOCS_BASE:-/mnt/base-us}
+    rm -f "$W/docs.list" "$W/docs.list.t" "$W/docs.snap" "$W/docs.snap.t" "$W/docs.rescanned"
+    : > "$W/docs.mark" 2>/dev/null || return 0
+    ( fw_docs_snap "$_fdm_base" "$W/docs.snap.t" && mv -f "$W/docs.snap.t" "$W/docs.snap" ) </dev/null >/dev/null 2>&1 &
     return 0
 }
 # 让索引服务重扫一个文件，并记进 $W/docs.rescanned（#390）：回到 Kindle 后 launcher_ensure / covers_apply 改写书库入口
@@ -138,39 +162,142 @@ fw_scanner_wait() {
         sleep 3
     done
 }
+# Kindle 书库数据库（cc.db：书、收藏夹、上次阅读时间）。框架每次启动时先清空里面的 DBOK 表（“标成坏的”），表结构检查 / 升级完才写回一行；
+# 正好在这中间把框架停掉，标记就一直是坏的，下次可能被当成坏库重建，收藏夹和阅读记录全没（#851，KPW4 重启后丢收藏夹）。
+# 停 Kindle 界面之前先等它写完（最多 10 秒；查不了就不等）。另外记一行收藏夹数量（只有数字），前后一比就知道是哪一步少的。
+fw_ccdb_q() { _fw_tmo 3 sqlite3 "${FW_CC_DB:-/var/local/cc.db}" "$1" 2>/dev/null; }
+fw_ccdb_count() { fw_ccdb_q "select count(distinct i_collection_uuid)||' collections, '||count(*)||' books in them' from Collections"; }
+fw_ccdb_wait() {
+    command -v sqlite3 >/dev/null 2>&1 && [ -f "${FW_CC_DB:-/var/local/cc.db}" ] || return 0
+    _cw_i=0
+    while [ "$(fw_ccdb_q 'select count(*) from DBOK')" = 0 ]; do
+        [ $_cw_i -ge ${FW_CCDB_MAX:-20} ] && { t "fw: !!! library database still marked not ready, going on"; break; }
+        _cw_i=$((_cw_i + 1)); usleep 500000 2>/dev/null || sleep 1
+    done
+    [ $_cw_i = 0 ] || t "fw: waited for the library database to become ready ($_cw_i checks)"
+    _cw_n=$(fw_ccdb_count); [ -z "$_cw_n" ] || t "fw: library before pausing: $_cw_n"
+    return 0
+}
+# Kindle 自己的黑夜模式（#846）：窗口管理器的 epdcMode=Y8INV，屏幕控制器把送去的画面整个反过来。带着它进 Android，白天模式就成了黑底，
+# 打开 Android 的夜间模式反而变白底。暂停界面前切回 Y8、记个号（要在冻住 awesome 之前），回 Kindle 时还原。
+fw_night_off() {
+    [ "$(_fw_tmo 3 lipc-get-prop com.lab126.winmgr epdcMode 2>/dev/null)" = Y8INV ] || return 0
+    : > "$FWD/epdc.inv"
+    if _fw_tmo 5 lipc-set-prop com.lab126.winmgr epdcMode Y8 2>/dev/null; then t "fw: Kindle dark mode switched off while Android runs"
+    else t "fw: !!! Kindle dark mode could not be switched off, colours may be inverted in Android"; fi
+    return 0
+}
+fw_night_restore() {
+    [ -f "$FWD/epdc.inv" ] || return 0
+    _fw_tmo 5 lipc-set-prop com.lab126.winmgr epdcMode Y8INV 2>/dev/null && t "fw: Kindle dark mode back on" || t "fw: !!! Kindle dark mode could not be restored"
+    rm -f "$FWD/epdc.inv"
+    return 0
+}
 fw_docs_rescan() { # W dm0 dm1（回来以后脱离出来的那个子 shell 里跑）
     fdr_w=$1; fdr_full=
-    if [ ! -f "$fdr_w/docs.mark" ]; then
-        [ -n "$2" ] && [ -n "$3" ] && [ "$2" != "$3" ] && fdr_full="no mark to compare with"
+    _fdr_base=${FW_DOCS_BASE:-/mnt/base-us}
+    if [ ! -f "$fdr_w/docs.mark" ] && [ ! -f "$fdr_w/docs.snap" ]; then
+        rm -f "$fdr_w/docs.list" "$fdr_w/docs.list.t" "$fdr_w/docs.snap" "$fdr_w/docs.snap.t" "$fdr_w/docs.snap.now" "$fdr_w/docs.new" "$fdr_w/docs.gone"
+        return 0
+    fi
+    : > "$fdr_w/docs.new" 2>/dev/null
+    : > "$fdr_w/docs.gone" 2>/dev/null
+    fdr_n=0; fdr_gone_n=0; fdr_c=0; fdr_sample=
+    if [ -f "$fdr_w/docs.snap" ]; then
+        fw_docs_snap "$_fdr_base" "$fdr_w/docs.snap.now"
+        awk -F'|' '
+            NR == FNR {
+                if (NF >= 3) {
+                    p = substr($0, length($1) + length($2) + 3)
+                    old[p] = $1 "|" $2
+                }
+                next
+            }
+            NF >= 3 {
+                p = substr($0, length($1) + length($2) + 3)
+                sig = $1 "|" $2
+                seen[p] = 1
+                if (!(p in old) || old[p] != sig) print "NEW|" p
+            }
+            END {
+                for (p in old) {
+                    if (!(p in seen)) print "GONE|" p
+                }
+            }
+        ' "$fdr_w/docs.snap" "$fdr_w/docs.snap.now" 2>/dev/null | while IFS= read -r _fdr_ln; do
+            case "$_fdr_ln" in
+                NEW\|*)  printf '%s\n' "${_fdr_ln#NEW|}" >> "$fdr_w/docs.new" ;;
+                GONE\|*) printf '%s\n' "${_fdr_ln#GONE|}" >> "$fdr_w/docs.gone" ;;
+            esac
+        done
     else
-        ( cd /mnt/base-us 2>/dev/null && find documents -type f -newer "$fdr_w/docs.mark" 2>/dev/null ) | grep -v -e '\.sdr/' -e '/\.' -e '\.part$' -e '\.partial$' -e '\.tmp$' > "$fdr_w/docs.new" 2>/dev/null
-        fdr_n=0; fdr_c=0; fdr_s=0; fdr_gone=0
-        while IFS= read -r fdr_f; do
-            fw_is_crash_dump "${fdr_f##*/}" && { fdr_c=$((fdr_c + 1)); continue; }
-            fw_rescanned "$fdr_f" && { fdr_s=$((fdr_s + 1)); continue; }
-            fdr_n=$((fdr_n + 1))
-        done < "$fdr_w/docs.new"
+        # 兜底：后台 docs.snap 尚未完成就极速退出，或旧版暂停只留了 docs.mark / docs.list。
+        # 过滤掉 mtime > now + 60 的未来时间戳文件，防止 vfat 时区偏移把整库书误判为新书触发 doFullScan 1。
+        _fdr_now=$(date +%s 2>/dev/null || echo 0)
+        _fdr_lim=$(( ${_fdr_now:-0} + 60 ))
+        _fdr_fmt=
+        if stat -c '%Y' /dev/null >/dev/null 2>&1; then _fdr_fmt=gnu
+        elif stat -f '%m' /dev/null >/dev/null 2>&1; then _fdr_fmt=bsd; fi
+        ( cd "$_fdr_base" 2>/dev/null && find documents -type f -newer "$fdr_w/docs.mark" 2>/dev/null ) \
+            | grep -v -e '\.sdr/' -e '/\.' -e '\.part$' -e '\.partial$' -e '\.tmp$' -e '\.tmp\.' -e '\.lck$' -e '\.lock$' -e '\.bak$' -e '\.journal$' -e '~$' \
+            | while IFS= read -r fdr_f; do
+                [ -n "$fdr_f" ] || continue
+                if [ "$_fdr_now" -gt 0 ] 2>/dev/null && [ -n "$_fdr_fmt" ]; then
+                    if [ "$_fdr_fmt" = gnu ]; then _fdr_mt=$(stat -c '%Y' "$_fdr_base/$fdr_f" 2>/dev/null)
+                    else _fdr_mt=$(stat -f '%m' "$_fdr_base/$fdr_f" 2>/dev/null); fi
+                    case "$_fdr_mt" in ''|*[!0-9]*) ;; *) [ "$_fdr_mt" -gt "$_fdr_lim" ] 2>/dev/null && continue ;; esac
+                fi
+                printf '%s\n' "$fdr_f" >> "$fdr_w/docs.new"
+            done
         if [ -s "$fdr_w/docs.list" ]; then
-            while IFS= read -r fdr_f; do [ -e "/mnt/base-us/$fdr_f" ] || { fdr_gone=1; break; }; done < "$fdr_w/docs.list"
-        fi
-        # 目录变了却没找到新文件（也不是 Kindle 的崩溃转储，那些由 fw_tidy_crash 挪走并自己重扫）：vfat 的修改时间只精确到 2 秒，刚暂停那一刻写进来的文件可能比标记“旧”。宁可照以前整库重扫
-        [ -z "$fdr_full" ] && [ "$fdr_n" = 0 ] && [ "$fdr_c" = 0 ] && [ "$fdr_s" = 0 ] && [ -n "$2" ] && [ -n "$3" ] && [ "$2" != "$3" ] && fdr_full="library changed, nothing new found"
-        [ "$fdr_gone" = 1 ] && fdr_full="files were removed"
-        [ "$fdr_n" -gt 30 ] && fdr_full="$fdr_n files changed"
-        if [ -z "$fdr_full" ] && [ "$fdr_n" -gt 0 ]; then
             while IFS= read -r fdr_f; do
+                [ -n "$fdr_f" ] || continue
                 fw_is_crash_dump "${fdr_f##*/}" && continue
-                fw_rescanned "$fdr_f" && continue
-                lipc-set-prop com.lab126.scanner reScanFile "/mnt/us/$fdr_f" 2>/dev/null
-            done < "$fdr_w/docs.new"
-            t "fw: asked the Kindle indexer to look at $fdr_n new / changed file(s) in documents"
+                case "$fdr_f" in *.part|*.partial|*.tmp|*.tmp.*|*.lck|*.lock|*.bak|*.journal|*~) continue ;; esac
+                [ -e "$_fdr_base/$fdr_f" ] || printf '%s\n' "$fdr_f" >> "$fdr_w/docs.gone"
+            done < "$fdr_w/docs.list"
+            if [ ! -s "$fdr_w/docs.new" ] && [ -n "$2" ] && [ -n "$3" ] && [ "$2" != "$3" ]; then
+                ( cd "$_fdr_base" 2>/dev/null && find documents -type f 2>/dev/null ) \
+                    | grep -v -e '\.sdr/' -e '/\.' -e '\.part$' -e '\.partial$' -e '\.tmp$' -e '\.tmp\.' -e '\.lck$' -e '\.lock$' -e '\.bak$' -e '\.journal$' -e '~$' \
+                    | awk 'NR==FNR { seen[$0]=1; next } !($0 in seen)' "$fdr_w/docs.list" - > "$fdr_w/docs.new" 2>/dev/null
+            fi
         fi
+    fi
+    while IFS= read -r fdr_f; do
+        [ -n "$fdr_f" ] || continue
+        fw_is_crash_dump "${fdr_f##*/}" && { fdr_c=$((fdr_c + 1)); continue; }
+        fw_rescanned "$fdr_f" && continue
+        fdr_n=$((fdr_n + 1))
+        [ "$fdr_n" -le 3 ] && fdr_sample="${fdr_sample:+$fdr_sample, }+$fdr_f"
+    done < "$fdr_w/docs.new"
+    while IFS= read -r fdr_f; do
+        [ -n "$fdr_f" ] || continue
+        fw_is_crash_dump "${fdr_f##*/}" && { fdr_c=$((fdr_c + 1)); continue; }
+        fdr_gone_n=$((fdr_gone_n + 1))
+        [ $((fdr_n + fdr_gone_n)) -le 3 ] && fdr_sample="${fdr_sample:+$fdr_sample, }-$fdr_f"
+    done < "$fdr_w/docs.gone"
+    fdr_total=$((fdr_n + fdr_gone_n))
+    [ "$fdr_total" -gt 100 ] && fdr_full="$fdr_n changed, $fdr_gone_n removed"
+    if [ -z "$fdr_full" ] && [ "$fdr_total" -gt 0 ]; then
+        while IFS= read -r fdr_f; do
+            [ -n "$fdr_f" ] || continue
+            fw_is_crash_dump "${fdr_f##*/}" && continue
+            fw_rescanned "$fdr_f" && continue
+            _fw_tmo 4 lipc-set-prop com.lab126.scanner reScanFile "/mnt/us/$fdr_f" 2>/dev/null || true
+        done < "$fdr_w/docs.new"
+        while IFS= read -r fdr_f; do
+            [ -n "$fdr_f" ] || continue
+            fw_is_crash_dump "${fdr_f##*/}" && continue
+            _fw_tmo 4 lipc-set-prop com.lab126.scanner reScanFile "/mnt/us/$fdr_f" 2>/dev/null || true
+        done < "$fdr_w/docs.gone"
+        t "fw: asked the Kindle indexer to reScanFile $fdr_n new/changed, $fdr_gone_n removed"   # 不写文件名：这份日志现在进诊断包
     fi
     if [ -n "$fdr_full" ]; then
-        lipc-set-prop com.lab126.scanner doFullScan 1 2>/dev/null
+        _fw_tmo 4 lipc-set-prop com.lab126.scanner doFullScan 1 2>/dev/null || true
         t "fw: full library rescan ($fdr_full)"
     fi
-    rm -f "$fdr_w/docs.mark" "$fdr_w/docs.list" "$fdr_w/docs.list.t" "$fdr_w/docs.new" "$fdr_w/docs.rescanned"
+    rm -f "$fdr_w/docs.mark" "$fdr_w/docs.list" "$fdr_w/docs.list.t" "$fdr_w/docs.snap" "$fdr_w/docs.snap.t" "$fdr_w/docs.snap.now" "$fdr_w/docs.new" "$fdr_w/docs.gone" "$fdr_w/docs.rescanned"
+    _cw_n=$(fw_ccdb_count); [ -z "$_cw_n" ] || t "fw: library after returning: $_cw_n"
     return 0
 }
 # 当前在跑的 upstart 任务名（一行一个）
@@ -714,6 +841,8 @@ framework_stop() {
     # pillow、awesome、触摸都停着却没人恢复。
     : > $FWD/stopped; rm -f $FWD/stopdone; touch $FWD/paused
     stat -c %Y /mnt/base-us/documents > $W/docs.mtime 2>/dev/null      # 回到 Kindle 时用来判断书库目录有没有变过
+    fw_ccdb_wait
+    fw_night_off
     fw_docs_mark                                                          # 回来时只重扫变过的文件（fw_docs_rescan）
     echo "|/bin/true" > /proc/sys/kernel/core_pattern
     t "fw: screen saved"
@@ -831,21 +960,43 @@ fw_is_crash_dump() { # basename
     echo "$1" | grep -qE '^[A-Za-z][A-Za-z0-9.-]*_[0-9]+_[^/]*_crash_[A-Z][a-z][a-z]_[0-9]{1,2}_[0-9]{2}\.[0-9]{2}\.[0-9]{2}_[0-9]{4}\.(tgz|txt|mbp1|sdr)$'
 }
 fw_tidy_crash() {
-    D=/mnt/base-us/documents; K=/mnt/base-us/veradroid/kindle-crash; n=0
-    for f in $D/*_crash_*.tgz $D/*_crash_*.txt $D/*_crash_*.mbp1; do
+    _ftc_base=${FW_DOCS_BASE:-/mnt/base-us}
+    D="$_ftc_base/documents"
+    K=${FW_CRASH_DIR:-"$_ftc_base/veradroid/kindle-crash"}
+    _ftc_db=${FW_CC_DB:-/var/local/cc.db}
+    n=0; _ftc_moved=
+    for f in "$D"/*_crash_*.tgz "$D"/*_crash_*.txt "$D"/*_crash_*.mbp1; do
         [ -f "$f" ] || continue
-        fw_is_crash_dump "${f##*/}" || continue
-        mkdir -p $K 2>/dev/null || return 0
-        mv -f "$f" $K/ 2>/dev/null && n=$((n + 1))
+        _ftc_bn=${f##*/}
+        fw_is_crash_dump "$_ftc_bn" || continue
+        mkdir -p "$K" 2>/dev/null || return 0
+        if mv -f "$f" "$K/" 2>/dev/null; then
+            n=$((n + 1))
+            _ftc_moved="${_ftc_moved}${_ftc_moved:+
+}$_ftc_bn"
+        fi
         b=${f%.*}; [ -d "$b.sdr" ] && rm -rf "$b.sdr"
     done
-    for s in $D/*_crash_*.sdr; do
+    for s in "$D"/*_crash_*.sdr; do
         [ -d "$s" ] || continue; fw_is_crash_dump "${s##*/}" || continue; b=${s%.sdr}
         [ -e "$b.tgz" ] || [ -e "$b.txt" ] || [ -e "$b.mbp1" ] || rm -rf "$s"
     done
-    [ -d $K ] && ls -t $K 2>/dev/null | tail -n +7 | while read -r x; do rm -f "$K/$x"; done
-    # 书库里已经有它们的条目：挪走以后让索引服务整库重扫一次，不然书库里留着打不开的空条目
-    [ $n -gt 0 ] && { t "fw: moved $n Kindle crash file(s) out of documents to $K"; lipc-set-prop com.lab126.scanner doFullScan 1 2>/dev/null; }
+    [ -d "$K" ] && ls -t "$K" 2>/dev/null | tail -n +7 | while IFS= read -r x; do [ -n "$x" ] && rm -f "$K/$x"; done
+    # #538：挪走 Kindle 崩溃转储后绝不再调 doFullScan 1（PW3 停/起 KPPMainApp 易产出崩溃文件，整库重扫极耗电）；
+    # 改为仅对被挪走的单个路径调 reScanFile（若 cc.db 可查且根本没入库则连 reScanFile 都跳过），精确清除空条目。
+    if [ "$n" -gt 0 ]; then
+        _ftc_rs=0
+        printf '%s\n' "$_ftc_moved" | while IFS= read -r _ftc_bn; do
+            [ -n "$_ftc_bn" ] || continue
+            _ftc_loc="/mnt/us/documents/$_ftc_bn"
+            if command -v sqlite3 >/dev/null 2>&1 && [ -f "$_ftc_db" ]; then
+                _ftc_cnt=$(sqlite3 "$_ftc_db" "select count(*) from Entries where p_location='$_ftc_loc'" 2>/dev/null)
+                case "$_ftc_cnt" in 0) continue ;; esac
+            fi
+            _fw_tmo 4 lipc-set-prop com.lab126.scanner reScanFile "$_ftc_loc" 2>/dev/null || true
+        done
+        t "fw: moved $n Kindle crash file(s) out of documents to $K (per-file reScanFile, no full scan)"
+    fi
     return 0
 }
 
@@ -1010,12 +1161,12 @@ launcher_ensure() {
     elif ! launcher_is_ours "$L"; then
         return 0   # 没有入口也补不回来，或者同名的是安装器 / 用户自己的文件：不碰
     elif command -v sqlite3 >/dev/null 2>&1 && [ -f /var/local/cc.db ]; then
-        # 旧名字的入口删掉时 scanner 可能没在跑（Android 开着），书库里会留一个打不开的空条目：还在数据库里就整库重扫一次（只试一次）
+        # 旧名字的入口删掉时 scanner 可能没在跑（Android 开着），书库里会留一个打不开的空条目：还在数据库里就让它重看这一个文件（只试一次；不整库重扫，#851）
         if [ ! -e "$LAUNCH_ENTRY_OLD" ] && [ ! -f $SYS/launcher-old.rescanned ]; then
             o=$(sqlite3 /var/local/cc.db "select count(*) from Entries where p_location='$LAUNCH_ENTRY_OLD'" 2>/dev/null)
             if [ -n "$o" ] && [ "$o" -gt 0 ] 2>/dev/null; then
                 date > $SYS/launcher-old.rescanned 2>/dev/null
-                lipc-set-prop com.lab126.scanner doFullScan 1 2>/dev/null && t "launcher: old entry still in the library database, asked the scanner for a full scan"
+                lipc-set-prop com.lab126.scanner reScanFile "$LAUNCH_ENTRY_OLD" 2>/dev/null && t "launcher: old entry still in the library database, asked the scanner to look at it again"
                 return 0
             fi
         fi
@@ -1271,6 +1422,7 @@ framework_start() {
     kindle_home
     type vp_ticker_stop >/dev/null 2>&1 && vp_ticker_stop
     [ -f $FWD/core_pattern ] && cat $FWD/core_pattern > /proc/sys/kernel/core_pattern
+    fw_night_restore
     rm -rf $FWD
     # Android 运行期间 Kindle 的索引服务是停的：这期间传进 documents 的书，回来以后要让它重扫才会出现在书库里（只扫变过的，见 fw_docs_rescan）
     dm0=$(cat $W/docs.mtime 2>/dev/null); dm1=$(stat -c %Y /mnt/base-us/documents 2>/dev/null); rm -f $W/docs.mtime

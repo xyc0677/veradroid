@@ -61,7 +61,7 @@ case "\$2" in
 esac
 EOF
     chmod 755 "$D/bin/"*; : > "$D/cc.db"; echo 0 > "$D/oldrows"
-    fns=$(sed -n '/^LAUNCH_ENTRY=/p; /^LAUNCH_ENTRY_OLD=/p; /^launcher_[a-z_]*() {/,/^}/p' "$fw" | sed -e "s#/mnt/us/documents#$D/docs#g" -e "s#/var/local/cc.db#$D/cc.db#g")
+    fns=$(sed -n '/^LAUNCH_ENTRY=/p; /^LAUNCH_ENTRY_OLD=/p; /^launcher_[a-z_]*() {/,/^}/p; /^fw_rescan_one() {/,/^}/p' "$fw" | sed -e "s#/mnt/us/documents#$D/docs#g" -e "s#/var/local/cc.db#$D/cc.db#g")
     echo "$fns" | grep -q '^launcher_retire_old() {' || { F "$v: no launcher_retire_old"; continue; }
     R=launcher_restore; [ $v = legacy ] && R=launcher_migrate
     run() { PATH=$D/bin:$PATH VD=$D/vd SYS=$D sh -c "t() { echo \"\$*\" >> $D/t.log; }; $fns
@@ -93,14 +93,14 @@ $1"; }
     reset; mk_ours "$N"; echo 'my notes' > "$O"
     run "$R"; run launcher_ensure
     [ "$(cat "$O" 2>/dev/null)" = 'my notes' ] || F "$v: user's file with the old name deleted"
-    # e. ensure: restores when missing; old entry still in the library DB → one full scan, only once
+    # e. ensure: restores when missing; old entry still in the library DB → that one file is rescanned, only once
     reset; mk_ours "$O"
     run launcher_ensure
     [ -f "$N" ] && [ ! -e "$O" ] || F "$v: launcher_ensure did not migrate"
     grep -q "reScanFile $N" "$D/lipc.log" || F "$v: new entry not indexed by launcher_ensure"
     echo 1 > "$D/oldrows"; : > "$D/lipc.log"; mkdir -p "$N.sdr"; : > "$N.sdr/icon.png"
-    run launcher_ensure; grep -q 'doFullScan 1' "$D/lipc.log" || F "$v: stale old entry in the DB not rescanned"
-    : > "$D/lipc.log"; run launcher_ensure; grep -q doFullScan "$D/lipc.log" && F "$v: full scan repeated"
+    run launcher_ensure; grep -q "reScanFile $O" "$D/lipc.log" || F "$v: stale old entry in the DB not rescanned"
+    : > "$D/lipc.log"; run launcher_ensure; grep -q "reScanFile $O\|doFullScan" "$D/lipc.log" && F "$v: rescan repeated"
     check_others "$D/docs" "$v/e"
 done
 # start path calls the migration on every start
@@ -160,7 +160,7 @@ for B in cloud/static/bootstrap.sh cloud/static/bootstrap-legacy.sh; do
     sy=$(sed -n '/^vd_launch_entry_sync() {/,/^}/p' "$B" | sed -e "s#/mnt/us/documents#$D/docs#g" -e "s#/mnt/base-us/documents#$D/docs#g")
     mkdir -p "$D/vd" "$D/bin"; printf '#!/bin/sh\necho "$*" >> %s/lipc.log\n' "$D" > "$D/bin/lipc-set-prop"; chmod 755 "$D/bin/lipc-set-prop"
     sed 's/^# Name: .*/# Name: VeraDroid 启动（备用，可拷进 documents）/' host/pw6/VeraDroid-Launch.sh > "$D/vd/VeraDroid-Launch.sh"
-    syn() { ( set -eu; PATH=$D/bin:$PATH; VD=$D/vd; vlog() { :; }; eval "$fn"; eval "$sy"; vd_launch_entry_sync; echo ok ) 2>&1; }
+    syn() { ( set -eu; PATH=$D/bin:$PATH; VD=$D/vd; vlog() { :; }; vd_lipc() { "$@"; }; eval "$fn"; eval "$sy"; vd_launch_entry_sync; echo ok ) 2>&1; }
     reset; cp cloud/static/VeraDroid.sh "$N"; mk_ours "$O"; : > "$D/lipc.log"
     [ "$(syn)" = ok ] || F "$B sync: failed"
     vd_launch_is_ours_t() { head -5 "$1" | grep -q '^# Name: VeraDroid' && grep -q /mnt/base-us/veradroid/boot/veradroid.sh "$1"; }

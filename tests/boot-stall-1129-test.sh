@@ -80,7 +80,8 @@ printf '%s' 100 > $T/cpu-$m
 
 # 1a no progress at 60 %: stall within ~QUIET s, retry path, heal flag, one recorded failure, a record file
 el=$(run_watch 6 600)
-[ "$el" -ge 6 ] && [ "$el" -le 40 ] || fail "$m: 60% / no progress: boot_watch ended after ${el}s (want ~6-40)"
+# 6 秒是按开机秒数取整算的，墙钟取整后可能量成 5
+[ "$el" -ge 5 ] && [ "$el" -le 40 ] || fail "$m: 60% / no progress: boot_watch ended after ${el}s (want ~6-40)"
 grep -q 'stop keep=1' $T/calls-$m.txt && grep -q '^start home' $T/calls-$m.txt || fail "$m: first stall: no stop(keep)+start: $(cat $T/calls-$m.txt 2>/dev/null)"
 [ -f $T/state-$m/boot-heal ] || fail "$m: first stall did not write the heal flag"
 [ "$(cat $T/state-$m/boot-fail.count)" = 1 ] || fail "$m: boot-fail.count != 1"
@@ -110,7 +111,8 @@ FAKE_EVT=$T/evt-$m KFB_BOOT_QUIET=6 KFB_BOOT_MAX=600 KFB_BOOT_SAMPLE=2 timeout 2
 ls $T/state-$m/boot-stall-*.txt >/dev/null 2>&1 && fail "$m: busy boot saved a stall record"
 # hard cap: same busy CPU, but MAX=12 s
 rm -f $T/calls-$m.txt $T/state-$m/boot-stall-*.txt $T/w-$m/boot.retry
-FAKE_EVT=$T/evt-$m KFB_BOOT_QUIET=600 KFB_BOOT_MAX=12 KFB_BOOT_SAMPLE=2 timeout 60 sh -c ". $T/h-$m.sh; PCT=0; boot_watch" >/dev/null 2>&1; sleep 1.5
+FAKE_EVT=$T/evt-$m KFB_BOOT_QUIET=600 KFB_BOOT_MAX=12 KFB_BOOT_SAMPLE=2 timeout 60 sh -c ". $T/h-$m.sh; PCT=0; boot_watch" >/dev/null 2>&1
+j=0; while ! grep -q 'stop keep=1' $T/calls-$m.txt 2>/dev/null && [ $j -lt 100 ]; do sleep 0.1; j=$((j + 1)); done; sleep 0.5   # 停机在后台做，机器忙时 1.5 秒不够
 grep -q 'stop keep=1' $T/calls-$m.txt || fail "$m: hard cap (MAX=12) did not end a boot that never completes"
 grep -q 'still not booted' $T/state-$m/boot-stall-*.txt || fail "$m: hard-cap record does not say why"
 kill $CP 2>/dev/null
